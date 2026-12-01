@@ -1,0 +1,240 @@
+use super::*;
+
+fn day(s: &str) -> NaiveDate {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+}
+
+fn mark(id: &str, measure: Measure, scope: &[&str], value: f64) -> Mark {
+    let scope = normalize_scope(measure, &scope.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+    Mark { id: id.into(), measure, contract: contract_digest(measure, &scope), scope, value, exception: None }
+}
+
+fn inputs() -> Inputs<'static> {
+    Inputs { coverage_percent: None, warnings: None, checks: &[] }
+}
+
+fn status(m: &Mark, r: Reading) -> Status {
+    evaluate(m, &r, day("2026-06-01")).status
+}
+
+#[test]
+fn a_build_is_improved_held_or_regressed_in_the_direction_each_measure_prefers() {
+    let lines = mark("size", Measure::Lines, &["app/src"], 1000.0);
+    assert_eq!(status(&lines, Reading::Value(900.0)), Status::Improved);
+    assert_eq!(status(&lines, Reading::Value(1000.0)), Status::Held);
+    assert_eq!(status(&lines, Reading::Value(1001.0)), Status::Regressed);
+    let coverage = mark("cov", Measure::CoveragePercent, &["unit tests"], 80.0);
+    assert_eq!(status(&coverage, Reading::Value(85.0)), Status::Improved);
+    assert_eq!(status(&coverage, Reading::Value(80.0)), Status::Held);
+    assert_eq!(status(&coverage, Reading::Value(79.0)), Status::Regressed);
+}
+
+#[test]
+fn a_scope_edited_without_a_new_contract_regresses_even_when_the_number_is_better() {
+    let mut m = mark("size", Measure::Lines, &["app/src"], 1000.0);
+    m.scope = vec!["app/src/small".into()];
+    let f = evaluate(&m, &Reading::Value(10.0), day("2026-06-01"));
+    assert_eq!(f.status, Status::Regressed);
+    assert!(f.detail.contains("new contract"));
+}
+
+#[test]
+fn an_exception_excuses_a_regression_only_until_its_date() {
+    let mut m = mark("warn", Measure::Warnings, &["all crates"], 5.0);
+    m.exception = Some(Exception { reason: "a dependency update".into(), expires: "2026-06-10".into() });
+    let at = |d: &str| evaluate(&m, &Reading::Value(9.0), day(d)).status;
+    assert_eq!(at("2026-06-10"), Status::Excused, "the last day still counts");
+    assert_eq!(at("2026-06-11"), Status::Regressed, "after it, the regression counts again");
+    m.exception.as_mut().unwrap().expires = "next week".into();
+    assert_eq!(evaluate(&m, &Reading::Value(9.0), day("2026-06-01")).status, Status::Regressed, "an unreadable date excuses nothing");
+}
+
+#[test]
+fn an_input_that_was_not_given_is_could_not_run_never_passed() {
+    let root = tempfile::tempdir().unwrap();
+    let m = mark("warn", Measure::Warnings, &["all crates"], 5.0);
+    let r = measure(root.path(), &m, &inputs(), &CancelToken::default());
+    assert!(matches!(r, Reading::CouldNotRun(_)));
+    let findings = vec![evaluate(&m, &r, day("2026-06-01"))];
+    assert_eq!(outcome(&findings), Outcome::CouldNotRun);
+    assert_eq!(outcome(&[]), Outcome::CouldNotRun, "no marks is nothing that passed");
+    let held = Finding { status: Status::Held, ..findings[0].clone() };
+    assert_eq!(outcome(std::slice::from_ref(&held)), Outcome::Passed);
+    let regressed = Finding { status: Status::Regressed, ..held.clone() };
+    assert_eq!(outcome(&[held, regressed, findings[0].clone()]), Outcome::Failed, "a regression outranks a missing input");
+}
+
+#[test]
+fn similarity_comes_from_the_latest_whole_result_of_the_named_check() {
+    let result = |round, sim: Option<f64>, unknowns: &[&str]| CheckResult {
+        round,
+        check: "web_visual".into(),
+        passed: true,
+        skipped: false,
+        similarity: sim,
+        note: String::new(),
+        artifacts: vec![],
+        at_ms: 0,
+        good_enough: None,
+        pages: vec![],
+        unknowns: unknowns.iter().map(|s| s.to_string()).collect(),
+        claims: vec![],
+    };
+    let root = tempfile::tempdir().unwrap();
+    let m = mark("look", Measure::Similarity, &["web_visual"], 90.0);
+    let read = |checks: &[CheckResult]| measure(root.path(), &m, &Inputs { checks, ..inputs() }, &CancelToken::default());
+    assert_eq!(read(&[result(1, Some(50.0), &[]), result(2, Some(92.0), &[])]), Reading::Value(92.0));
+    assert!(matches!(read(&[result(2, Some(92.0), &["/about at 768 px"])]), Reading::CouldNotRun(_)), "a partial comparison is not a number");
+    assert!(matches!(read(&[]), Reading::CouldNotRun(_)));
+}
+
+#[test]
+fn the_tree_is_measured_under_the_declared_folders_only() {
+    let root = tempfile::tempdir().unwrap();
+    let w = |p: &str, text: &[u8]| {
+        let path = root.path().join(p);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    w("app/src/a.rs", b"one\ntwo\nthree"); // 3 lines, no final newline
+    w("app/src/deep/b.rs", b"x\ny\n"); // 2 lines
+    w("app/src/logo.png", b"\0\0\n\n\n"); // binary: a file, no lines
+    w("app/other/c.rs", b"1\n2\n3\n4\n"); // outside the scope
+    let read = |measure, scope: &[&str]| measure_of(root.path(), &mark("m", measure, scope, 0.0));
+    assert_eq!(read(Measure::Files, &["app/src"]), Reading::Value(3.0));
+    assert_eq!(read(Measure::Lines, &["app/src"]), Reading::Value(5.0));
+    assert_eq!(read(Measure::Lines, &["app/src", "app/other"]), Reading::Value(9.0));
+    assert_eq!(read(Measure::Files, &["app", "app/src"]), Reading::Value(4.0), "a folder inside another listed folder counts once");
+    assert!(matches!(read(Measure::Files, &["app/missing"]), Reading::CouldNotRun(_)), "a folder that isn't there is not zero files");
+}
+
+fn measure_of(root: &Path, m: &Mark) -> Reading {
+    measure(root, m, &inputs(), &CancelToken::default())
+}
+
+#[cfg(unix)]
+#[test]
+fn links_are_not_followed_when_measuring() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("big.rs"), "1\n2\n3\n").unwrap();
+    std::fs::create_dir_all(root.path().join("app")).unwrap();
+    std::fs::write(root.path().join("app/own.rs"), "1\n").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("app/out")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("linked")).unwrap();
+    assert_eq!(measure_of(root.path(), &mark("m", Measure::Lines, &["app"], 0.0)), Reading::Value(1.0));
+    assert!(matches!(measure_of(root.path(), &mark("m", Measure::Lines, &["linked"], 0.0)), Reading::CouldNotRun(_)));
+}
+
+#[test]
+fn a_scope_that_leaves_the_project_is_refused() {
+    for bad in ["../x", "/etc", "a/../b", ".", "a\\b", ""] {
+        assert!(normalize_scope(Measure::Files, &[bad.to_string()]).is_err(), "{bad:?}");
+    }
+    assert!(normalize_scope(Measure::Similarity, &["a".into(), "b".into()]).is_err());
+}
+
+fn current(m: Mark) -> QualityMarks {
+    QualityMarks { version: MARKS_VERSION, marks: vec![m] }
+}
+
+#[test]
+fn tightening_moves_only_improved_marks_and_never_loosens() {
+    let state = QualityMarks {
+        version: MARKS_VERSION,
+        marks: vec![
+            mark("size", Measure::Lines, &["s"], 100.0),
+            mark("cov", Measure::CoveragePercent, &["t"], 80.0),
+            mark("warn", Measure::Warnings, &["w"], 5.0),
+        ],
+    };
+    // size improved, coverage regressed, warnings held.
+    let read = |m: &Mark| {
+        Reading::Value(match m.id.as_str() {
+            "size" => 90.0,
+            "cov" => 70.0,
+            _ => 5.0,
+        })
+    };
+    let p = propose(&state, &[], &[], &read, day("2026-06-01")).unwrap();
+    let value = |id: &str| p.marks.marks.iter().find(|m| m.id == id).unwrap().value;
+    assert_eq!((value("size"), value("cov"), value("warn")), (90.0, 80.0, 5.0));
+    assert!(p.changes_file());
+    assert!(ensure_only_improves(&state, &p.marks).is_ok());
+    let held = propose(&state, &[], &[], &|m: &Mark| Reading::Value(m.value), day("2026-06-01")).unwrap();
+    assert!(!held.changes_file(), "nothing improved: nothing to write");
+}
+
+#[test]
+fn the_ratchet_refuses_a_worse_value_a_new_scope_and_a_removed_mark() {
+    let old = current(mark("size", Measure::Lines, &["s"], 100.0));
+    let mut worse = old.clone();
+    worse.marks[0].value = 101.0;
+    assert!(ensure_only_improves(&old, &worse).unwrap_err().contains("worse"));
+    let rescoped = current(mark("size", Measure::Lines, &["s", "t"], 50.0));
+    assert!(ensure_only_improves(&old, &rescoped).unwrap_err().contains("new contract"));
+    assert!(ensure_only_improves(&old, &QualityMarks::default()).unwrap_err().contains("removed"));
+}
+
+#[test]
+fn adds_start_at_the_measured_value_and_an_existing_id_is_refused() {
+    let state = current(mark("size", Measure::Lines, &["s"], 100.0));
+    let add = |id: &str, scope: &str| NewMark { id: id.into(), measure: Measure::Lines, scope: vec![scope.into()] };
+    let p = propose(
+        &state,
+        &[add("size", "other"), add("tests", "t"), add("Bad Id", "t")],
+        &[],
+        &|m: &Mark| Reading::Value(if m.id == "tests" { 42.0 } else { 90.0 }),
+        day("2026-06-01"),
+    )
+    .unwrap();
+    let actions: Vec<_> = p.changes.iter().map(|c| (c.id.as_str(), c.action)).collect();
+    assert!(actions.contains(&("tests", Action::Added)));
+    assert!(actions.contains(&("size", Action::Refused)), "a different scope under the same id is a new contract");
+    assert!(actions.contains(&("Bad Id", Action::Refused)));
+    assert_eq!(p.marks.marks.iter().find(|m| m.id == "tests").unwrap().value, 42.0);
+    assert_eq!(p.marks.marks.iter().find(|m| m.id == "size").unwrap().scope, vec!["s".to_string()], "the old scope stays");
+    let unread = propose(&state, &[add("late", "t")], &[], &|_: &Mark| Reading::CouldNotRun("no".into()), day("2026-06-01")).unwrap();
+    assert!(!unread.marks.marks.iter().any(|m| m.id == "late"), "a mark can't start from a measurement that didn't run");
+}
+
+#[test]
+fn an_exception_expires_the_given_number_of_days_after_today() {
+    let state = current(mark("warn", Measure::Warnings, &["w"], 5.0));
+    let ex = |reason: &str, days| NewException { id: "warn".into(), reason: reason.into(), days };
+    let read = |m: &Mark| Reading::Value(m.value);
+    let p = propose(&state, &[], &[ex("upgrade", 30)], &read, day("2026-01-31")).unwrap();
+    assert_eq!(p.marks.marks[0].exception.as_ref().unwrap().expires, "2026-03-02", "calendar arithmetic, not 30 x 24 h by hand across a short month");
+    for refused in [ex("", 5), ex("  ", 5), ex("why", 0), ex("why", MAX_EXCEPTION_DAYS + 1)] {
+        let p = propose(&state, &[], &[refused], &read, day("2026-01-31")).unwrap();
+        assert!(p.marks.marks[0].exception.is_none());
+        assert!(p.changes.iter().any(|c| c.action == Action::Refused));
+    }
+}
+
+#[test]
+fn the_file_round_trips_and_a_newer_or_damaged_file_is_refused_not_ignored() {
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(load(root.path()).unwrap(), None);
+    let state = current(mark("size", Measure::Lines, &["s"], 100.0));
+    save(root.path(), &state).unwrap();
+    assert_eq!(load(root.path()).unwrap(), Some(state));
+    let path = root.path().join(MARKS_FILE);
+    for (text, why) in [
+        (r#"{"version": 2, "marks": []}"#, "Update Craft Anything"),
+        (r#"{"marks": []}"#, "version"),
+        ("not json", "JSON"),
+        (r#"{"version": 1, "marks": [{"id":"a","measure":"files","scope":["x"],"value":-1,"contract":""}]}"#, "valid"),
+    ] {
+        std::fs::write(&path, text).unwrap();
+        let e = load(root.path()).unwrap_err();
+        assert!(e.message.contains(why), "{text}: {}", e.message);
+    }
+}
+
+#[test]
+fn the_schema_is_current() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/schemas/quality-marks.schema.json");
+    let saved = std::fs::read_to_string(path).unwrap_or_default();
+    assert_eq!(saved.replace("\r\n", "\n"), quality_marks_schema());
+}
