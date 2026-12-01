@@ -401,6 +401,77 @@ fn merge_outlines(a: Value, b: Value) -> Value {
     }
 }
 
+fn sse_outline(text: &str, bytes: usize, red: &mut Redactor, pointer: &str) -> Value {
+    const MAX_BYTES: usize = 256 * 1024;
+    const MAX_EVENTS: usize = 100;
+    let mut events = Vec::new();
+    let mut omitted = 0usize;
+    let mut omitted_from = None;
+    let mut id = String::new();
+    let mut event = String::new();
+    let mut data = Vec::new();
+    let mut has_data = false;
+    let mut offset = 0usize;
+    let mut event_start = 0usize;
+    let mut lines = text.split_inclusive(['\r', '\n']).peekable();
+    while let Some(raw) = lines.next() {
+        let mut end = offset + raw.len();
+        if raw.ends_with('\r') && lines.peek().is_some_and(|next| *next == "\n") {
+            lines.next();
+            end += 1;
+        }
+        let mut line = raw.trim_end_matches(['\r', '\n']);
+        if offset == 0 {
+            line = line.strip_prefix('\u{feff}').unwrap_or(line);
+        }
+        let keep = end <= MAX_BYTES && events.len() < MAX_EVENTS && omitted_from.is_none();
+        if !keep {
+            omitted_from.get_or_insert(event_start);
+        }
+        if line.is_empty() {
+            if has_data {
+                if keep {
+                    let joined = data.join("\n");
+                    let shape = if let Ok(value) = serde_json::from_str::<Value>(&joined) {
+                        let mut sr = OutlineRedactions { needles: &red.needles, log: Vec::new() };
+                        let outline = json_outline(&value, 0, &mut sr, pointer);
+                        red.log.extend(sr.log);
+                        outline
+                    } else {
+                        json!("string")
+                    };
+                    events.push(
+                        json!({"id": red.text(pointer, &id), "event": red.text(pointer, if event.is_empty() { "message" } else { &event }), "data": shape}),
+                    );
+                } else {
+                    omitted += 1;
+                }
+                data.clear();
+                has_data = false;
+            }
+            event.clear();
+            event_start = end;
+        } else if !line.starts_with(':') {
+            let (field, value) = line.split_once(':').unwrap_or((line, ""));
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            match field {
+                "id" if keep && !value.contains('\0') => id = value.to_string(),
+                "event" if keep => event = value.to_string(),
+                "data" => {
+                    has_data = true;
+                    if keep {
+                        data.push(value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        offset = end;
+    }
+    let omitted_bytes = omitted_from.map_or(0, |start| bytes.saturating_sub(start));
+    json!({"kind": "event-stream", "bytes": bytes, "events": events, "omitted_events": omitted, "omitted_bytes": omitted_bytes})
+}
+
 fn body_outline(
     mime: Option<&str>,
     text: Option<&str>,
@@ -417,6 +488,11 @@ fn body_outline(
     };
     let bytes = decoded_bytes.as_ref().map_or(0, Vec::len);
     let decoded = decoded_bytes.as_deref().map(|b| String::from_utf8_lossy(b).into_owned());
+    if mime_l.split(';').next().is_some_and(|m| m.trim() == "text/event-stream")
+        && let Some(t) = decoded.as_deref()
+    {
+        return sse_outline(t, bytes, red, pointer);
+    }
     let json_like = mime_l.contains("json") || decoded.as_deref().is_some_and(|t| t.trim_start().starts_with('{') || t.trim_start().starts_with('['));
     if json_like && let Some(v) = decoded.as_deref().and_then(|t| serde_json::from_str::<Value>(t).ok()) {
         let mut sr = OutlineRedactions { needles: &red.needles, log: Vec::new() };
@@ -772,6 +848,33 @@ fn utc_iso(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_stream_outlines_data_without_values() {
+        let mut red = Redactor::new(&["secret-value".into()]);
+        let body = "\u{feff}: comment\nid: 1\nevent: update\ndata: {\"name\":\"secret-value\"}\n\ndata: {\ndata: \"count\": 2}\n\nretry: 1000\ndata: hello\n\n";
+        let result = body_outline(Some("text/event-stream"), Some(body), None, &[], &mut red, "/body");
+        let events = result["events"].as_array().unwrap();
+        assert_eq!(events.len(), 3);
+        assert!(events[0]["data"]["properties"].get("name").is_some());
+        assert!(events[1]["data"]["properties"].get("count").is_some());
+        assert!(!result.to_string().contains("secret-value"));
+    }
+
+    #[test]
+    fn event_stream_bounds_and_redacts_metadata() {
+        let mut red = Redactor::new(&["secret-value".into()]);
+        let stream = format!("id: secret-value\nevent: secret-value\ndata: first\n\n{}", "data: next\n\n".repeat(105));
+        let result = body_outline(Some("text/event-stream"), Some(&stream), None, &[], &mut red, "/body");
+        assert!(!result.to_string().contains("secret-value"));
+        assert!(result["omitted_events"].as_u64().unwrap() > 0);
+        assert!(result["omitted_bytes"].as_u64().unwrap() > 0);
+        let large = format!("data: {}\n\ndata: next\n\n", "x".repeat(300_000));
+        let result = body_outline(Some("text/event-stream"), Some(&large), None, &[], &mut red, "/body");
+        assert!(result["events"].as_array().unwrap().is_empty());
+        assert!(result["omitted_events"].as_u64().unwrap() >= 2);
+        assert!(result["omitted_bytes"].as_u64().unwrap() > 0);
+    }
 
     #[test]
     fn split_url_authority_cases() {
