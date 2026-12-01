@@ -311,8 +311,11 @@ fn tree_reading(root: &Path, mark: &Mark, cancel: &CancelToken) -> Result<f64, S
                 if mark.measure == Measure::Lines {
                     lines += count_lines(&path, cancel)?;
                 }
+            } else {
+                // A link or special file isn't followed and can't be counted as a file: say so
+                // instead of leaving it out and measuring less than is there.
+                return Err(format!("{} is a link or special file, which isn't measured; remove it from the scope", path.display()));
             }
-            // Links and special files are neither counted nor followed.
         }
     }
     Ok(if mark.measure == Measure::Files { files as f64 } else { lines as f64 })
@@ -381,14 +384,19 @@ fn better(measure: Measure, new: f64, old: f64) -> bool {
 /// Compares one reading with its mark on `today`.
 pub fn evaluate(mark: &Mark, reading: &Reading, today: NaiveDate) -> Finding {
     let finding = |status, measured, detail: String| Finding { id: mark.id.clone(), measure: mark.measure, status, mark: mark.value, measured, detail };
+    // A changed contract is reported first: a missing measurement must not hide it.
+    let measured_now = match reading {
+        Reading::Value(v) => Some(*v),
+        Reading::CouldNotRun(_) => None,
+    };
+    let scope_now = normalize_scope(mark.measure, &mark.scope).unwrap_or_else(|_| mark.scope.clone());
+    if contract_digest(mark.measure, &scope_now) != mark.contract {
+        return finding(Status::Regressed, measured_now, "its scope or measurement was changed without a new contract; give it a new id".into());
+    }
     let measured = match reading {
         Reading::CouldNotRun(why) => return finding(Status::CouldNotRun, None, format!("could not run: {why}")),
         Reading::Value(v) => *v,
     };
-    let scope_now = normalize_scope(mark.measure, &mark.scope).unwrap_or_else(|_| mark.scope.clone());
-    if contract_digest(mark.measure, &scope_now) != mark.contract {
-        return finding(Status::Regressed, Some(measured), "its scope or measurement was changed without a new contract; give it a new id".into());
-    }
     if better(mark.measure, measured, mark.value) {
         return finding(Status::Improved, Some(measured), format!("{measured} is better than the mark {}", mark.value));
     }

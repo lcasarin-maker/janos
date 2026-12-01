@@ -114,16 +114,51 @@ fn measure_of(root: &Path, m: &Mark) -> Reading {
 
 #[cfg(unix)]
 #[test]
-fn links_are_not_followed_when_measuring() {
+fn a_link_or_special_file_in_scope_is_could_not_run_never_a_smaller_count() {
     let root = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("big.rs"), "1\n2\n3\n").unwrap();
     std::fs::create_dir_all(root.path().join("app")).unwrap();
+    std::fs::create_dir_all(root.path().join("plain")).unwrap();
     std::fs::write(root.path().join("app/own.rs"), "1\n").unwrap();
+    std::fs::write(root.path().join("plain/own.rs"), "1\n").unwrap();
+    for measure in [Measure::Files, Measure::Lines] {
+        assert_eq!(measure_of(root.path(), &mark("m", measure, &["plain"], 0.0)), Reading::Value(1.0));
+    }
+    // A link inside the scope.
     std::os::unix::fs::symlink(outside.path(), root.path().join("app/out")).unwrap();
+    // A link on the way to the scope.
     std::os::unix::fs::symlink(outside.path(), root.path().join("linked")).unwrap();
-    assert_eq!(measure_of(root.path(), &mark("m", Measure::Lines, &["app"], 0.0)), Reading::Value(1.0));
-    assert!(matches!(measure_of(root.path(), &mark("m", Measure::Lines, &["linked"], 0.0)), Reading::CouldNotRun(_)));
+    for measure in [Measure::Files, Measure::Lines] {
+        for scope in ["app", "linked"] {
+            let r = measure_of(root.path(), &mark("m", measure, &[scope], 0.0));
+            assert!(matches!(r, Reading::CouldNotRun(_)), "{scope}: {r:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_special_file_in_scope_is_could_not_run_never_left_out_of_the_count() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("app")).unwrap();
+    std::fs::write(root.path().join("app/own.rs"), "1\n").unwrap();
+    let before = measure_of(root.path(), &mark("m", Measure::Files, &["app"], 0.0));
+    assert_eq!(before, Reading::Value(1.0));
+    let _socket = std::os::unix::net::UnixListener::bind(root.path().join("app/s.sock")).unwrap();
+    let after = measure_of(root.path(), &mark("m", Measure::Files, &["app"], 0.0));
+    assert!(matches!(after, Reading::CouldNotRun(ref why) if why.contains("special")), "{after:?}");
+}
+
+#[test]
+fn a_changed_scope_is_reported_even_when_the_measurement_is_missing() {
+    let mut m = mark("size", Measure::Lines, &["app/src"], 1000.0);
+    m.scope = vec!["app/src/small".into()];
+    let f = evaluate(&m, &Reading::CouldNotRun("no folder".into()), day("2026-06-01"));
+    assert_eq!(f.status, Status::Regressed);
+    assert!(f.detail.contains("new contract"));
+    let intact = mark("size", Measure::Lines, &["app/src"], 1000.0);
+    assert_eq!(evaluate(&intact, &Reading::CouldNotRun("no folder".into()), day("2026-06-01")).status, Status::CouldNotRun);
 }
 
 #[test]

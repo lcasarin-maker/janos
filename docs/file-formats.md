@@ -49,8 +49,10 @@ with them and not with a commit. The generated schema is
 
 - A mark measures `files` or `lines` under project folders (`scope`), a given `warnings` count or
   `coverage_percent`, or the `similarity` of the latest whole result of one check (`scope` is the
-  check's id). Files and lines don't follow links, count at most 100 000 entries and skip the lines
-  of binary files; a folder that is missing or too big is "could not run", not zero.
+  check's id). Files and lines count at most 100 000 entries and skip the lines of binary files; a
+  folder that is missing or too big, or a link or special file inside the scope, is "could not run":
+  nothing is left out of a count. A mark whose scope was changed reads as regressed even when its
+  measurement is missing.
 - A mark may only improve: files, lines and warnings go down, coverage and similarity go up.
   `project_quality_tighten` never loosens a mark, drops one or changes a scope. A different scope
   or measurement is a new contract, so it takes a new `id`. `contract` is a digest of the
