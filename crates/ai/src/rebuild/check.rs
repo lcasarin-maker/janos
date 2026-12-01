@@ -135,9 +135,11 @@ fn own_build(app: &Path, tool: &stacks::Toolchain, stop: &CheckStop, env: &[(&st
 pub(super) enum OwnTestsOutcome {
     Passed,
     Failed,
-    /// Nothing declares tests for this project: no suite is expected.
+    /// There is positive evidence that no suite exists (a static site; the toolchain's own marker,
+    /// such as a package.json with no test script, says none is declared).
     NotApplicable,
-    /// The project's test command ran and found no tests: the toolchain expects some.
+    /// No tests ran and nothing proves none exist: the runner is unknown, or it ran (even with
+    /// exit 0) and said it found no tests. Unverified, never a pass.
     NoneFound,
 }
 
@@ -149,7 +151,15 @@ pub(super) fn own_tests_check(
     env: &[(&str, &OsStr)],
 ) -> Result<(OwnTestsOutcome, String), ToolError> {
     let Some(tool) = tool else {
-        return Ok((OwnTestsOutcome::NotApplicable, "No tests ran: Craft Anything doesn't know how to test this kind of project.".into()));
+        // An unknown toolchain proves nothing about whether tests exist; only a static site does.
+        return Ok(if static_site(app) {
+            (OwnTestsOutcome::NotApplicable, "No tests ran: a static site has no test suite.".into())
+        } else {
+            (
+                OwnTestsOutcome::NoneFound,
+                "No tests ran: Craft Anything doesn't know how to test this kind of project, so it can't tell whether it has any.".into(),
+            )
+        });
     };
     let says_none = |text: &str| tool.no_tests.iter().find(|n| text.contains(n.as_str())).cloned();
     if let Some(name) = &tool.test_script {
@@ -161,7 +171,11 @@ pub(super) fn own_tests_check(
         }
     }
     match run_tool(app, tool, &tool.test, 30, stop, env) {
-        Ok((true, _)) => Ok((OwnTestsOutcome::Passed, format!("`{}` passed.", tool.test.join(" ")))),
+        // A runner that exits 0 can still have run nothing: its own no-tests message says so.
+        Ok((true, out)) => match says_none(&out).filter(|_| tool.test_script.is_none()) {
+            Some(why) => Ok((OwnTestsOutcome::NoneFound, format!("No tests ran: {}.", why.trim_end_matches('.')))),
+            None => Ok((OwnTestsOutcome::Passed, format!("`{}` passed.", tool.test.join(" ")))),
+        },
         Ok((false, out)) => match says_none(&out).filter(|_| tool.test_script.is_none()) {
             Some(why) => Ok((OwnTestsOutcome::NoneFound, format!("No tests ran: {}.", why.trim_end_matches('.')))),
             None => Ok((OwnTestsOutcome::Failed, format!("The project's tests failed:\n{}", last_lines(&out, 20)))),
@@ -411,8 +425,16 @@ func TestAnswer(t *testing.T) {
         let err = tests(&missing).unwrap_err();
         assert_eq!(err.code, ErrorCode::EngineMissing, "{err:?}");
         assert!(err.message.starts_with("Couldn't run the tests"), "{err:?}");
+        // A runner that exits 0 without running a test didn't pass.
+        let (outcome, note) = tests(&stand_in("echo 'no tests here'; exit 0", &["no tests here"])).unwrap();
+        assert!(outcome == OwnTestsOutcome::NoneFound && note.starts_with("No tests ran"), "exit 0 with no tests is not a pass: {note}");
+        assert_eq!(tests(&stand_in("echo 'adds: ok'; exit 0", &["no tests here"])).unwrap().0, OwnTestsOutcome::Passed, "other output still passes");
+        // An unknown toolchain doesn't prove there is no suite; only a static site does.
         let (outcome, note) = own_tests_check(d.path(), None, &stop, &[]).unwrap();
-        assert!(outcome == OwnTestsOutcome::NotApplicable && note.starts_with("No tests ran"), "{note}");
+        assert!(outcome == OwnTestsOutcome::NoneFound && note.starts_with("No tests ran"), "no evidence: {note}");
+        std::fs::write(d.path().join("index.html"), "<p>hi</p>").unwrap();
+        let (outcome, note) = own_tests_check(d.path(), None, &stop, &[]).unwrap();
+        assert!(outcome == OwnTestsOutcome::NotApplicable && note.contains("static site"), "{note}");
     }
 
     #[cfg(unix)]
