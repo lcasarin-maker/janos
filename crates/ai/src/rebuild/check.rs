@@ -152,8 +152,8 @@ pub(super) fn own_tests_check(
 ) -> Result<(OwnTestsOutcome, String), ToolError> {
     let Some(tool) = tool else {
         // An unknown toolchain proves nothing about whether tests exist; only a static site does.
-        return Ok(if static_site(app) {
-            (OwnTestsOutcome::NotApplicable, "No tests ran: a static site has no test suite.".into())
+        return Ok(if static_site(app) && !has_test_evidence(app) {
+            (OwnTestsOutcome::NotApplicable, "No tests ran: a static site with no test script or test files has no test suite.".into())
         } else {
             (
                 OwnTestsOutcome::NoneFound,
@@ -174,6 +174,10 @@ pub(super) fn own_tests_check(
         // A runner that exits 0 can still have run nothing: its own no-tests message says so.
         Ok((true, out)) => match says_none(&out).filter(|_| tool.test_script.is_none()) {
             Some(why) => Ok((OwnTestsOutcome::NoneFound, format!("No tests ran: {}.", why.trim_end_matches('.')))),
+            // The toolchain's own count of executed tests, over the whole run: zero is none ran.
+            None if tool.tests_executed(&out) == Some(0) => {
+                Ok((OwnTestsOutcome::NoneFound, format!("No tests ran: `{}` exited 0 but executed no tests.", tool.test.join(" "))))
+            }
             None => Ok((OwnTestsOutcome::Passed, format!("`{}` passed.", tool.test.join(" ")))),
         },
         Ok((false, out)) => match says_none(&out).filter(|_| tool.test_script.is_none()) {
@@ -289,6 +293,39 @@ pub(super) fn build_check(
         Ok((false, out)) => Ok((false, format!("Build failed: {}", error_lines(&out)))),
         Err(e) => step_error("build", e),
     }
+}
+
+/// Signs that a project has tests, whatever its kind: a package.json `test` script that isn't a
+/// placeholder, a folder named `test`, `tests`, `__tests__` or `spec`, or a file named like a test
+/// (`*.test.*`, `*.spec.*`, `test_*`, `*_test.*`). Looks three levels down, skipping dependencies.
+fn has_test_evidence(app: &Path) -> bool {
+    let placeholder = stacks::toolchain_in(app).map(|t| t.no_tests.clone()).unwrap_or_default();
+    if craft_anything_engine::outputs::npm_script(app, "test").is_some_and(|s| !s.trim().is_empty() && !placeholder.iter().any(|p| p == s.trim())) {
+        return true;
+    }
+    let mut stack = vec![(app.to_path_buf(), 0u8)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten().take(10_000) {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+            if is_dir {
+                if matches!(name.as_str(), "test" | "tests" | "__tests__" | "spec") {
+                    return true;
+                }
+                if depth < 3 && !matches!(name.as_str(), "node_modules" | ".git" | "target" | "dist" | "build" | ".venv" | "venv") {
+                    stack.push((entry.path(), depth + 1));
+                }
+            } else if name.contains(".test.")
+                || name.contains(".spec.")
+                || name.starts_with("test_")
+                || name.split('.').next().is_some_and(|stem| stem.ends_with("_test"))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The engine whose own build runs: the stack's, unless app/ holds another kind of project
@@ -429,12 +466,39 @@ func TestAnswer(t *testing.T) {
         let (outcome, note) = tests(&stand_in("echo 'no tests here'; exit 0", &["no tests here"])).unwrap();
         assert!(outcome == OwnTestsOutcome::NoneFound && note.starts_with("No tests ran"), "exit 0 with no tests is not a pass: {note}");
         assert_eq!(tests(&stand_in("echo 'adds: ok'; exit 0", &["no tests here"])).unwrap().0, OwnTestsOutcome::Passed, "other output still passes");
+        // The toolchain's own count of executed tests, summed over the whole run (cargo, go).
+        let cargo = || craft_anything_engine::toolchains::catalogue().iter().find(|t| t.name == "Rust").expect("the table has Rust").clone();
+        let go = || craft_anything_engine::toolchains::catalogue().iter().find(|t| t.name == "Go").expect("the table has Go").clone();
+        let ran_with = |tool: &stacks::Toolchain, out: &str, code: &str| {
+            let test = ["sh", "-c", "printf '%s\\n' \"$1\"; exit $2", "sh", out, code].map(String::from).to_vec();
+            tests(&stacks::Toolchain { test, build: Vec::new(), ..tool.clone() }).unwrap().0
+        };
+        let ran = |tool: &stacks::Toolchain, out: &str| ran_with(tool, out, "0");
+        let empty = "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+        let some = "running 3 tests\n\ntest result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+        assert_eq!(ran(&cargo(), &format!("{empty}\n{empty}")), OwnTestsOutcome::NoneFound, "every binary at 0 ran nothing, though cargo exited 0");
+        assert_eq!(
+            ran(&cargo(), "test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out"),
+            OwnTestsOutcome::NoneFound,
+            "ignored didn't run"
+        );
+        assert_eq!(ran(&cargo(), &format!("{empty}\n{some}\n{empty}")), OwnTestsOutcome::Passed, "judged on the total, not per binary");
+        assert_eq!(ran_with(&cargo(), "test result: FAILED. 0 passed; 1 failed; 0 ignored", "101"), OwnTestsOutcome::Failed, "a failing test fails");
+        assert_eq!(ran(&go(), "?   \tx/a\t[no test files]\nok  \tx/b\t0.002s [no tests to run]"), OwnTestsOutcome::NoneFound, "go ran nothing");
+        assert_eq!(ran(&go(), "?   \tx/a\t[no test files]\nok  \tx/b\t0.31s"), OwnTestsOutcome::Passed, "one package that ran tests");
         // An unknown toolchain doesn't prove there is no suite; only a static site does.
         let (outcome, note) = own_tests_check(d.path(), None, &stop, &[]).unwrap();
         assert!(outcome == OwnTestsOutcome::NoneFound && note.starts_with("No tests ran"), "no evidence: {note}");
         std::fs::write(d.path().join("index.html"), "<p>hi</p>").unwrap();
         let (outcome, note) = own_tests_check(d.path(), None, &stop, &[]).unwrap();
         assert!(outcome == OwnTestsOutcome::NotApplicable && note.contains("static site"), "{note}");
+        // ... and not one that has test files or a test script.
+        for file in ["page.test.js", "test_page.py", "page_test.go"] {
+            let site = tempfile::tempdir().unwrap();
+            std::fs::write(site.path().join("index.html"), "<p>hi</p>").unwrap();
+            std::fs::write(site.path().join(file), "").unwrap();
+            assert_eq!(own_tests_check(site.path(), None, &stop, &[]).unwrap().0, OwnTestsOutcome::NoneFound, "{file} is a sign of tests");
+        }
     }
 
     #[cfg(unix)]

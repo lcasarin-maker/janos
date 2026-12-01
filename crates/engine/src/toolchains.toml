@@ -8,6 +8,9 @@ found_by = ["Cargo.toml"]
 sources = ["src/*.rs"]
 build = ["cargo", "build", "--quiet"]
 test = ["cargo", "test", "--quiet"]
+# Every binary prints "test result: ok. N passed; M failed; K ignored"; ignored didn't run.
+count_lines = ["test result:"]
+count_words = ["passed", "failed"]
 
 [[toolchain]]
 name = "Node.js"
@@ -43,6 +46,9 @@ found_by = ["go.mod"]
 sources = ["*.go"]
 build = ["go", "build", "./..."]
 test = ["go", "test", "./..."]
+# A package that ran tests prints "ok" or "FAIL"; "[no test files]" and "[no tests to run]" ran none.
+count_lines = ["ok ", "FAIL "]
+count_skip = ["[no tests to run]", "[no test files]"]
 launch = [
     { file = "main.go", command = ["go", "run", "."] },
     { file = "cmd/*/main.go", command = ["go", "run", "{package}"] },
