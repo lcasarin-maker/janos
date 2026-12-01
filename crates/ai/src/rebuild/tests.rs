@@ -2132,7 +2132,8 @@ printf '{{"version":1,"steps":[{{"step":"move","passed":%s}},{{"step":"act","pas
             assert!(checks[1].passed() && !checks[1].good(0.0), "even a measured self-test doesn't compare every sheet value: {checks:?}");
             assert!(checks[1].claims.is_empty() && !checks[1].unknowns.is_empty());
         } else {
-            assert_eq!(checks.len(), 1, "a failed measured core-loop step stops later checks");
+            assert_eq!(checks.len(), 2, "a failed measured core-loop step stops later checks, which are recorded");
+            assert_eq!(checks[1].state, CheckState::Pending, "{checks:?}");
         }
     }
 }
@@ -2211,6 +2212,9 @@ mod picking_up_a_build {
             let rejection = std::fs::read_to_string(cx.ws.root.join("reject-build")).unwrap_or_default();
             if !rejection.is_empty() && (rejection != "once" || cx.ws.manifest.checks.is_empty()) {
                 return Ok(CheckResult::new(self.id(), cx.round, false, "The app is still missing."));
+            }
+            if cx.ws.root.join("cannot-run").exists() {
+                return Ok(CheckResult::could_not_run(self.id(), cx.round, "The checker is missing."));
             }
             let file = cx.ws.app_dir().join("check-fails");
             let left: u32 = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
@@ -2494,6 +2498,27 @@ mod picking_up_a_build {
         let ws = Workspace::open(&ws.root).unwrap();
         assert!(ws.manifest.checks.is_empty(), "an untouched build isn't checked: {:?}", ws.manifest.checks);
         assert_eq!(ws.manifest.status, Status::NeedsYou);
+    }
+
+    #[test]
+    fn a_round_where_a_check_could_not_run_does_not_reach_ready() {
+        let b = bench();
+        let mut ws = worked_on(&b);
+        ws.manifest.awaiting_check = true;
+        std::fs::write(ws.root.join("cannot-run"), "").unwrap();
+        ws.save().unwrap();
+        let (ok, _) = try_it(&b, &ws);
+        let saved = Workspace::open(&ws.root).unwrap();
+        assert!(!ok && saved.manifest.status != Status::Ready, "{:?}: {}", saved.manifest.status, saved.manifest.note);
+        assert!(saved.manifest.note.contains("Not confirmed") && saved.manifest.note.contains("1 could not run"), "{}", saved.manifest.note);
+        assert_eq!(prompts_given(&b), 0, "a builder turn cannot fix a check that couldn't run");
+        // The same project with the checker back is ready.
+        std::fs::remove_file(ws.root.join("cannot-run")).unwrap();
+        let mut ws = Workspace::open(&ws.root).unwrap();
+        ws.manifest.awaiting_check = true;
+        ws.save().unwrap();
+        assert!(try_it(&b, &ws).0);
+        assert_eq!(Workspace::open(&ws.root).unwrap().manifest.status, Status::Ready);
     }
 
     #[test]
@@ -3731,7 +3756,8 @@ fn new_python_projects_build_and_save_screenshots_through_their_toolchain() {
     assert!(!shot.exists(), "the old screenshot cannot make a failed run pass");
     std::fs::write(app.join("fail-build"), "").unwrap();
     let checks = worker.run_checks(&ws, &AppKind, 2).unwrap();
-    assert_eq!(checks.len(), 1);
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[1].state, CheckState::Pending, "the screenshot waits on the build: {checks:?}");
     assert!(!checks[0].passed() && checks[0].note.contains("fixture compilation failed"), "{checks:?}");
 }
 
@@ -4910,7 +4936,9 @@ fn a_persons_own_project_is_judged_by_its_own_build_and_tests_whatever_its_kind(
     let (_d, ws) = own_folder("index.html", Edit);
     let r = check_worker(&ws, false).run_checks(&ws, &GameKind, 1).unwrap();
     assert_eq!(r.iter().map(|c| c.check.as_str()).collect::<Vec<_>>(), [CheckResult::BUILD, kinds::own::OwnTestsCheck::ID]);
-    assert!(r.iter().all(|c| c.good(90.0)), "{r:?}");
+    assert!(r[0].good(90.0) && !r[1].good(90.0), "a run with no tests is never good: {r:?}");
+    assert_eq!(self_check::verdict(&r), self_check::Verdict::Undetermined, "a passing build plus no tests is not a pass: {r:?}");
+    assert!(!self_check::report(&r, 90.0, &[], |_| false).contains("This would pass"));
     assert!(!r[0].skipped && r[1].skipped, "{r:?}");
     assert!(r[0].passed() && r[1].state == CheckState::CouldNotRun, "a test run that found no tests didn't pass: {r:?}");
     let counts = self_check::counts_line(&r);
@@ -4944,7 +4972,8 @@ fn a_self_check_round_stops_at_pause_and_at_its_time_limit() {
     // With time left, both checks run as they do without a limit.
     let r = check_worker(&ws, false).run_checks_within(&ws, &GameKind, round, Some(Duration::from_secs(600))).unwrap();
     assert_eq!(r.len(), 2, "{r:?}");
-    assert!(r.iter().all(|c| c.good(90.0)), "{r:?}");
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert!(r[0].passed() && r[1].state == CheckState::CouldNotRun, "{r:?}");
 }
 
 /// Each check is said before it runs, as a step of its own, so a stall names the check it is in.

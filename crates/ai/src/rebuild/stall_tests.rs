@@ -437,7 +437,8 @@ fn own_project_build_check_separates_missing_tool_from_real_failure() {
     let failing = write_standin_tool(dir.path(), "failing-own-godot", "ERROR: own build failed", 1);
     worker.editor = Some(failing);
     let checks = worker.run_checks(&ws, &GameKind, 1).unwrap();
-    assert_eq!(checks.len(), 1);
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[1].state, CheckState::Pending, "the tests wait on the build: {checks:?}");
     assert!(!checks[0].passed() && checks[0].note.contains("ERROR: own build failed"), "{checks:?}");
 }
 

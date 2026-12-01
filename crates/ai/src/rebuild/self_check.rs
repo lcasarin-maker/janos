@@ -90,17 +90,16 @@ pub enum Verdict {
     Passed,
     /// A check ran and failed.
     NotPassed,
-    /// Nothing failed, but not every expected check ran and passed (or none was expected: 0 of 0
-    /// is never a pass). An optional check that couldn't run doesn't count as expected.
+    /// Nothing failed, but not every check ran and passed (or none was expected: 0 of 0 is never
+    /// a pass). A check that could not run, optional or not, is never a pass.
     Undetermined,
 }
 
-/// A round's verdict: all of the expected (not optional-and-skipped) checks must have run and passed.
+/// A round's verdict: every expected check must have run and passed.
 pub fn verdict(checks: &[CheckResult]) -> Verdict {
-    let expected: Vec<_> = checks.iter().filter(|c| !c.skipped).collect();
-    if expected.iter().any(|c| c.state == CheckState::Failed) {
+    if checks.iter().any(|c| c.state == CheckState::Failed) {
         Verdict::NotPassed
-    } else if expected.is_empty() || expected.iter().any(|c| !c.passed()) {
+    } else if checks.is_empty() || checks.iter().any(|c| !c.passed()) {
         Verdict::Undetermined
     } else {
         Verdict::Passed
@@ -319,6 +318,17 @@ mod tests {
         let text = report(&[built, broken], 90.0, &[]);
         assert!(text.contains("judge_style: could not run") && text.contains("Checks: 1 passed, 0 failed, 1 could not run, 0 pending."), "{text}");
         assert!(!text.contains("This would pass"), "{text}");
+    }
+
+    #[test]
+    fn a_passing_build_plus_an_optional_check_that_could_not_run_is_not_a_pass() {
+        let built = CheckResult::new("build", 1, true, "Built.");
+        let no_tests = CheckResult { skipped: true, ..CheckResult::could_not_run("own-tests", 1, "No tests ran.") };
+        assert!(!no_tests.good(0.0));
+        let round = [built, no_tests];
+        assert_eq!(verdict(&round), Verdict::Undetermined);
+        let text = report(&round, 90.0, &[]);
+        assert!(!text.contains("This would pass") && text.contains("1 could not run"), "{text}");
     }
 
     #[test]

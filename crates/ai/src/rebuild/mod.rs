@@ -1271,35 +1271,27 @@ impl Worker {
         if let Some(url) = self.preview.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(StaticServer::url) {
             self.emit(RunEvent::Preview(url));
         }
-        let last = ws.manifest.checks.last().cloned();
+        // Checks still pending come after the one that stopped the round; it is the one to look at.
+        let last = ws.manifest.checks.iter().rfind(|c| c.state != CheckState::Pending).cloned();
         // A site that builds but isn't close enough is still usable; no working build is not.
-        // A check that couldn't run (a broken plugin) doesn't undo a build that was seen to work.
-        let built = ws
-            .manifest
-            .checks
-            .iter()
-            .rev()
-            .take_while(|c| Some(c.round) == last.as_ref().map(|l| l.round))
-            .any(|c| c.check == CheckResult::BUILD && c.passed());
-        let usable = last.as_ref().is_some_and(|c| c.passed() || (c.state == CheckState::CouldNotRun && built));
+        // A check that couldn't run isn't a build that doesn't work: the verdict below says it wasn't confirmed.
+        let usable = last.as_ref().is_some_and(|c| c.state != CheckState::Failed);
         if !usable {
             let why = last.map(|c| c.note).unwrap_or_default();
             return Err(ToolError::new(ErrorCode::ProgramFailed, format!("The build isn't working yet. {why}").trim().to_string())
                 .with_remediation("Ask for a fix in the box below, or press Try again."));
         }
-        let last = ws.manifest.checks.last().cloned();
         // The last round's checks, all of them: the last one alone (say a mechanics sheet) isn't the verdict.
         let last_round: Vec<CheckResult> = last.map(|l| ws.manifest.checks.iter().filter(|c| c.round == l.round).cloned().collect()).unwrap_or_default();
-        // The four counts are always said, zeros included; "Ready" with checks that didn't all run
-        // and pass is said to be unconfirmed rather than passed.
+        // The four counts are always said, zeros included. Ready means every expected check ran
+        // and passed: a round where one couldn't run (or none was expected) stays with the person.
         let counts = self_check::counts_line(&last_round);
-        let mut summary = match self_check::verdict(&last_round) {
-            self_check::Verdict::Passed | self_check::Verdict::NotPassed => format!("Ready: {}; {counts}.", self_check::summary(&last_round, opts.good_enough)),
-            self_check::Verdict::Undetermined if last_round.is_empty() => format!("Ready, but no check ran, so it is not confirmed ({counts})."),
-            self_check::Verdict::Undetermined => {
-                format!("Ready, but not every check ran, so it is not confirmed: {}; {counts}.", self_check::summary(&last_round, opts.good_enough))
-            }
-        };
+        if self_check::verdict(&last_round) == self_check::Verdict::Undetermined {
+            let what = if last_round.is_empty() { "no check ran".to_string() } else { self_check::summary(&last_round, opts.good_enough) };
+            return Err(ToolError::new(ErrorCode::ProgramFailed, format!("Not confirmed: not every check ran and passed ({what}; {counts})."))
+                .with_remediation("Say what to do about the checks that didn't run, or press Try again."));
+        }
+        let mut summary = format!("Ready: {}; {counts}.", self_check::summary(&last_round, opts.good_enough));
         // What the builder couldn't find out is said, not hidden.
         match self_check::open_questions(ws).len() {
             0 => {}

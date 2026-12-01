@@ -322,8 +322,11 @@ impl Worker {
             let r = c.run(&mut cx)?;
             // An optional check that couldn't run (a project with no tests) doesn't stop the rest.
             let stops = !r.passed() && !r.skipped;
+            let said = format!("Not run: {} didn't pass, and the checks after it need it.", r.check);
             out.push(r);
             if stops {
+                // Recorded, so the counts cover all the expected work.
+                out.extend(checks[i + 1..].iter().map(|later| CheckResult::pending(later.id(), round, said.clone())));
                 break;
             }
         }
@@ -354,7 +357,8 @@ pub trait Check: Send + Sync {
 }
 
 /// A plugin check absent from the kind's own list retains the default refinement behavior. A check
-/// that could not run is the checker's failure: another builder turn cannot fix it.
+/// that could not run is the checker's failure, and one still pending waits on another: another
+/// builder turn cannot fix either.
 pub(super) fn can_refine(checks: &[Box<dyn Check>], result: &CheckResult) -> bool {
     result.state != CheckState::CouldNotRun && checks.iter().find(|check| check.id() == result.check).is_none_or(|check| check.can_refine(result))
 }

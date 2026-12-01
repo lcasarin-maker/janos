@@ -309,7 +309,8 @@ pub struct CheckResult {
     pub check: String,
     /// What the check came to; `Passed` means the build works: it built, or it was served and compared.
     pub state: CheckState,
-    /// An optional check did not run (its state is `CouldNotRun`). Readiness is still determined by `good`.
+    /// An optional check did not run (its state is `CouldNotRun`). It doesn't stop later checks, but
+    /// it is not a pass either.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skipped: bool,
     /// 0..=100, higher is closer. `None` when the build wasn't compared.
@@ -406,10 +407,11 @@ impl CheckResult {
         self.state == CheckState::Passed
     }
 
-    /// Passed (or an optional check that did not run) with nothing left unknown and every claim
-    /// holding, and (when compared) at least as alike as its own bar, else `good_enough`.
+    /// Passed with nothing left unknown and every claim holding, and (when compared) at least as
+    /// alike as its own bar, else `good_enough`. A check that could not run is never good, even an
+    /// optional one: nothing was inspected.
     pub fn good(&self, good_enough: f64) -> bool {
-        (self.passed() || (self.skipped && self.state == CheckState::CouldNotRun))
+        self.passed()
             && self.unknowns.is_empty()
             && self.claims.iter().all(|c| c.passed)
             && self.similarity.is_none_or(|s| s >= self.good_enough.unwrap_or(good_enough))
@@ -2985,7 +2987,7 @@ mod tests {
         let m = read_manifest(&serde_json::to_vec(&old).unwrap()).unwrap();
         let states: Vec<_> = m.checks.iter().map(|c| c.state).collect();
         assert_eq!((m.version, states), (MANIFEST_VERSION, vec![CheckState::Passed, CheckState::CouldNotRun, CheckState::Failed]));
-        assert!(m.checks[1].skipped && m.checks[1].good(0.0), "an optional check that couldn't run still doesn't hold a project back");
+        assert!(m.checks[1].skipped && !m.checks[1].good(0.0), "a check that couldn't run is never good");
         let saved = serde_json::to_value(&m).unwrap();
         assert_eq!(saved["checks"][1]["state"], "could_not_run");
         assert!(saved["checks"][1].get("passed").is_none(), "state is the one source of truth");
