@@ -72,11 +72,33 @@
           }
         },
         "value": {
-          "description": "The best value reached; a build must not be worse.",
+          "description": "The best value reached; a build must not be worse. A whole number for files, lines and warnings.",
           "type": "number",
           "format": "double"
         }
       },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "measure": {
+                "enum": [
+                  "files",
+                  "lines",
+                  "warnings"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "multipleOf": 1
+              }
+            }
+          }
+        }
+      ],
       "required": [
         "id",
         "measure",

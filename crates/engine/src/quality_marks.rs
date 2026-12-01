@@ -97,6 +97,7 @@ pub struct Exception {
 
 /// One mark.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = whole_counts)]
 pub struct Mark {
     /// Its name: lower-case letters, digits, `-` and `_`.
     pub id: String,
@@ -104,13 +105,24 @@ pub struct Mark {
     /// For files and lines, project-relative folders (or files). For similarity, the check's id.
     /// For the others, a short label of what the number covers.
     pub scope: Vec<String>,
-    /// The best value reached; a build must not be worse.
+    /// The best value reached; a build must not be worse. A whole number for files, lines and warnings.
     pub value: f64,
     /// A digest of the measurement and scope, written with the mark; a mismatch means the scope
     /// was edited without a new contract.
     pub contract: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exception: Option<Exception>,
+}
+
+/// The schema's measure-specific rule: files, lines and warnings are whole numbers.
+fn whole_counts(schema: &mut schemars::Schema) {
+    schema.insert(
+        "allOf".into(),
+        serde_json::json!([{
+            "if": {"properties": {"measure": {"enum": ["files", "lines", "warnings"]}}},
+            "then": {"properties": {"value": {"multipleOf": 1}}}
+        }]),
+    );
 }
 
 /// The file.
@@ -137,7 +149,8 @@ pub fn contract_digest(measure: Measure, scope: &[String]) -> String {
     let mut h = Sha256::new();
     h.update(measure.name().as_bytes());
     for s in scope {
-        h.update([0]);
+        // Length-prefixed, so `["a", "b"]` and `["a\0b"]` can't share a digest.
+        h.update((s.len() as u64).to_le_bytes());
         h.update(s.as_bytes());
     }
     hex::encode(h.finalize())
@@ -153,20 +166,27 @@ pub fn normalize_scope(measure: Measure, scope: &[String]) -> Result<Vec<String>
     let mut out: Vec<String> = Vec::new();
     for raw in scope {
         let s = raw.trim();
-        let s = if measure.reads_files() { s.trim_end_matches('/') } else { s };
+        // Slashes and spaces go in one pass, so `src /` has one spelling however often it is read.
+        let s = if measure.reads_files() { s.trim_end_matches(|c: char| c == '/' || c.is_whitespace()) } else { s };
         if s.is_empty() || s.len() > 200 {
             return Err("a scope entry is empty or longer than 200 characters".into());
         }
-        if measure.reads_files() && (s.contains('\\') || Path::new(s).components().any(|c| !matches!(c, Component::Normal(_)))) {
-            return Err(format!("{s:?} isn't a folder inside the project (use a relative path with `/`, no `.` or `..`)"));
+        if measure.reads_files() {
+            // `:` is refused so a Windows drive prefix (`C:x`) can't make a walk leave the project.
+            if s.contains('\\') || s.contains(':') || Path::new(s).components().any(|c| !matches!(c, Component::Normal(_))) {
+                return Err(format!("{s:?} isn't a folder inside the project (use a relative path with `/`, no `.`, `..` or `:`)"));
+            }
+            // Repeated separators name the same folder: keep one spelling.
+            out.push(Path::new(s).components().filter_map(|c| c.as_os_str().to_str()).collect::<Vec<_>>().join("/"));
+        } else {
+            out.push(s.to_string());
         }
-        out.push(s.to_string());
     }
     out.sort();
     out.dedup();
     if measure.reads_files() {
-        let all = out.clone();
-        out.retain(|s| !all.iter().any(|o| o != s && s.starts_with(&format!("{o}/"))));
+        let all: std::collections::HashSet<String> = out.iter().cloned().collect();
+        out.retain(|s| !s.match_indices('/').any(|(i, _)| all.contains(&s[..i])));
     }
     if out.is_empty() {
         return Err("a mark needs a scope".into());
@@ -178,7 +198,8 @@ pub fn normalize_scope(measure: Measure, scope: &[String]) -> Result<Vec<String>
 }
 
 fn value_ok(measure: Measure, v: f64) -> Result<(), String> {
-    if !v.is_finite() || v < 0.0 || (measure.is_percent() && v > 100.0) {
+    let counts = matches!(measure, Measure::Files | Measure::Lines | Measure::Warnings);
+    if !v.is_finite() || v < 0.0 || (measure.is_percent() && v > 100.0) || (counts && v.fract() != 0.0) {
         return Err(format!("{v} isn't a valid {} value", measure.name()));
     }
     Ok(())
@@ -238,7 +259,12 @@ fn parse(bytes: &[u8]) -> Result<QualityMarks, String> {
 pub fn save(root: &Path, marks: &QualityMarks) -> Result<(), ToolError> {
     validate(marks).map_err(ToolError::invalid)?;
     let text = serde_json::to_string_pretty(marks).map_err(|e| ToolError::new(ErrorCode::FileError, e.to_string()))?;
-    craft_anything_platform::fs::write_atomic(&root.join(MARKS_FILE), (text + "\n").as_bytes())
+    let bytes = (text + "\n").into_bytes();
+    // A file the next load would refuse must not replace a readable one.
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(ToolError::invalid(format!("the marks would take {} bytes; the file is read up to {MAX_BYTES}", bytes.len())));
+    }
+    craft_anything_platform::fs::write_atomic(&root.join(MARKS_FILE), &bytes)
 }
 
 /// What was measured, or why it couldn't be.
@@ -293,17 +319,24 @@ fn tree_reading(root: &Path, mark: &Mark, cancel: &CancelToken) -> Result<f64, S
                 return Err(format!("{prefix} goes through a link, which isn't followed"));
             }
         }
+        let too_big = || format!("{prefix} has more than {MAX_ENTRIES} entries or is nested deeper than {MAX_DEPTH} folders");
         let mut stack = vec![(at, 0usize)];
+        entries += 1;
         while let Some((path, depth)) = stack.pop() {
             cancel.check().map_err(|e| e.message)?;
-            entries += 1;
             if entries > MAX_ENTRIES || depth > MAX_DEPTH {
-                return Err(format!("{prefix} has more than {MAX_ENTRIES} entries or is nested deeper than {MAX_DEPTH} folders"));
+                return Err(too_big());
             }
             let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             if meta.is_dir() {
                 for entry in std::fs::read_dir(&path).map_err(|e| format!("{}: {e}", path.display()))? {
                     let entry = entry.map_err(|e| format!("{}: {e}", path.display()))?;
+                    // The budget and cancellation apply as entries are read, not after a wide folder is buffered.
+                    cancel.check().map_err(|e| e.message)?;
+                    entries += 1;
+                    if entries > MAX_ENTRIES {
+                        return Err(too_big());
+                    }
                     stack.push((entry.path(), depth + 1));
                 }
             } else if meta.is_file() {

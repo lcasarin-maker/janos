@@ -273,3 +273,52 @@ fn the_schema_is_current() {
     let saved = std::fs::read_to_string(path).unwrap_or_default();
     assert_eq!(saved.replace("\r\n", "\n"), quality_marks_schema());
 }
+
+fn scope(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn scope_entries_that_differ_only_in_spelling_share_one_contract() {
+    let one = |items: &[&str]| normalize_scope(Measure::Files, &scope(items)).unwrap();
+    assert_eq!(one(&["src /"]), one(&["src"]), "trailing space and slash go together");
+    assert_eq!(one(&["app//src", "app/src/"]), vec!["app/src".to_string()], "repeated separators are one folder");
+    let again = one(&["src /"]);
+    assert_eq!(normalize_scope(Measure::Files, &again).unwrap(), again, "normalising twice changes nothing");
+    assert_eq!(one(&["a", "a/b/c", "a/b", "ab"]), scope(&["a", "ab"]), "entries inside another folder drop out");
+    // Entry boundaries are part of the digest.
+    assert_ne!(contract_digest(Measure::Warnings, &scope(&["a", "b"])), contract_digest(Measure::Warnings, &scope(&["a\0b"])));
+}
+
+#[test]
+fn a_scope_with_a_colon_is_refused_for_files_but_fine_for_labels() {
+    assert!(normalize_scope(Measure::Files, &scope(&["src/C:evil"])).is_err());
+    assert!(normalize_scope(Measure::Warnings, &scope(&["lint: all crates"])).is_ok());
+}
+
+#[test]
+fn counts_are_whole_numbers_and_percentages_are_not() {
+    for m in [Measure::Files, Measure::Lines, Measure::Warnings] {
+        assert!(value_ok(m, 1.5).is_err(), "{m:?}");
+        assert!(value_ok(m, 2.0).is_ok());
+    }
+    assert!(value_ok(Measure::CoveragePercent, 81.5).is_ok());
+    assert!(value_ok(Measure::Similarity, 99.25).is_ok());
+}
+
+#[test]
+fn a_file_the_next_load_would_refuse_is_not_written() {
+    let root = tempfile::tempdir().unwrap();
+    let mut state = QualityMarks::default();
+    let big = "x".repeat(MAX_TEXT);
+    let mut m = mark("a", Measure::Warnings, &["all"], 1.0);
+    m.exception = Some(Exception { reason: big, expires: "2026-06-10".into() });
+    for i in 0..MAX_MARKS {
+        let mut n = m.clone();
+        n.id = format!("m{i}");
+        n.scope = vec!["s".repeat(200); 40];
+        state.marks.push(n);
+    }
+    assert!(save(root.path(), &state).is_err());
+    assert!(!root.path().join(MARKS_FILE).exists(), "nothing replaced the file");
+}
