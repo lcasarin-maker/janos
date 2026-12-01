@@ -306,6 +306,10 @@ fn similarity(checks: &[CheckResult], id: &str) -> Result<f64, String> {
 }
 
 fn tree_reading(root: &Path, mark: &Mark, cancel: &CancelToken) -> Result<f64, String> {
+    tree_reading_within(root, mark, cancel, MAX_ENTRIES)
+}
+
+fn tree_reading_within(root: &Path, mark: &Mark, cancel: &CancelToken, max_entries: usize) -> Result<f64, String> {
     let scope = normalize_scope(mark.measure, &mark.scope)?;
     let mut files = 0u64;
     let mut lines = 0u64;
@@ -319,12 +323,12 @@ fn tree_reading(root: &Path, mark: &Mark, cancel: &CancelToken) -> Result<f64, S
                 return Err(format!("{prefix} goes through a link, which isn't followed"));
             }
         }
-        let too_big = || format!("{prefix} has more than {MAX_ENTRIES} entries or is nested deeper than {MAX_DEPTH} folders");
+        let too_big = || format!("{prefix} has more than {max_entries} entries or is nested deeper than {MAX_DEPTH} folders");
         let mut stack = vec![(at, 0usize)];
         entries += 1;
         while let Some((path, depth)) = stack.pop() {
             cancel.check().map_err(|e| e.message)?;
-            if entries > MAX_ENTRIES || depth > MAX_DEPTH {
+            if entries > max_entries || depth > MAX_DEPTH {
                 return Err(too_big());
             }
             let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -334,7 +338,7 @@ fn tree_reading(root: &Path, mark: &Mark, cancel: &CancelToken) -> Result<f64, S
                     // The budget and cancellation apply as entries are read, not after a wide folder is buffered.
                     cancel.check().map_err(|e| e.message)?;
                     entries += 1;
-                    if entries > MAX_ENTRIES {
+                    if entries > max_entries {
                         return Err(too_big());
                     }
                     stack.push((entry.path(), depth + 1));
@@ -468,9 +472,36 @@ pub fn outcome(findings: &[Finding]) -> Outcome {
     }
 }
 
+/// The caller supplies one warning count and one coverage percent. When marks of the same such
+/// measure cover different scopes, that single number can't stand for each of them: a regression in
+/// one scope could hide behind another.
+fn shared_input_conflict<'a>(measure: Measure, scopes: impl Iterator<Item = (Measure, &'a [String])>) -> bool {
+    let mut distinct: Vec<&[String]> = Vec::new();
+    for (m, scope) in scopes {
+        if m == measure && !distinct.contains(&scope) {
+            distinct.push(scope);
+        }
+    }
+    distinct.len() > 1
+}
+
+fn shared_input_reading(measure: Measure) -> Reading {
+    Reading::CouldNotRun(format!("marks of {} cover different scopes but one value is given for all of them; keep one such mark per project", measure.name()))
+}
+
 /// Measures every mark and compares it.
 pub fn check(root: &Path, marks: &QualityMarks, inputs: &Inputs<'_>, cancel: &CancelToken, today: NaiveDate) -> Vec<Finding> {
-    marks.marks.iter().map(|m| evaluate(m, &measure(root, m, inputs, cancel), today)).collect()
+    let conflicts = |m: Measure| shared_input_conflict(m, marks.marks.iter().map(|x| (x.measure, x.scope.as_slice())));
+    let (warnings, coverage) = (conflicts(Measure::Warnings), conflicts(Measure::CoveragePercent));
+    marks
+        .marks
+        .iter()
+        .map(|m| {
+            let shared = (m.measure == Measure::Warnings && warnings) || (m.measure == Measure::CoveragePercent && coverage);
+            let reading = if shared { shared_input_reading(m.measure) } else { measure(root, m, inputs, cancel) };
+            evaluate(m, &reading, today)
+        })
+        .collect()
 }
 
 /// A new mark to start, at what is measured now.
@@ -537,6 +568,20 @@ pub fn propose(
 ) -> Result<Proposal, ToolError> {
     let mut marks = current.clone();
     let mut changes = Vec::new();
+    // Marks being added count too: a new scope must not share a value with an existing one.
+    let added: Vec<(Measure, Vec<String>)> =
+        adds.iter().map(|a| (a.measure, normalize_scope(a.measure, &a.scope).unwrap_or_else(|_| a.scope.clone()))).collect();
+    let conflicts = |m: Measure| {
+        shared_input_conflict(m, current.marks.iter().map(|x| (x.measure, x.scope.as_slice())).chain(added.iter().map(|(m, s)| (*m, s.as_slice()))))
+    };
+    let (warnings, coverage) = (conflicts(Measure::Warnings), conflicts(Measure::CoveragePercent));
+    let read = |m: &Mark| {
+        if (m.measure == Measure::Warnings && warnings) || (m.measure == Measure::CoveragePercent && coverage) {
+            shared_input_reading(m.measure)
+        } else {
+            read(m)
+        }
+    };
     for m in &mut marks.marks {
         let finding = evaluate(m, &read(m), today);
         let (action, to) = match (finding.status, finding.measured) {

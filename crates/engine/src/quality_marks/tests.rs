@@ -322,3 +322,38 @@ fn a_file_the_next_load_would_refuse_is_not_written() {
     assert!(save(root.path(), &state).is_err());
     assert!(!root.path().join(MARKS_FILE).exists(), "nothing replaced the file");
 }
+
+#[test]
+fn one_warning_count_never_stands_in_for_marks_of_different_scopes() {
+    let root = tempfile::tempdir().unwrap();
+    let client = mark("client", Measure::Warnings, &["client"], 5.0);
+    let server = mark("server", Measure::Warnings, &["server"], 5.0);
+    let given = Inputs { warnings: Some(0), ..inputs() };
+    let both = QualityMarks { version: MARKS_VERSION, marks: vec![client.clone(), server.clone()] };
+    let findings = check(root.path(), &both, &given, &CancelToken::default(), day("2026-06-01"));
+    assert!(findings.iter().all(|f| f.status == Status::CouldNotRun), "{findings:?}");
+    assert_eq!(outcome(&findings), Outcome::CouldNotRun);
+    // One scope alone is measured as before.
+    let one = QualityMarks { version: MARKS_VERSION, marks: vec![client.clone()] };
+    assert_eq!(check(root.path(), &one, &given, &CancelToken::default(), day("2026-06-01"))[0].status, Status::Improved);
+    // A new scope can't be started beside an existing one, and nothing tightens meanwhile.
+    let add = NewMark { id: "server".into(), measure: Measure::Warnings, scope: vec!["server".into()] };
+    let read = |m: &Mark| measure(root.path(), m, &given, &CancelToken::default());
+    let p = propose(&one, &[add], &[], &read, day("2026-06-01")).unwrap();
+    assert!(!p.changes_file(), "{:?}", p.changes);
+    assert_eq!(p.marks, one);
+}
+
+#[test]
+fn the_entry_budget_stops_a_wide_folder_exactly_at_its_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("wide");
+    std::fs::create_dir(&dir).unwrap();
+    for i in 0..4 {
+        std::fs::write(dir.join(i.to_string()), "x").unwrap();
+    }
+    let m = mark("wide", Measure::Files, &["wide"], 0.0);
+    let within = |limit| tree_reading_within(root.path(), &m, &CancelToken::default(), limit);
+    assert_eq!(within(5), Ok(4.0), "the folder and its 4 files fit in 5 entries");
+    assert!(within(4).unwrap_err().contains("more than 4 entries"));
+}
