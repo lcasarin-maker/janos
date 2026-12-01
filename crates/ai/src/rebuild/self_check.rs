@@ -155,7 +155,9 @@ pub fn report(checks: &[CheckResult], good_enough: f64, open: &[craft_anything_e
     for c in checks {
         let outcome = c.state.label();
         let mut line = format!("{}: {outcome}", c.check);
-        if c.state != CheckState::NotApplicable && !c.good(good_enough) && !can_refine(c) {
+        if c.state == CheckState::Pending {
+            line.push_str(" (waiting on an earlier check)");
+        } else if c.state != CheckState::NotApplicable && !c.good(good_enough) && !can_refine(c) {
             line.push_str(" (incomplete; another builder turn cannot resolve this)");
         }
         if let Some(s) = c.similarity {
@@ -357,6 +359,7 @@ mod tests {
         assert!(!kinds::can_refine(&kind_checks, &pending) && !kinds::can_refine(&kind_checks, &na));
         let text = report(&[failed, pending], 90.0, &[]);
         assert!(text.contains("1 pending"), "{text}");
+        assert!(text.contains("own-tests: pending (waiting on an earlier check)") && !text.contains("another builder turn cannot resolve this)"), "{text}");
     }
 
     #[test]

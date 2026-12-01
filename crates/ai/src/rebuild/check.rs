@@ -167,6 +167,11 @@ pub(super) fn own_tests_check(
         // run, and the note says so. Read .npmrc if that turns up.
         let script = craft_anything_engine::outputs::npm_script(app, name).unwrap_or_default();
         if script.is_empty() || tool.no_tests.iter().any(|n| n == script.trim()) {
+            // No script is no suite only when there are no test files either: files with no runner
+            // configured are tests that nothing runs, which is unverified.
+            if has_test_evidence(app) {
+                return Ok((OwnTestsOutcome::NoneFound, format!("No tests ran: package.json has no `{name}` script to run, but the project has test files.")));
+            }
             return Ok((OwnTestsOutcome::NotApplicable, format!("No tests ran: package.json has no `{name}` script to run.")));
         }
     }
@@ -493,6 +498,21 @@ func TestAnswer(t *testing.T) {
         assert_eq!(ran(&go(), &format!("{skip}\n{pass}")), OwnTestsOutcome::Passed, "one executed test is enough");
         assert_eq!(ran(&go(), "ok  \tx/a\t0.01s [no tests to run]"), OwnTestsOutcome::NoneFound, "a filter that matched nothing ran nothing");
         assert_eq!(ran_with(&go(), "--- FAIL: TestA (0.00s)\nFAIL\tx/b\t0.31s", "1"), OwnTestsOutcome::Failed, "a failing test fails");
+        // pytest prints "PASSED <id>" lines (`-rpxX`); a suite whose tests all skip exits 0 with only "1 skipped".
+        let py = || craft_anything_engine::toolchains::catalogue().iter().find(|t| t.name == "Python").expect("the table has Python").clone();
+        assert_eq!(ran(&py(), "s\n1 skipped in 0.00s"), OwnTestsOutcome::NoneFound, "a suite that only skips ran nothing");
+        let mixed = "s.\n=== short test summary info ===\nPASSED test_a.py::test_b\n1 passed, 1 skipped in 0.02s";
+        assert_eq!(ran(&py(), mixed), OwnTestsOutcome::Passed, "one executed test is enough");
+        assert_eq!(ran(&py(), "XFAIL test_a.py::test_x - why\n1 xfailed in 0.01s"), OwnTestsOutcome::Passed, "an expected failure ran");
+        assert_eq!(ran_with(&py(), "FAILED test_a.py::test_x\n1 failed in 0.01s", "1"), OwnTestsOutcome::Failed, "a failing test fails");
+        // A package.json with no test script has no suite, unless test files sit unrun beside it.
+        let node = tempfile::tempdir().unwrap();
+        std::fs::write(node.path().join("package.json"), r#"{"name":"x","scripts":{}}"#).unwrap();
+        let node_tool = stacks::toolchain_in(node.path()).expect("the table has Node.js");
+        assert_eq!(own_tests_check(node.path(), Some(node_tool), &stop, &[]).unwrap().0, OwnTestsOutcome::NotApplicable, "no script, no test files");
+        std::fs::write(node.path().join("page.test.js"), "").unwrap();
+        let (outcome, note) = own_tests_check(node.path(), Some(node_tool), &stop, &[]).unwrap();
+        assert!(outcome == OwnTestsOutcome::NoneFound && note.contains("test files"), "test files with no runner are unverified: {note}");
         // An unknown toolchain doesn't prove there is no suite; only a static site does.
         let (outcome, note) = own_tests_check(d.path(), None, &stop, &[]).unwrap();
         assert!(outcome == OwnTestsOutcome::NoneFound && note.starts_with("No tests ran"), "no evidence: {note}");

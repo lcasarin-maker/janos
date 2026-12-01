@@ -279,6 +279,7 @@ impl Worker {
     /// Run the checks the kind asks for in this round, in order, then the WASM plugins' checks for
     /// this kind. One that fails stops the rest: a later check needs what an earlier one proved (a
     /// screenshot needs a build).
+    #[cfg(test)]
     pub(super) fn run_checks(&self, ws: &Workspace, kind: &dyn TargetKind, round: u32) -> Result<Vec<CheckResult>, ToolError> {
         self.run_checks_within(ws, kind, round, None)
     }

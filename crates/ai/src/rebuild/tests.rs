@@ -2259,6 +2259,9 @@ mod picking_up_a_build {
             "a thing"
         }
         fn checks(&self, ws: &Workspace) -> Vec<Box<dyn Check>> {
+            if ws.root.join("no-checks").is_file() {
+                return Vec::new();
+            }
             let mut checks: Vec<Box<dyn Check>> = if ws.mechanics_path().is_file() { vec![Box::new(MechanicsCheck)] } else { vec![Box::new(FlakyCheck)] };
             if ws.root.join("extra").is_file() {
                 checks.push(Box::new(ExtraCheck));
@@ -2532,13 +2535,28 @@ mod picking_up_a_build {
         assert!(!ok && saved.manifest.status != Status::Ready, "{:?}: {}", saved.manifest.status, saved.manifest.note);
         assert!(saved.manifest.note.contains("Not confirmed") && saved.manifest.note.contains("1 could not run"), "{}", saved.manifest.note);
         assert_eq!(prompts_given(&b), 0, "a builder turn cannot fix a check that couldn't run");
-        // The same project with the checker back is ready.
+        assert!(saved.manifest.awaiting_check, "the build is still waiting for its check");
+        // The same project with the checker back is ready, and Try again only checked: the run
+        // itself kept the build awaiting its check, nothing here sets it again.
         std::fs::remove_file(ws.root.join("cannot-run")).unwrap();
-        let mut ws = Workspace::open(&ws.root).unwrap();
-        ws.manifest.awaiting_check = true;
-        ws.save().unwrap();
+        let ws = Workspace::open(&ws.root).unwrap();
         assert!(try_it(&b, &ws).0);
+        assert_eq!(prompts_given(&b), 0, "Try again after a check that couldn't run doesn't ask the builder");
         assert_eq!(Workspace::open(&ws.root).unwrap().manifest.status, Status::Ready);
+    }
+
+    #[test]
+    fn a_round_that_recorded_no_checks_does_not_borrow_an_older_rounds_pass() {
+        let b = bench();
+        let mut ws = worked_on(&b);
+        ws.manifest.checks.push(CheckResult::new("flaky", 1, true, "Fine."));
+        ws.manifest.awaiting_check = true;
+        std::fs::write(ws.root.join("no-checks"), "").unwrap();
+        ws.save().unwrap();
+        let (ok, _) = try_it(&b, &ws);
+        let saved = Workspace::open(&ws.root).unwrap();
+        assert!(!ok && saved.manifest.status != Status::Ready, "{:?}: {}", saved.manifest.status, saved.manifest.note);
+        assert!(saved.manifest.note.contains("Not confirmed") && saved.manifest.note.contains("no check ran"), "{}", saved.manifest.note);
     }
 
     #[test]
@@ -3828,8 +3846,9 @@ fn real_python_new_project_build_and_screenshot() {
     std::fs::write(app.join("main.py"), "def broken(\n").unwrap();
     std::fs::File::open(app.join("main.py")).unwrap().set_modified(same_time).unwrap();
     let checks = worker.run_checks(&ws, &AppKind, 2).unwrap();
-    assert_eq!(checks.len(), 1, "{checks:?}");
+    assert_eq!(checks.len(), 2, "{checks:?}");
     assert!(!checks[0].passed() && checks[0].note.contains("SyntaxError"), "{checks:?}");
+    assert_eq!(checks[1].state, CheckState::Pending, "the screenshot waits on the build: {checks:?}");
 }
 
 /// A kind with its checks after the first `.1`, so a test needn't build or start anything.
