@@ -320,8 +320,12 @@ fn has_test_evidence(app: &Path) -> bool {
     scan_for_test_files(app, TEST_SCAN_DEPTH, TEST_SCAN_ENTRIES)
 }
 
-/// The file scan behind `has_test_evidence`, with its limits as arguments.
+/// The file scan behind `has_test_evidence`, with its limits as arguments. A link to a folder is
+/// followed (each real folder once, so a link back up the tree ends the walk instead of looping);
+/// a link that cannot be followed is unsettled like any other thing that cannot be read.
 fn scan_for_test_files(app: &Path, max_depth: u8, max_entries: usize) -> bool {
+    let Ok(root) = std::fs::canonicalize(app) else { return true };
+    let mut visited = std::collections::BTreeSet::from([root]);
     let mut stack = vec![(app.to_path_buf(), 0u8)];
     let mut seen = 0usize;
     while let Some((dir, depth)) = stack.pop() {
@@ -334,7 +338,15 @@ fn scan_for_test_files(app: &Path, max_depth: u8, max_entries: usize) -> bool {
             let Ok(entry) = entry else { return true };
             let name = entry.file_name().to_string_lossy().to_lowercase();
             let Ok(file_type) = entry.file_type() else { return true };
-            if file_type.is_dir() {
+            let is_dir = if file_type.is_symlink() {
+                match std::fs::metadata(entry.path()) {
+                    Ok(target) => target.is_dir(),
+                    Err(_) => return true,
+                }
+            } else {
+                file_type.is_dir()
+            };
+            if is_dir {
                 if matches!(name.as_str(), "test" | "tests" | "__tests__" | "spec") {
                     return true;
                 }
@@ -342,7 +354,10 @@ fn scan_for_test_files(app: &Path, max_depth: u8, max_entries: usize) -> bool {
                     if depth >= max_depth {
                         return true;
                     }
-                    stack.push((entry.path(), depth + 1));
+                    let Ok(real) = std::fs::canonicalize(entry.path()) else { return true };
+                    if visited.insert(real) {
+                        stack.push((entry.path(), depth + 1));
+                    }
                 }
             } else if name.contains(".test.")
                 || name.contains(".spec.")
@@ -449,6 +464,27 @@ mod tests {
         touch(dir.path(), "x.js");
         touch(dir.path(), "y.js");
         assert!(scan_for_test_files(dir.path(), 8, 2), "more entries than the budget leaves it unsettled");
+    }
+
+    /// Tests behind a link to a folder are tests; a link back up the tree is not a loop; a link that
+    /// leads nowhere is unsettled.
+    #[cfg(unix)]
+    #[test]
+    fn links_to_folders_are_followed_once_and_dangling_ones_are_unsettled() {
+        use std::os::unix::fs::symlink;
+        let outside = tempfile::tempdir().unwrap();
+        touch(outside.path(), "page.test.js");
+        let app = tempfile::tempdir().unwrap();
+        touch(app.path(), "src/main.js");
+        symlink(outside.path(), app.path().join("src/shared")).unwrap();
+        assert!(has_test_evidence(app.path()), "tests under a linked folder are evidence");
+        let looped = tempfile::tempdir().unwrap();
+        touch(looped.path(), "src/main.js");
+        symlink(looped.path(), looped.path().join("src/back")).unwrap();
+        assert!(!has_test_evidence(looped.path()), "a link back up the tree is scanned once, and the rest is settled");
+        let dangling = tempfile::tempdir().unwrap();
+        symlink("nowhere", dangling.path().join("link")).unwrap();
+        assert!(has_test_evidence(dangling.path()), "a link that cannot be followed is unsettled");
     }
 
     /// A folder that exists but may not be read is unsettled too, not empty.
@@ -577,6 +613,9 @@ func TestAnswer(t *testing.T) {
         let not_run = "XFAIL test_a.py::test_x - [NOTRUN] later\nXFAIL test_a.py::test_y - [NOTRUN] \n2 xfailed in 0.01s";
         assert_eq!(ran(&py(), not_run), OwnTestsOutcome::NoneFound, "tests that were never run are not run tests");
         assert_eq!(ran(&py(), &format!("{not_run}\nXFAIL test_a.py::test_z\n3 xfailed in 0.01s")), OwnTestsOutcome::Passed, "one that ran is enough");
+        // The marker counts only where pytest puts it, first in the reason: one inside a reason a person wrote belongs to a test that ran.
+        let written = "XFAIL test_a.py::test_x - flaky - [NOTRUN] by design\n1 xfailed in 0.01s";
+        assert_eq!(ran(&py(), written), OwnTestsOutcome::Passed, "an expected failure that ran, whatever its reason says");
         assert_eq!(ran_with(&py(), "FAILED test_a.py::test_x\n1 failed in 0.01s", "1"), OwnTestsOutcome::Failed, "a failing test fails");
         // A package.json with no test script has no suite, unless test files sit unrun beside it.
         let node = tempfile::tempdir().unwrap();
