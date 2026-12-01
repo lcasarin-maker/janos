@@ -1215,7 +1215,21 @@ impl Worker {
             round += 1;
             let checking = if ws.manifest.target == TargetRef::None { "Checking the build…" } else { "Checking the build against the original…" };
             self.step(ws, Step::Check, Status::Checking, checking)?;
-            let checks = self.checks_with_a_retry(ws, kind, round)?;
+            let checks = match self.checks_with_a_retry(ws, kind, round) {
+                Ok(checks) => checks,
+                Err(e) => {
+                    // The round couldn't be finished: what it did and didn't run is still recorded.
+                    let unfinished = std::mem::take(&mut self.kept_checks.lock().unwrap_or_else(PoisonError::into_inner).unfinished);
+                    if e.code != ErrorCode::Cancelled && !unfinished.is_empty() {
+                        ws.manifest.checks.extend(unfinished.iter().cloned());
+                        ws.save()?;
+                        for c in &unfinished {
+                            self.emit(RunEvent::Checked(c.clone()));
+                        }
+                    }
+                    return Err(e);
+                }
+            };
             // A pause the last check didn't notice, or took for a failure: the round doesn't count,
             // and the build still awaits its check (#2430).
             self.stop.check()?;
@@ -1385,19 +1399,27 @@ impl Worker {
     }
 
     fn checks_with_a_retry_now(&self, ws: &Workspace, kind: &dyn kinds::TargetKind, round: u32) -> Result<Vec<CheckResult>, ToolError> {
-        let e = match self.run_checks(ws, kind, round) {
-            Err(e) if e.code == ErrorCode::Cancelled => return Err(e),
-            Err(e) if check::is_unavailable_tool_error(&e) => return Err(unchecked_build_error(e)),
-            Err(e) => e,
-            done => return done,
-        };
+        let (out, e) = self.run_checks_partial(ws, kind, round, None);
+        let Some(e) = e else { return Ok(out) };
+        if e.code == ErrorCode::Cancelled {
+            return Err(e);
+        }
+        if check::is_unavailable_tool_error(&e) {
+            return Err(self.unfinished_round(out, e));
+        }
         self.emit(RunEvent::Agent(AgentEvent::Status { text: format!("The check couldn't finish ({}). Trying it once more…", e.message) }));
-        self.run_checks(ws, kind, round).map_err(|e| {
-            if e.code == ErrorCode::Cancelled {
-                return e;
-            }
-            unchecked_build_error(e)
-        })
+        match self.run_checks_partial(ws, kind, round, None) {
+            (out, None) => Ok(out),
+            (_, Some(e)) if e.code == ErrorCode::Cancelled => Err(e),
+            (out, Some(e)) => Err(self.unfinished_round(out, e)),
+        }
+    }
+
+    /// Keeps the results of a round that couldn't be finished (the check that errored as not run,
+    /// the rest pending) for the run to record, and gives the error the run stops with.
+    fn unfinished_round(&self, results: Vec<CheckResult>, e: ToolError) -> ToolError {
+        self.kept_checks.lock().unwrap_or_else(PoisonError::into_inner).unfinished = results;
+        unchecked_build_error(e)
     }
 
     /// A copy of the builder's session in the project, so the conversation travels with the

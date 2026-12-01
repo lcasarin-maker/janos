@@ -615,3 +615,42 @@ fn the_check_retry_returns_cancellation_unchanged_on_either_attempt() {
         assert_eq!(kind.errors.lock().unwrap().len(), 1, "cancellation must stop any remaining retry");
     }
 }
+
+/// A check that errors twice leaves the run with its results so far: the check as not run and the
+/// ones after it pending, so the counts cover all the expected work although the round gave up.
+#[test]
+fn a_round_that_errors_twice_records_the_check_not_run_and_the_rest_pending() {
+    struct ErrorsThenMore(RetryErrors);
+    impl TargetKind for ErrorsThenMore {
+        fn id(&self) -> &'static str {
+            "errors-then-more"
+        }
+        fn words(&self) -> KindWords {
+            NeverBuilt.words()
+        }
+        fn detect(&self, cx: &DetectCx) -> Option<u32> {
+            NeverBuilt.detect(cx)
+        }
+        fn default_stack(&self, cx: &DetectCx) -> &'static str {
+            NeverBuilt.default_stack(cx)
+        }
+        fn goal(&self) -> &'static str {
+            NeverBuilt.goal()
+        }
+        fn checks(&self, _ws: &Workspace) -> Vec<Box<dyn Check>> {
+            vec![Box::new(self.0.clone()), Box::new(NeverBuiltCheck)]
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(dir.path(), "Errors twice", "Build an app", TargetRef::None).unwrap();
+    let errors = [ToolError::invalid("The first check failed."), ToolError::invalid("The second check failed.")];
+    let kind = ErrorsThenMore(RetryErrors { errors: Arc::new(Mutex::new(errors.into())) });
+    let worker = check_worker(&ws, false);
+
+    let error = worker.checks_with_a_retry_now(&ws, &kind, 4).unwrap_err();
+
+    assert!(error.message.contains("couldn't be checked"), "{error:?}");
+    let unfinished = worker.kept_checks.lock().unwrap_or_else(PoisonError::into_inner).unfinished.clone();
+    let states: Vec<_> = unfinished.iter().map(|c| (c.check.as_str(), c.state, c.round)).collect();
+    assert_eq!(states, [("retry-error", CheckState::CouldNotRun, 4), ("never-built", CheckState::Pending, 4)], "{unfinished:?}");
+}
