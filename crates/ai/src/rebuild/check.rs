@@ -451,6 +451,22 @@ mod tests {
         assert!(scan_for_test_files(dir.path(), 8, 2), "more entries than the budget leaves it unsettled");
     }
 
+    /// A folder that exists but may not be read is unsettled too, not empty.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_without_read_permission_does_not_rule_out_tests() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        touch(dir.path(), "src/locked/inner.js");
+        let locked = dir.path().join("src/locked");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // As root the permission isn't enforced and the case can't be made.
+        let enforced = std::fs::read_dir(&locked).is_err();
+        let found = has_test_evidence(dir.path());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!enforced || found, "an unreadable folder is not proof of no tests");
+    }
+
     #[test]
     fn unreadable_project_does_not_rule_out_tests() {
         let dir = tempfile::tempdir().unwrap();
