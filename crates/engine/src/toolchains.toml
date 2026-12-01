@@ -46,6 +46,9 @@ found_by = ["go.mod"]
 sources = ["*.go"]
 build = ["go", "build", "./..."]
 test = ["go", "test", "./..."]
+# "ok  <pkg>" is a package whose tests ran; "?   <pkg>  [no test files]" and "[no tests to run]" ran none.
+count_lines = ["ok"]
+count_skip = ["[no tests to run]"]
 launch = [
     { file = "main.go", command = ["go", "run", "."] },
     { file = "cmd/*/main.go", command = ["go", "run", "{package}"] },

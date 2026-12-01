@@ -484,11 +484,13 @@ func TestAnswer(t *testing.T) {
         );
         assert_eq!(ran(&cargo(), &format!("{empty}\n{some}\n{empty}")), OwnTestsOutcome::Passed, "judged on the total, not per binary");
         assert_eq!(ran_with(&cargo(), "test result: FAILED. 0 passed; 1 failed; 0 ignored", "101"), OwnTestsOutcome::Failed, "a failing test fails");
-        // Go has no count rule: its "ok <pkg>" line is also printed when the only test calls
-        // t.Skip, so counting it would be wrong, and per-test output needs another command
-        // (`go test -json`). Without a rule, a successful exit stays a pass.
-        assert!(go().count_lines.is_empty() && go().tests_executed("ok  \tx/b\t0.31s").is_none(), "no rule for Go");
-        assert_eq!(ran(&go(), "?   \tx/a\t[no test files]"), OwnTestsOutcome::Passed, "the previous behaviour, until Go has a rule");
+        // Go prints "ok <pkg>" for a package whose tests ran and "? <pkg> [no test files]" for one
+        // without any; a run with only the latter executed nothing, though `go test` exits 0.
+        let ok = "ok  \tx/b\t0.31s";
+        assert_eq!(ran(&go(), "?   \tx/a\t[no test files]"), OwnTestsOutcome::NoneFound, "no test files ran nothing, though go exited 0");
+        assert_eq!(ran(&go(), "ok  \tx/a\t0.01s [no tests to run]"), OwnTestsOutcome::NoneFound, "a filter that matched nothing ran nothing");
+        assert_eq!(ran(&go(), &format!("?   \tx/a\t[no test files]\n{ok}")), OwnTestsOutcome::Passed, "one package with tests is enough");
+        assert_eq!(ran_with(&go(), "FAIL\tx/b\t0.31s", "1"), OwnTestsOutcome::Failed, "a failing test fails");
         // An unknown toolchain doesn't prove there is no suite; only a static site does.
         let (outcome, note) = own_tests_check(d.path(), None, &stop, &[]).unwrap();
         assert!(outcome == OwnTestsOutcome::NoneFound && note.starts_with("No tests ran"), "no evidence: {note}");
