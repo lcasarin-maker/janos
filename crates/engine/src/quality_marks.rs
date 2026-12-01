@@ -585,13 +585,24 @@ pub fn propose(
 ) -> Result<Proposal, ToolError> {
     let mut marks = current.clone();
     let mut changes = Vec::new();
-    // Marks being added count too: a new scope must not share a value with an existing one. An
-    // addition that is refused anyway (a bad id, a taken id, a bad scope) adds nothing, so it must
-    // not stop valid operations on the same measure.
+    // Marks being added count too: a new scope must not share a value with an existing one. Only an
+    // addition that the loop below will not turn down for its id, its scope or the limit counts, in
+    // the order the loop takes them; one that is turned down adds nothing, so it must not stop
+    // valid operations on the same measure. (One the measurement later cannot read still counts:
+    // whether it can be read depends on this very check.)
+    let mut taken: std::collections::BTreeSet<&str> = current.marks.iter().map(|m| m.id.as_str()).collect();
+    let mut room = MAX_MARKS.saturating_sub(current.marks.len());
     let added: Vec<(Measure, Vec<String>)> = adds
         .iter()
-        .filter(|a| valid_id(&a.id) && !current.marks.iter().any(|m| m.id == a.id))
-        .filter_map(|a| normalize_scope(a.measure, &a.scope).ok().map(|scope| (a.measure, scope)))
+        .filter_map(|a| {
+            if !valid_id(&a.id) || taken.contains(a.id.as_str()) || room == 0 {
+                return None;
+            }
+            let scope = normalize_scope(a.measure, &a.scope).ok()?;
+            taken.insert(a.id.as_str());
+            room -= 1;
+            Some((a.measure, scope))
+        })
         .collect();
     let conflicts = |m: Measure| {
         shared_input_conflict(m, current.marks.iter().map(|x| (x.measure, x.scope.as_slice())).chain(added.iter().map(|(m, s)| (*m, s.as_slice()))))

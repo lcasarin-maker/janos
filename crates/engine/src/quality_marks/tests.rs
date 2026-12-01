@@ -362,6 +362,24 @@ fn an_addition_that_is_refused_anyway_does_not_hold_back_valid_marks() {
 }
 
 #[test]
+fn an_addition_turned_down_for_the_limit_does_not_hold_back_valid_marks() {
+    let root = tempfile::tempdir().unwrap();
+    let mut marks = vec![mark("client", Measure::Warnings, &["client"], 5.0)];
+    marks.extend((1..MAX_MARKS - 1).map(|i| mark(&format!("m{i}"), Measure::Lines, &["a"], 1.0)));
+    let full_but_one = QualityMarks { version: MARKS_VERSION, marks };
+    assert_eq!(full_but_one.marks.len(), MAX_MARKS - 1);
+    let given = Inputs { warnings: Some(0), ..inputs() };
+    let read = |m: &Mark| measure(root.path(), m, &given, &CancelToken::default());
+    let add = |id: &str, scope: &str| NewMark { id: id.into(), measure: Measure::Warnings, scope: vec![scope.into()] };
+    // Room for one: the first is accepted, the second (another scope) is turned down for the limit.
+    let p = propose(&full_but_one, &[add("client_copy", "client"), add("server", "server")], &[], &read, day("2026-06-01")).unwrap();
+    let change = |id: &str| p.changes.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("{id}: {:?}", p.changes));
+    assert_eq!((change("client").action, change("client").to), (Action::Tightened, Some(0.0)), "{:?}", p.changes);
+    assert_eq!(change("client_copy").action, Action::Added, "{:?}", p.changes);
+    assert_eq!(change("server").action, Action::Refused, "{:?}", p.changes);
+}
+
+#[test]
 fn the_entry_budget_stops_a_wide_folder_exactly_at_its_limit() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("wide");
