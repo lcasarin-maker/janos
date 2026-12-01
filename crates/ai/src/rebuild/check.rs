@@ -435,7 +435,7 @@ func TestAnswer(t *testing.T) {
         let build = || own_build_check(app, "the project folder", stacks::BUILDERS_CHOICE, None, None, &stop, &env).unwrap();
         let test = || own_tests_check(app, Some(tool), &stop, &env).unwrap();
         assert_eq!(build(), (true, "`go build ./...` passed.".into()));
-        assert_eq!(test(), (OwnTestsOutcome::Passed, "`go test ./...` passed.".into()));
+        assert_eq!(test(), (OwnTestsOutcome::Passed, "`go test -v ./...` passed.".into()));
         assert!(cache.join("README").is_file(), "Go's build cache is the test's own");
 
         std::fs::write(&tests, passing_test.replace("!= 42", "!= 43")).unwrap();
@@ -484,13 +484,15 @@ func TestAnswer(t *testing.T) {
         );
         assert_eq!(ran(&cargo(), &format!("{empty}\n{some}\n{empty}")), OwnTestsOutcome::Passed, "judged on the total, not per binary");
         assert_eq!(ran_with(&cargo(), "test result: FAILED. 0 passed; 1 failed; 0 ignored", "101"), OwnTestsOutcome::Failed, "a failing test fails");
-        // Go prints "ok <pkg>" for a package whose tests ran and "? <pkg> [no test files]" for one
-        // without any; a run with only the latter executed nothing, though `go test` exits 0.
-        let ok = "ok  \tx/b\t0.31s";
+        // `go test -v` prints one "--- PASS/FAIL/SKIP" line per test; a package with no test files, or
+        // whose tests all skip, executed none though `go test` exits 0 (and prints "ok" for the skip).
+        let pass = "=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\nok  \tx/b\t0.31s";
+        let skip = "=== RUN   TestS\n    a_test.go:5: not today\n--- SKIP: TestS (0.00s)\nPASS\nok  \tx/a\t0.01s";
         assert_eq!(ran(&go(), "?   \tx/a\t[no test files]"), OwnTestsOutcome::NoneFound, "no test files ran nothing, though go exited 0");
+        assert_eq!(ran(&go(), skip), OwnTestsOutcome::NoneFound, "a package whose only test skips ran nothing");
+        assert_eq!(ran(&go(), &format!("{skip}\n{pass}")), OwnTestsOutcome::Passed, "one executed test is enough");
         assert_eq!(ran(&go(), "ok  \tx/a\t0.01s [no tests to run]"), OwnTestsOutcome::NoneFound, "a filter that matched nothing ran nothing");
-        assert_eq!(ran(&go(), &format!("?   \tx/a\t[no test files]\n{ok}")), OwnTestsOutcome::Passed, "one package with tests is enough");
-        assert_eq!(ran_with(&go(), "FAIL\tx/b\t0.31s", "1"), OwnTestsOutcome::Failed, "a failing test fails");
+        assert_eq!(ran_with(&go(), "--- FAIL: TestA (0.00s)\nFAIL\tx/b\t0.31s", "1"), OwnTestsOutcome::Failed, "a failing test fails");
         // An unknown toolchain doesn't prove there is no suite; only a static site does.
         let (outcome, note) = own_tests_check(d.path(), None, &stop, &[]).unwrap();
         assert!(outcome == OwnTestsOutcome::NoneFound && note.starts_with("No tests ran"), "no evidence: {note}");
