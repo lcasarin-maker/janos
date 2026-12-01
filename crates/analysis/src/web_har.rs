@@ -404,11 +404,13 @@ fn merge_outlines(a: Value, b: Value) -> Value {
 fn sse_outline(text: &str, bytes: usize, red: &mut Redactor, pointer: &str) -> Value {
     const MAX_BYTES: usize = 256 * 1024;
     const MAX_EVENTS: usize = 100;
+    const MAX_LABEL_BYTES: usize = 256;
     let mut events = Vec::new();
     let mut omitted = 0usize;
     let mut omitted_from = None;
-    let mut id = String::new();
-    let mut event = String::new();
+    let mut id: Option<usize> = None;
+    let mut id_changed = false;
+    let mut event: Option<&str> = None;
     let mut data = Vec::new();
     let mut has_data = false;
     let mut offset = 0usize;
@@ -440,23 +442,41 @@ fn sse_outline(text: &str, bytes: usize, red: &mut Redactor, pointer: &str) -> V
                     } else {
                         json!("string")
                     };
-                    events.push(
-                        json!({"id": red.text(pointer, &id), "event": red.text(pointer, if event.is_empty() { "message" } else { &event }), "data": shape}),
-                    );
+                    let mut item = Map::new();
+                    item.insert("data".into(), shape);
+                    if let Some(length) = id {
+                        item.insert(
+                            "id".into(),
+                            json!({"length": length.min(MAX_LABEL_BYTES), "truncated": length > MAX_LABEL_BYTES, "inherited": !id_changed}),
+                        );
+                    }
+                    if let Some(label) = event {
+                        let label = red.text(pointer, label);
+                        let mut end = label.len().min(MAX_LABEL_BYTES);
+                        while !label.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        item.insert("event".into(), json!({"name": &label[..end], "truncated": end < label.len()}));
+                    }
+                    events.push(Value::Object(item));
                 } else {
                     omitted += 1;
                 }
                 data.clear();
                 has_data = false;
             }
-            event.clear();
+            event = None;
+            id_changed = false;
             event_start = end;
         } else if !line.starts_with(':') {
             let (field, value) = line.split_once(':').unwrap_or((line, ""));
             let value = value.strip_prefix(' ').unwrap_or(value);
             match field {
-                "id" if keep && !value.contains('\0') => id = value.to_string(),
-                "event" if keep => event = value.to_string(),
+                "id" if keep && !value.contains('\0') => {
+                    id = (!value.is_empty()).then_some(value.len());
+                    id_changed = true;
+                }
+                "event" if keep => event = (!value.is_empty()).then_some(value),
                 "data" => {
                     has_data = true;
                     if keep {
@@ -467,6 +487,10 @@ fn sse_outline(text: &str, bytes: usize, red: &mut Redactor, pointer: &str) -> V
             }
         }
         offset = end;
+    }
+    if has_data {
+        omitted += 1;
+        omitted_from.get_or_insert(event_start);
     }
     let omitted_bytes = omitted_from.map_or(0, |start| bytes.saturating_sub(start));
     json!({"kind": "event-stream", "bytes": bytes, "events": events, "omitted_events": omitted, "omitted_bytes": omitted_bytes})
@@ -859,6 +883,7 @@ mod tests {
         assert!(events[0]["data"]["properties"].get("name").is_some());
         assert!(events[1]["data"]["properties"].get("count").is_some());
         assert!(!result.to_string().contains("secret-value"));
+        assert!(!result.to_string().contains("hello"));
     }
 
     #[test]
@@ -874,6 +899,28 @@ mod tests {
         assert!(result["events"].as_array().unwrap().is_empty());
         assert!(result["omitted_events"].as_u64().unwrap() >= 2);
         assert!(result["omitted_bytes"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn event_stream_metadata_is_bounded_and_trailing_event_is_counted() {
+        let mut red = Redactor::new(&[]);
+        let id = "x".repeat(200_000);
+        let label = "y".repeat(500);
+        let stream = format!("id: {id}\nevent: {label}\ndata: first\n\n{}data: unfinished", "data: more\n\n".repeat(90));
+        let result = body_outline(Some("text/event-stream"), Some(&stream), None, &[], &mut red, "/body");
+        let events = result["events"].as_array().unwrap();
+        assert!(result.to_string().len() < stream.len() * 2);
+        assert!(!result.to_string().contains(&id));
+        assert_eq!(events[0]["id"]["inherited"], false);
+        assert_eq!(events[1]["id"]["inherited"], true);
+        assert_eq!(events[0]["id"]["truncated"], true);
+        assert_eq!(events[0]["event"]["truncated"], true);
+        assert!(events[1].get("event").is_none());
+        assert!(result["omitted_events"].as_u64().unwrap() > 0);
+        assert!(result["omitted_bytes"].as_u64().unwrap() >= "data: unfinished".len() as u64);
+        let empty = body_outline(Some("text/event-stream"), Some("id:\nevent:\ndata: text\n\n"), None, &[], &mut red, "/body");
+        assert!(empty["events"][0].get("id").is_none());
+        assert!(empty["events"][0].get("event").is_none());
     }
 
     #[test]
