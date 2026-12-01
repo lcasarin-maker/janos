@@ -33,10 +33,11 @@ impl Check for OwnTestsCheck {
     fn run(&self, cx: &mut CheckCx) -> Result<CheckResult, ToolError> {
         let app = cx.ws.app_dir();
         let (outcome, note) = own_tests_check(&app, stacks::toolchain_for(&cx.ws.manifest.stack, cx.ws.manifest.toolchain.as_deref(), &app), &cx.stop(), &[])?;
-        // No tests found isn't a pass: it is a check that couldn't run, said as such (it is
-        // optional, so it doesn't hold the project back).
+        // No suite declared: the check doesn't apply. A runner that found no tests isn't a pass:
+        // it couldn't run, said as such.
         Ok(match outcome {
-            OwnTestsOutcome::Skipped => CheckResult { skipped: true, ..CheckResult::could_not_run(self.id(), cx.round, note) },
+            OwnTestsOutcome::NotApplicable => CheckResult::not_applicable(self.id(), cx.round, note),
+            OwnTestsOutcome::NoneFound => CheckResult::could_not_run(self.id(), cx.round, note),
             _ => CheckResult::new(self.id(), cx.round, outcome == OwnTestsOutcome::Passed, note),
         })
     }

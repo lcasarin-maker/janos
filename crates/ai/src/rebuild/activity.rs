@@ -267,7 +267,7 @@ impl Activity {
             RunEvent::Checked(c) => {
                 let result = match c.state {
                     CheckState::Passed => LineKind::Done,
-                    CheckState::Pending => LineKind::Note,
+                    CheckState::Pending | CheckState::NotApplicable => LineKind::Note,
                     _ => LineKind::Failed,
                 };
                 new.push((result, format!("Check {}: {}", c.check, c.note)));

@@ -71,35 +71,38 @@ pub fn open_questions(ws: &Workspace) -> Vec<craft_anything_evidence::Unknown> {
 }
 
 /// How many checks of a round are in each state, zeros included ("2 passed, 0 failed, 1 could not
-/// run, 0 pending").
+/// run, 0 pending, 1 not applicable").
 pub fn counts_line(checks: &[CheckResult]) -> String {
     let n = |state| checks.iter().filter(|c| c.state == state).count();
     format!(
-        "{} passed, {} failed, {} could not run, {} pending",
+        "{} passed, {} failed, {} could not run, {} pending, {} not applicable",
         n(CheckState::Passed),
         n(CheckState::Failed),
         n(CheckState::CouldNotRun),
-        n(CheckState::Pending)
+        n(CheckState::Pending),
+        n(CheckState::NotApplicable)
     )
 }
 
 /// What a round of checks establishes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
-    /// Every expected check ran and passed.
+    /// Every expected (applicable) check ran and passed.
     Passed,
     /// A check ran and failed.
     NotPassed,
-    /// Nothing failed, but not every check ran and passed (or none was expected: 0 of 0 is never
-    /// a pass). A check that could not run, optional or not, is never a pass.
+    /// Nothing failed, but not every applicable check ran and passed (or none applied: 0 of 0 is
+    /// never a pass). A check that could not run is never a pass; one that doesn't apply is not
+    /// counted either way.
     Undetermined,
 }
 
-/// A round's verdict: every expected check must have run and passed.
+/// A round's verdict: every expected (applicable) check must have run and passed.
 pub fn verdict(checks: &[CheckResult]) -> Verdict {
-    if checks.iter().any(|c| c.state == CheckState::Failed) {
+    let applicable: Vec<_> = checks.iter().filter(|c| c.state != CheckState::NotApplicable).collect();
+    if applicable.iter().any(|c| c.state == CheckState::Failed) {
         Verdict::NotPassed
-    } else if checks.is_empty() || checks.iter().any(|c| !c.passed()) {
+    } else if applicable.is_empty() || applicable.iter().any(|c| !c.passed()) {
         Verdict::Undetermined
     } else {
         Verdict::Passed
@@ -113,7 +116,7 @@ pub fn summary(checks: &[CheckResult], good_enough: f64) -> String {
     let claims: Vec<_> = checks.iter().flat_map(|c| &c.claims).collect();
     let held = claims.iter().filter(|c| c.passed).count();
     let claims_part = if claims.is_empty() { String::new() } else { format!(", {held} of {} claims hold", claims.len()) };
-    let ran: Vec<_> = checks.iter().filter(|c| !c.skipped).collect();
+    let ran: Vec<_> = checks.iter().filter(|c| c.state != CheckState::NotApplicable).collect();
     let skipped_tests = ran.len() < checks.len();
     let good = ran.iter().filter(|c| c.good(good_enough)).count();
     let mut text = match ran.as_slice() {
@@ -150,9 +153,9 @@ pub fn report(checks: &[CheckResult], good_enough: f64, open: &[craft_anything_e
     }
     let mut lines = Vec::new();
     for c in checks {
-        let outcome = if c.skipped { "not run" } else { c.state.label() };
+        let outcome = c.state.label();
         let mut line = format!("{}: {outcome}", c.check);
-        if !c.good(good_enough) && !can_refine(c) {
+        if c.state != CheckState::NotApplicable && !c.good(good_enough) && !can_refine(c) {
             line.push_str(" (incomplete; another builder turn cannot resolve this)");
         }
         if let Some(s) = c.similarity {
@@ -184,9 +187,10 @@ pub fn report(checks: &[CheckResult], good_enough: f64, open: &[craft_anything_e
         lines.push(format!("Pictures of your build (compare each with the original's in capture/ or reference/): {}", pictures.join(", ")));
     }
     lines.push(format!("Checks: {}.", counts_line(checks)));
-    lines.push(if checks.iter().all(|c| c.good(good_enough)) && verdict(checks) == Verdict::Passed {
+    let expected = || checks.iter().filter(|c| c.state != CheckState::NotApplicable);
+    lines.push(if expected().all(|c| c.good(good_enough)) && verdict(checks) == Verdict::Passed {
         "This would pass. Finish what you're doing, then reply.".to_string()
-    } else if checks.iter().any(|c| !c.good(good_enough) && can_refine(c)) {
+    } else if expected().any(|c| !c.good(good_enough) && can_refine(c)) {
         "Not good enough yet: fix what it lists, build again, and check again with rebuild_check.".to_string()
     } else {
         "These checks remain incomplete; another builder turn cannot resolve them. Finish what you're doing and state the unverified comparisons in your reply."
@@ -307,8 +311,8 @@ mod tests {
         let built = CheckResult::new("build", 1, true, "Built.");
         let broken = CheckResult::could_not_run("judge_style", 1, "The Style check couldn't run: boom");
         let later = CheckResult::pending("mechanics", 1, "Not run.");
-        assert_eq!(counts_line(&[built.clone(), broken.clone(), later.clone()]), "1 passed, 0 failed, 1 could not run, 1 pending");
-        assert_eq!(counts_line(&[]), "0 passed, 0 failed, 0 could not run, 0 pending", "zeros are said");
+        assert_eq!(counts_line(&[built.clone(), broken.clone(), later.clone()]), "1 passed, 0 failed, 1 could not run, 1 pending, 0 not applicable");
+        assert_eq!(counts_line(&[]), "0 passed, 0 failed, 0 could not run, 0 pending, 0 not applicable", "zeros are said");
         assert_eq!(verdict(std::slice::from_ref(&built)), Verdict::Passed);
         assert_eq!(verdict(&[built.clone(), broken.clone()]), Verdict::Undetermined, "could not run is not a pass");
         assert_eq!(verdict(&[built.clone(), later]), Verdict::Undetermined);
@@ -316,19 +320,43 @@ mod tests {
         assert_eq!(verdict(&[]), Verdict::Undetermined, "0 of 0 is never a pass");
         assert_eq!(summary(&[], 90.0), "no checks ran");
         let text = report(&[built, broken], 90.0, &[]);
-        assert!(text.contains("judge_style: could not run") && text.contains("Checks: 1 passed, 0 failed, 1 could not run, 0 pending."), "{text}");
+        assert!(
+            text.contains("judge_style: could not run") && text.contains("Checks: 1 passed, 0 failed, 1 could not run, 0 pending, 0 not applicable."),
+            "{text}"
+        );
         assert!(!text.contains("This would pass"), "{text}");
     }
 
     #[test]
-    fn a_passing_build_plus_an_optional_check_that_could_not_run_is_not_a_pass() {
+    fn a_test_run_that_found_no_tests_is_not_a_pass_but_a_missing_suite_is_not_in_the_way() {
         let built = CheckResult::new("build", 1, true, "Built.");
-        let no_tests = CheckResult { skipped: true, ..CheckResult::could_not_run("own-tests", 1, "No tests ran.") };
-        assert!(!no_tests.good(0.0));
-        let round = [built, no_tests];
+        // Tests were expected and none ran: unverified.
+        let none_found = CheckResult::could_not_run("own-tests", 1, "No tests ran.");
+        assert!(!none_found.good(0.0));
+        let round = [built.clone(), none_found];
         assert_eq!(verdict(&round), Verdict::Undetermined);
         let text = report(&round, 90.0, &[]);
         assert!(!text.contains("This would pass") && text.contains("1 could not run"), "{text}");
+        // No suite declared: not expected, so it neither blocks nor counts as a pass.
+        let na = CheckResult::not_applicable("own-tests", 1, "No tests ran: nothing declares tests.");
+        assert!(!na.good(0.0), "never counted as passed");
+        let round = [built, na];
+        assert_eq!(verdict(&round), Verdict::Passed);
+        let text = report(&round, 90.0, &[]);
+        assert!(text.contains("This would pass") && text.contains("1 passed, 0 failed, 0 could not run, 0 pending, 1 not applicable"), "{text}");
+        assert_eq!(verdict(&[CheckResult::not_applicable("own-tests", 1, "")]), Verdict::Undetermined, "0 applicable of 0 is undetermined");
+    }
+
+    #[test]
+    fn a_failure_is_still_refined_on_while_checks_are_pending_but_pending_alone_is_not() {
+        let kind_checks: Vec<Box<dyn Check>> = vec![Box::new(BuildCheck)];
+        let failed = CheckResult::new("build", 1, false, "Build failed.");
+        let pending = CheckResult::pending("own-tests", 1, "Not run.");
+        let na = CheckResult::not_applicable("own-tests", 1, "");
+        assert!(kinds::can_refine(&kind_checks, &failed));
+        assert!(!kinds::can_refine(&kind_checks, &pending) && !kinds::can_refine(&kind_checks, &na));
+        let text = report(&[failed, pending], 90.0, &[]);
+        assert!(text.contains("1 pending"), "{text}");
     }
 
     #[test]
@@ -337,14 +365,14 @@ mod tests {
         let old: CheckResult = serde_json::from_value(stored.clone()).unwrap();
         assert!(summary(&[old], 90.0).contains("checks pass"), "a record without skip metadata keeps its recorded pass");
 
-        stored["skipped"] = serde_json::json!(true);
+        stored["state"] = serde_json::json!("not_applicable");
         stored["unknowns"] = serde_json::json!(["The result could not be compared."]);
         stored["note"] = serde_json::json!("No runnable suite was found.");
         let skipped: CheckResult = serde_json::from_value(stored).unwrap();
         let summary = summary(std::slice::from_ref(&skipped), 90.0);
         assert!(summary.contains("no tests ran") && summary.contains("1 comparison remains unverified"), "{summary}");
         let detail = report(&[skipped], 90.0, &[]);
-        assert!(detail.contains("own-tests: not run") && detail.contains("No runnable suite was found."), "{detail}");
+        assert!(detail.contains("own-tests: not applicable") && detail.contains("No runnable suite was found."), "{detail}");
     }
 
     #[test]

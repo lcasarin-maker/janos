@@ -320,8 +320,8 @@ impl Worker {
             let (step, doing) = if round == self_check::SELF_CHECK_ROUND { (Step::Build, "Checking its work") } else { (Step::Check, "Checking the build") };
             self.emit(RunEvent::Step { step, text: format!("{doing} ({} of {}): {}…", i + 1, checks.len(), c.id()) });
             let r = c.run(&mut cx)?;
-            // An optional check that couldn't run (a project with no tests) doesn't stop the rest.
-            let stops = !r.passed() && !r.skipped;
+            // A check that doesn't apply (a project with no test suite) doesn't stop the rest.
+            let stops = !r.worked();
             let said = format!("Not run: {} didn't pass, and the checks after it need it.", r.check);
             out.push(r);
             if stops {
@@ -357,10 +357,12 @@ pub trait Check: Send + Sync {
 }
 
 /// A plugin check absent from the kind's own list retains the default refinement behavior. A check
-/// that could not run is the checker's failure, and one still pending waits on another: another
-/// builder turn cannot fix either.
+/// that could not run is the checker's failure, one still pending waits on another, and one that
+/// doesn't apply has nothing to fix: another builder turn cannot help with any. A failure that ran
+/// is still refined on while others are pending (a round out of time).
 pub(super) fn can_refine(checks: &[Box<dyn Check>], result: &CheckResult) -> bool {
-    result.state != CheckState::CouldNotRun && checks.iter().find(|check| check.id() == result.check).is_none_or(|check| check.can_refine(result))
+    !matches!(result.state, CheckState::CouldNotRun | CheckState::Pending | CheckState::NotApplicable)
+        && checks.iter().find(|check| check.id() == result.check).is_none_or(|check| check.can_refine(result))
 }
 
 /// A check that runs only in Deep mode on a program target, where the brief asked for what it

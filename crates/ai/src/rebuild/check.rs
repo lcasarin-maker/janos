@@ -135,7 +135,10 @@ fn own_build(app: &Path, tool: &stacks::Toolchain, stop: &CheckStop, env: &[(&st
 pub(super) enum OwnTestsOutcome {
     Passed,
     Failed,
-    Skipped,
+    /// Nothing declares tests for this project: no suite is expected.
+    NotApplicable,
+    /// The project's test command ran and found no tests: the toolchain expects some.
+    NoneFound,
 }
 
 /// Run a person's own tests, distinguishing an intentional skip from a pass or failure.
@@ -145,20 +148,22 @@ pub(super) fn own_tests_check(
     stop: &CheckStop,
     env: &[(&str, &OsStr)],
 ) -> Result<(OwnTestsOutcome, String), ToolError> {
-    let Some(tool) = tool else { return Ok((OwnTestsOutcome::Skipped, "No tests ran: Craft Anything doesn't know how to test this kind of project.".into())) };
+    let Some(tool) = tool else {
+        return Ok((OwnTestsOutcome::NotApplicable, "No tests ran: Craft Anything doesn't know how to test this kind of project.".into()));
+    };
     let says_none = |text: &str| tool.no_tests.iter().find(|n| text.contains(n.as_str())).cloned();
     if let Some(name) = &tool.test_script {
         // shortcut: `workspaces=true` in .npmrc can give a root with no script tests; they aren't
         // run, and the note says so. Read .npmrc if that turns up.
         let script = craft_anything_engine::outputs::npm_script(app, name).unwrap_or_default();
         if script.is_empty() || tool.no_tests.iter().any(|n| n == script.trim()) {
-            return Ok((OwnTestsOutcome::Skipped, format!("No tests ran: package.json has no `{name}` script to run.")));
+            return Ok((OwnTestsOutcome::NotApplicable, format!("No tests ran: package.json has no `{name}` script to run.")));
         }
     }
     match run_tool(app, tool, &tool.test, 30, stop, env) {
         Ok((true, _)) => Ok((OwnTestsOutcome::Passed, format!("`{}` passed.", tool.test.join(" ")))),
         Ok((false, out)) => match says_none(&out).filter(|_| tool.test_script.is_none()) {
-            Some(why) => Ok((OwnTestsOutcome::Skipped, format!("No tests ran: {}.", why.trim_end_matches('.')))),
+            Some(why) => Ok((OwnTestsOutcome::NoneFound, format!("No tests ran: {}.", why.trim_end_matches('.')))),
             None => Ok((OwnTestsOutcome::Failed, format!("The project's tests failed:\n{}", last_lines(&out, 20)))),
         },
         Err(e) => step_error("tests", e).map(|(_, note)| (OwnTestsOutcome::Failed, note)),
@@ -401,13 +406,13 @@ func TestAnswer(t *testing.T) {
         let (outcome, note) = tests(&stand_in("echo 'adds: 4 is not 5'; echo; echo '1 failed'; exit 1", &[])).unwrap();
         assert!(outcome == OwnTestsOutcome::Failed && note.ends_with("adds: 4 is not 5\n1 failed"), "the summary, not only lines saying error: {note}");
         let (outcome, note) = tests(&stand_in("echo no tests here; exit 5", &["no tests here"])).unwrap();
-        assert!(outcome == OwnTestsOutcome::Skipped && note.starts_with("No tests ran"), "{note}");
+        assert!(outcome == OwnTestsOutcome::NoneFound && note.starts_with("No tests ran"), "a runner that found none is expected to have found some: {note}");
         let missing = stacks::Toolchain { test: vec!["no-such-program-here".into()], ..Default::default() };
         let err = tests(&missing).unwrap_err();
         assert_eq!(err.code, ErrorCode::EngineMissing, "{err:?}");
         assert!(err.message.starts_with("Couldn't run the tests"), "{err:?}");
         let (outcome, note) = own_tests_check(d.path(), None, &stop, &[]).unwrap();
-        assert!(outcome == OwnTestsOutcome::Skipped && note.starts_with("No tests ran"), "{note}");
+        assert!(outcome == OwnTestsOutcome::NotApplicable && note.starts_with("No tests ran"), "{note}");
     }
 
     #[cfg(unix)]
@@ -437,8 +442,8 @@ func TestAnswer(t *testing.T) {
             own_tests_check(d.path(), Some(&stacks::Toolchain { test, ..tool.clone() }), &stop, &[]).unwrap().0
         };
         let (make, node) = (named_by("Makefile"), named_by("package.json"));
-        assert_eq!(printing(make, "make: *** No rule to make target `test'.  Stop."), OwnTestsOutcome::Skipped);
-        assert_eq!(printing(make, "make: *** No rule to make target 'test'.  Stop."), OwnTestsOutcome::Skipped);
+        assert_eq!(printing(make, "make: *** No rule to make target `test'.  Stop."), OwnTestsOutcome::NoneFound);
+        assert_eq!(printing(make, "make: *** No rule to make target 'test'.  Stop."), OwnTestsOutcome::NoneFound);
         assert_eq!(
             printing(make, "make: *** No rule to make target `fixture.txt', needed by `test'.  Stop."),
             OwnTestsOutcome::Failed,
@@ -461,7 +466,7 @@ func TestAnswer(t *testing.T) {
         for json in [r#"{"name":"x"}"#, r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#] {
             std::fs::write(d.path().join("package.json"), json).unwrap();
             let (outcome, note) = own_tests_check(d.path(), Some(&node), &stop, &[]).unwrap();
-            assert!(outcome == OwnTestsOutcome::Skipped && note.starts_with("No tests ran"), "nothing is started: {note}");
+            assert!(outcome == OwnTestsOutcome::NotApplicable && note.starts_with("No tests ran"), "nothing is started: {note}");
         }
         let real = r#"{"scripts":{"test":"jest && echo 'no test specified for integration'"}}"#;
         std::fs::write(d.path().join("package.json"), real).unwrap();

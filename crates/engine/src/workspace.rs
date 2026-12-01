@@ -282,8 +282,13 @@ pub enum CheckState {
     /// It ran, and the build did not.
     #[default]
     Failed,
-    /// It could not run, or ran without inspecting what it judges (even if its command exited 0).
+    /// It was expected and could not run, or ran without inspecting what it judges (even if its
+    /// command exited 0): the runner is missing, a plugin broke, it timed out, a test run found
+    /// no tests where tests are expected.
     CouldNotRun,
+    /// It doesn't apply to this project (no test suite is declared for it, say). Not expected, so
+    /// it never blocks readiness; never a pass either.
+    NotApplicable,
     /// It is expected, and has not run yet (an earlier check failed or the round ran out of time).
     Pending,
 }
@@ -295,6 +300,7 @@ impl CheckState {
             CheckState::Failed => "failed",
             CheckState::CouldNotRun => "could not run",
             CheckState::Pending => "pending",
+            CheckState::NotApplicable => "not applicable",
         }
     }
 }
@@ -309,10 +315,6 @@ pub struct CheckResult {
     pub check: String,
     /// What the check came to; `Passed` means the build works: it built, or it was served and compared.
     pub state: CheckState,
-    /// An optional check did not run (its state is `CouldNotRun`). It doesn't stop later checks, but
-    /// it is not a pass either.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub skipped: bool,
     /// 0..=100, higher is closer. `None` when the build wasn't compared.
     pub similarity: Option<f64>,
     pub note: String,
@@ -380,6 +382,11 @@ impl CheckResult {
         CheckResult::with_state(check, round, CheckState::CouldNotRun, note)
     }
 
+    /// A check that doesn't apply to this project.
+    pub fn not_applicable(check: &str, round: u32, note: impl Into<String>) -> CheckResult {
+        CheckResult::with_state(check, round, CheckState::NotApplicable, note)
+    }
+
     /// A check that is expected and has not run yet.
     pub fn pending(check: &str, round: u32, note: impl Into<String>) -> CheckResult {
         CheckResult::with_state(check, round, CheckState::Pending, note)
@@ -390,7 +397,6 @@ impl CheckResult {
             round,
             check: check.into(),
             state,
-            skipped: false,
             similarity: None,
             note: note.into(),
             artifacts: Vec::new(),
@@ -405,6 +411,11 @@ impl CheckResult {
     /// The check ran and the build did what it checks.
     pub fn passed(&self) -> bool {
         self.state == CheckState::Passed
+    }
+
+    /// Nothing is wrong: it passed, or it doesn't apply. Not the same as good, and never counted as a pass.
+    pub fn worked(&self) -> bool {
+        matches!(self.state, CheckState::Passed | CheckState::NotApplicable)
     }
 
     /// Passed with nothing left unknown and every claim holding, and (when compared) at least as
@@ -426,7 +437,7 @@ impl CheckResult {
 /// A check as stored. Projects from before `check` and `passed` existed are read the way their
 /// results were judged then: compared means it worked, else the note said "Build succeeded".
 /// Records from before `state` (format version 8) held only `passed` and `skipped`: a skipped one
-/// could not run, else `passed` decides.
+/// was an optional check that didn't apply (it never held a project back), else `passed` decides.
 #[derive(Deserialize, JsonSchema)]
 struct CheckRecord {
     round: u32,
@@ -461,13 +472,12 @@ impl From<CheckRecord> for CheckResult {
             round: r.round,
             check: r.check.unwrap_or_else(|| (if compared { CheckResult::WEB_VISUAL } else { CheckResult::BUILD }).into()),
             state: r.state.unwrap_or(if r.skipped {
-                CheckState::CouldNotRun
+                CheckState::NotApplicable
             } else if r.passed.unwrap_or(compared || r.note.starts_with("Build succeeded")) {
                 CheckState::Passed
             } else {
                 CheckState::Failed
             }),
-            skipped: r.skipped,
             similarity: r.similarity,
             note: r.note,
             artifacts: r.artifacts,
@@ -2619,7 +2629,7 @@ mod tests {
     fn checks_from_older_projects_are_judged_as_they_were() {
         let old = |json: &str| serde_json::from_str::<CheckResult>(json).unwrap();
         let built = old(r#"{"round":1,"similarity":null,"note":"Build succeeded.","at_ms":5}"#);
-        assert!(built.passed() && !built.skipped && built.check == CheckResult::BUILD && built.artifacts.is_empty());
+        assert!(built.passed() && built.check == CheckResult::BUILD && built.artifacts.is_empty());
         let failed = old(r#"{"round":2,"similarity":null,"note":"Build failed: error[E0308]","at_ms":5}"#);
         assert!(!failed.passed());
         let compared = old(r#"{"round":1,"similarity":71.0,"note":"1440 px: 71% alike","at_ms":5}"#);
@@ -2976,7 +2986,7 @@ mod tests {
     }
 
     /// Version 8 gives checks an explicit state: a version-7 record (only `passed` and `skipped`)
-    /// is mapped, and a skipped check is one that could not run, never a pass.
+    /// is mapped, and a skipped check becomes not applicable: it never held a project back and is never a pass.
     #[test]
     fn a_version_7_manifest_gets_a_state_for_each_of_its_checks() {
         let ws = Manifest::new("x", "A thing", TargetRef::None);
@@ -2986,10 +2996,10 @@ mod tests {
         old["checks"] = serde_json::json!([rec("build", true, false), rec("own-tests", true, true), rec("mechanics", false, false)]);
         let m = read_manifest(&serde_json::to_vec(&old).unwrap()).unwrap();
         let states: Vec<_> = m.checks.iter().map(|c| c.state).collect();
-        assert_eq!((m.version, states), (MANIFEST_VERSION, vec![CheckState::Passed, CheckState::CouldNotRun, CheckState::Failed]));
-        assert!(m.checks[1].skipped && !m.checks[1].good(0.0), "a check that couldn't run is never good");
+        assert_eq!((m.version, states), (MANIFEST_VERSION, vec![CheckState::Passed, CheckState::NotApplicable, CheckState::Failed]));
+        assert!(m.checks[1].worked() && !m.checks[1].good(0.0), "not applicable holds nothing back and is never a pass");
         let saved = serde_json::to_value(&m).unwrap();
-        assert_eq!(saved["checks"][1]["state"], "could_not_run");
+        assert_eq!(saved["checks"][1]["state"], "not_applicable");
         assert!(saved["checks"][1].get("passed").is_none(), "state is the one source of truth");
     }
 

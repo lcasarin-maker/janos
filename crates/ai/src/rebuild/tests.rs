@@ -2226,6 +2226,22 @@ mod picking_up_a_build {
         }
     }
 
+    /// An extra check, chosen by the text in `<project>/extra`: "na" doesn't apply, "zero" is a test
+    /// run that found no tests where tests are expected.
+    struct ExtraCheck;
+
+    impl Check for ExtraCheck {
+        fn id(&self) -> &'static str {
+            "extra"
+        }
+        fn run(&self, cx: &mut CheckCx) -> Result<CheckResult, ToolError> {
+            Ok(match std::fs::read_to_string(cx.ws.root.join("extra")).unwrap_or_default().trim() {
+                "na" => CheckResult::not_applicable(self.id(), cx.round, "No test suite is declared."),
+                _ => CheckResult::could_not_run(self.id(), cx.round, "The tests ran and found none."),
+            })
+        }
+    }
+
     impl TargetKind for FlakyKind {
         fn id(&self) -> &'static str {
             "flaky"
@@ -2243,7 +2259,11 @@ mod picking_up_a_build {
             "a thing"
         }
         fn checks(&self, ws: &Workspace) -> Vec<Box<dyn Check>> {
-            if ws.mechanics_path().is_file() { vec![Box::new(MechanicsCheck)] } else { vec![Box::new(FlakyCheck)] }
+            let mut checks: Vec<Box<dyn Check>> = if ws.mechanics_path().is_file() { vec![Box::new(MechanicsCheck)] } else { vec![Box::new(FlakyCheck)] };
+            if ws.root.join("extra").is_file() {
+                checks.push(Box::new(ExtraCheck));
+            }
+            checks
         }
     }
 
@@ -2519,6 +2539,25 @@ mod picking_up_a_build {
         ws.save().unwrap();
         assert!(try_it(&b, &ws).0);
         assert_eq!(Workspace::open(&ws.root).unwrap().manifest.status, Status::Ready);
+    }
+
+    #[test]
+    fn a_check_that_does_not_apply_keeps_a_build_ready_but_a_test_run_that_found_none_does_not() {
+        let b = bench();
+        let go = |extra: &str| {
+            let mut ws = worked_on(&b);
+            std::fs::write(ws.root.join("extra"), extra).unwrap();
+            ws.manifest.awaiting_check = true;
+            ws.save().unwrap();
+            let (ok, _) = try_it(&b, &ws);
+            (ok, Workspace::open(&ws.root).unwrap().manifest)
+        };
+        let (ok, m) = go("na");
+        assert!(ok && m.status == Status::Ready, "{:?}: {}", m.status, m.note);
+        assert!(m.note.contains("1 not applicable"), "counted apart: {}", m.note);
+        let (ok, m) = go("zero");
+        assert!(!ok && m.status != Status::Ready, "{:?}: {}", m.status, m.note);
+        assert!(m.note.contains("1 could not run"), "{}", m.note);
     }
 
     #[test]
@@ -4936,20 +4975,19 @@ fn a_persons_own_project_is_judged_by_its_own_build_and_tests_whatever_its_kind(
     let (_d, ws) = own_folder("index.html", Edit);
     let r = check_worker(&ws, false).run_checks(&ws, &GameKind, 1).unwrap();
     assert_eq!(r.iter().map(|c| c.check.as_str()).collect::<Vec<_>>(), [CheckResult::BUILD, kinds::own::OwnTestsCheck::ID]);
-    assert!(r[0].good(90.0) && !r[1].good(90.0), "a run with no tests is never good: {r:?}");
-    assert_eq!(self_check::verdict(&r), self_check::Verdict::Undetermined, "a passing build plus no tests is not a pass: {r:?}");
-    assert!(!self_check::report(&r, 90.0, &[], |_| false).contains("This would pass"));
-    assert!(!r[0].skipped && r[1].skipped, "{r:?}");
-    assert!(r[0].passed() && r[1].state == CheckState::CouldNotRun, "a test run that found no tests didn't pass: {r:?}");
+    assert!(r[0].good(90.0) && !r[1].good(90.0), "no suite is never counted as passed: {r:?}");
+    assert!(r[0].passed() && r[1].state == CheckState::NotApplicable, "{r:?}");
+    assert_eq!(self_check::verdict(&r), self_check::Verdict::Passed, "a static site with no test suite is judged by its build: {r:?}");
+    assert!(self_check::report(&r, 90.0, &[], |_| false).contains("This would pass"));
     let counts = self_check::counts_line(&r);
-    assert_eq!(counts, "1 passed, 0 failed, 1 could not run, 0 pending", "{counts}");
+    assert_eq!(counts, "1 passed, 0 failed, 0 could not run, 0 pending, 1 not applicable", "{counts}");
     assert!(r[1].note.starts_with("No tests ran"), "says what wasn't run: {}", r[1].note);
     let summary = self_check::summary(&r, 90.0);
     assert!(summary.contains("static site"), "{summary}");
     assert!(summary.contains("no tests ran"), "{summary}");
     assert!(!summary.contains("all 2 checks pass"), "{summary}");
     let report = self_check::report(&r, 90.0, &[], |_| false);
-    assert!(report.contains("own-tests: not run"), "{report}");
+    assert!(report.contains("own-tests: not applicable"), "{report}");
 }
 
 /// A round of the builder's own checks has a time limit and looks at Pause before each check. A
@@ -4973,7 +5011,7 @@ fn a_self_check_round_stops_at_pause_and_at_its_time_limit() {
     let r = check_worker(&ws, false).run_checks_within(&ws, &GameKind, round, Some(Duration::from_secs(600))).unwrap();
     assert_eq!(r.len(), 2, "{r:?}");
     assert_eq!(r.len(), 2, "{r:?}");
-    assert!(r[0].passed() && r[1].state == CheckState::CouldNotRun, "{r:?}");
+    assert!(r[0].passed() && r[1].state == CheckState::NotApplicable, "{r:?}");
 }
 
 /// Each check is said before it runs, as a step of its own, so a stall names the check it is in.

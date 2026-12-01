@@ -323,9 +323,14 @@
           "const": "failed"
         },
         {
-          "description": "It could not run, or ran without inspecting what it judges (even if its command exited 0).",
+          "description": "It was expected and could not run, or ran without inspecting what it judges (even if its\ncommand exited 0): the runner is missing, a plugin broke, it timed out, a test run found\nno tests where tests are expected.",
           "type": "string",
           "const": "could_not_run"
+        },
+        {
+          "description": "It doesn't apply to this project (no test suite is declared for it, say). Not expected, so\nit never blocks readiness; never a pass either.",
+          "type": "string",
+          "const": "not_applicable"
         },
         {
           "description": "It is expected, and has not run yet (an earlier check failed or the round ran out of time).",
