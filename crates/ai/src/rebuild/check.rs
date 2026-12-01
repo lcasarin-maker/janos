@@ -303,25 +303,45 @@ pub(super) fn build_check(
     }
 }
 
+/// How deep and how wide `has_test_evidence` looks before it gives up and assumes tests may exist.
+const TEST_SCAN_DEPTH: u8 = 8;
+const TEST_SCAN_ENTRIES: usize = 50_000;
+
 /// Signs that a project has tests, whatever its kind: a package.json `test` script that isn't a
 /// placeholder, a folder named `test`, `tests`, `__tests__` or `spec`, or a file named like a test
-/// (`*.test.*`, `*.spec.*`, `test_*`, `*_test.*`). Looks three levels down, skipping dependencies.
+/// (`*.test.*`, `*.spec.*`, `test_*`, `*_test.*`). Skips dependencies. Returns `false` only when
+/// the scan looked everywhere and found none: a folder it could not read, or a tree deeper or
+/// larger than its limits, leaves that unsettled and counts as evidence, never as proof of none.
 fn has_test_evidence(app: &Path) -> bool {
     let placeholder = stacks::toolchain_in(app).map(|t| t.no_tests.clone()).unwrap_or_default();
     if craft_anything_engine::outputs::npm_script(app, "test").is_some_and(|s| !s.trim().is_empty() && !placeholder.iter().any(|p| p == s.trim())) {
         return true;
     }
+    scan_for_test_files(app, TEST_SCAN_DEPTH, TEST_SCAN_ENTRIES)
+}
+
+/// The file scan behind `has_test_evidence`, with its limits as arguments.
+fn scan_for_test_files(app: &Path, max_depth: u8, max_entries: usize) -> bool {
     let mut stack = vec![(app.to_path_buf(), 0u8)];
+    let mut seen = 0usize;
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten().take(10_000) {
+        let Ok(entries) = std::fs::read_dir(&dir) else { return true };
+        for entry in entries {
+            seen += 1;
+            if seen > max_entries {
+                return true;
+            }
+            let Ok(entry) = entry else { return true };
             let name = entry.file_name().to_string_lossy().to_lowercase();
-            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-            if is_dir {
+            let Ok(file_type) = entry.file_type() else { return true };
+            if file_type.is_dir() {
                 if matches!(name.as_str(), "test" | "tests" | "__tests__" | "spec") {
                     return true;
                 }
-                if depth < 3 && !matches!(name.as_str(), "node_modules" | ".git" | "target" | "dist" | "build" | ".venv" | "venv") {
+                if !matches!(name.as_str(), "node_modules" | ".git" | "target" | "dist" | "build" | ".venv" | "venv") {
+                    if depth >= max_depth {
+                        return true;
+                    }
                     stack.push((entry.path(), depth + 1));
                 }
             } else if name.contains(".test.")
@@ -406,6 +426,36 @@ pub(super) fn error_lines(out: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn touch(root: &Path, rel: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+
+    #[test]
+    fn a_fully_scanned_project_without_tests_has_none() {
+        let dir = tempfile::tempdir().unwrap();
+        touch(dir.path(), "src/a/b/c/d/e/main.js");
+        assert!(!has_test_evidence(dir.path()), "a tree deeper than the old three levels is still scanned whole");
+    }
+
+    #[test]
+    fn a_scan_cut_short_is_not_proof_of_no_tests() {
+        let dir = tempfile::tempdir().unwrap();
+        touch(dir.path(), "a/b/c/main.js");
+        assert!(!scan_for_test_files(dir.path(), 3, 100), "within its limits the scan settles that there are none");
+        assert!(scan_for_test_files(dir.path(), 1, 100), "folders left unopened leave it unsettled");
+        touch(dir.path(), "x.js");
+        touch(dir.path(), "y.js");
+        assert!(scan_for_test_files(dir.path(), 8, 2), "more entries than the budget leaves it unsettled");
+    }
+
+    #[test]
+    fn unreadable_project_does_not_rule_out_tests() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(has_test_evidence(&dir.path().join("missing")));
+    }
 
     /// A stand-in toolchain whose build and tests are this shell line.
     #[cfg(unix)]
@@ -507,6 +557,10 @@ func TestAnswer(t *testing.T) {
         let mixed = "s.\n=== short test summary info ===\nPASSED test_a.py::test_b\n1 passed, 1 skipped in 0.02s";
         assert_eq!(ran(&py(), mixed), OwnTestsOutcome::Passed, "one executed test is enough");
         assert_eq!(ran(&py(), "XFAIL test_a.py::test_x - why\n1 xfailed in 0.01s"), OwnTestsOutcome::Passed, "an expected failure ran");
+        // `xfail(run=False)` is reported as XFAIL "[NOTRUN]" and ran nothing; an expected failure that ran is counted.
+        let not_run = "XFAIL test_a.py::test_x - [NOTRUN] later\nXFAIL test_a.py::test_y - [NOTRUN] \n2 xfailed in 0.01s";
+        assert_eq!(ran(&py(), not_run), OwnTestsOutcome::NoneFound, "tests that were never run are not run tests");
+        assert_eq!(ran(&py(), &format!("{not_run}\nXFAIL test_a.py::test_z\n3 xfailed in 0.01s")), OwnTestsOutcome::Passed, "one that ran is enough");
         assert_eq!(ran_with(&py(), "FAILED test_a.py::test_x\n1 failed in 0.01s", "1"), OwnTestsOutcome::Failed, "a failing test fails");
         // A package.json with no test script has no suite, unless test files sit unrun beside it.
         let node = tempfile::tempdir().unwrap();

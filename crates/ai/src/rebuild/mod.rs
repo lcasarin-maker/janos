@@ -1235,9 +1235,17 @@ impl Worker {
             self.stop.check()?;
             ws.manifest.checks.extend(checks.iter().cloned());
             ws.manifest.awaiting_check = false;
-            // A round in which every check works (built and served) ends the streak; any other
-            // round adds to it, across runs, until the limit stops the build.
-            ws.manifest.not_working_checks = if checks.iter().all(|c| c.worked()) { 0 } else { ws.manifest.not_working_checks.saturating_add(1) };
+            // A round in which every check works (built and served) ends the streak; a round with a
+            // failed check adds to it, across runs, until the limit stops the build. A check that
+            // could not run (or is still pending) says nothing about the build, so such a round
+            // leaves the count alone: Try again must stay possible while the checker is repaired.
+            ws.manifest.not_working_checks = if checks.iter().all(|c| c.worked()) {
+                0
+            } else if checks.iter().any(|c| c.state == CheckState::Failed) {
+                ws.manifest.not_working_checks.saturating_add(1)
+            } else {
+                ws.manifest.not_working_checks
+            };
             ws.save()?;
             // Kept for the next prompt when every check worked; saved after craft.json has the round.
             progress.checked = self.kept_checks.lock().unwrap_or_else(PoisonError::into_inner).saved_for(round);

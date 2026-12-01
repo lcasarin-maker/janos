@@ -179,6 +179,88 @@ fn try_again_does_not_restart_a_build_that_never_works() {
     assert!(ws.manifest.not_working_checks <= NOT_WORKING_CHECK_LIMIT, "{}", ws.manifest.not_working_checks);
 }
 
+/// A kind whose one check always returns "could not run", as a check does when its runner is missing.
+struct NeverRuns;
+
+struct NeverRunsCheck;
+
+impl Check for NeverRunsCheck {
+    fn id(&self) -> &'static str {
+        "never-runs"
+    }
+    fn run(&self, cx: &mut CheckCx) -> Result<CheckResult, ToolError> {
+        Ok(CheckResult::could_not_run(self.id(), cx.round, "The test runner is missing."))
+    }
+}
+
+impl TargetKind for NeverRuns {
+    fn id(&self) -> &'static str {
+        "never-runs"
+    }
+    fn words(&self) -> KindWords {
+        KindWords { button: "Build it", icon: "code", ready: "It's ready", change_hint: "Ask for a change" }
+    }
+    fn detect(&self, _cx: &DetectCx) -> Option<u32> {
+        Some(1000)
+    }
+    fn default_stack(&self, _cx: &DetectCx) -> &'static str {
+        "Scripted stack"
+    }
+    fn goal(&self) -> &'static str {
+        "a scripted app"
+    }
+    fn checks(&self, _ws: &Workspace) -> Vec<Box<dyn Check>> {
+        vec![Box::new(NeverRunsCheck)]
+    }
+}
+
+/// A check that could not run is not a build that does not work: rounds of them never use up the
+/// allowance of failed ones, so Try again still checks once the checker is repaired.
+#[test]
+fn rounds_that_could_not_run_do_not_use_up_the_failed_build_allowance() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::create(dir.path(), "Unrunnable checks", "Build an app", TargetRef::None).unwrap();
+    ws.manifest.stack = "Scripted stack".into();
+    ws.save().unwrap();
+    let seen = Arc::new(Mutex::new(0));
+    let run = |ws: &mut Workspace, message: Option<&str>| {
+        let mut worker = check_worker(ws, false);
+        let slot = ModelSlot {
+            name: "Busy".into(),
+            model: Box::new(Busy { app: ws.app_dir(), turn: 0, seen: Arc::clone(&seen) }),
+            local: true,
+            effort: None,
+            max_turns: 10,
+            context_tokens: 0,
+            tools: Default::default(),
+        };
+        let api = ApiConversation::start(Arc::new(EngineHost(worker.engine.clone())), vec![slot], LoopConfig::default()).unwrap();
+        let entry = crate::BackendEntry {
+            config: crate::BackendConfig {
+                name: "Busy".into(),
+                kind: BackendKind::OpenaiCompatible,
+                model: "busy".into(),
+                base_url: None,
+                ssh_host: None,
+                enabled: true,
+            },
+            options: Default::default(),
+        };
+        let mut kinds = KindRegistry::built_in();
+        kinds.register(Arc::new(NeverRuns));
+        let opts = RunOptions { message: message.map(str::to_string), continuing: message.is_none(), kinds, max_rounds: 6, ..RunOptions::default() };
+        worker.run(ws, entry, Some(api), None, super::super::KeptHistory::default(), &opts).unwrap_err()
+    };
+    run(&mut ws, Some("Build the app"));
+    let rounds = NOT_WORKING_CHECK_LIMIT as usize + 3;
+    for attempt in 0..rounds {
+        let error = run(&mut ws, None);
+        assert!(!error.message.contains("in a row"), "attempt {attempt}: Try again was refused: {error:?}");
+    }
+    assert_eq!(ws.manifest.not_working_checks, 0, "checks that could not run count nothing");
+    assert!(ws.manifest.checks.len() > rounds, "every Try again ran its check ({} results)", ws.manifest.checks.len());
+}
+
 /// A minimal kind that runs the real [`super::super::check::build_check`] against a test-controlled
 /// editor path without touching the host's installed engines.
 struct BuildOnlyKind {
