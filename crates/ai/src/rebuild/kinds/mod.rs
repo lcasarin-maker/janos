@@ -310,7 +310,8 @@ impl Worker {
                 if e.code == craft_anything_evidence::ErrorCode::Cancelled {
                     return Err(e);
                 }
-                out.push(CheckResult::new(c.id(), round, false, format!("Not run: {}", e.message)));
+                out.push(CheckResult::could_not_run(c.id(), round, format!("Not run: {}", e.message)));
+                out.extend(checks[i + 1..].iter().map(|later| CheckResult::pending(later.id(), round, format!("Not run: {} was not run.", c.id()))));
                 break;
             }
             // Said before the check runs, so a stall names the check it is in. The builder's own
@@ -319,9 +320,10 @@ impl Worker {
             let (step, doing) = if round == self_check::SELF_CHECK_ROUND { (Step::Build, "Checking its work") } else { (Step::Check, "Checking the build") };
             self.emit(RunEvent::Step { step, text: format!("{doing} ({} of {}): {}…", i + 1, checks.len(), c.id()) });
             let r = c.run(&mut cx)?;
-            let failed = !r.passed;
+            // An optional check that couldn't run (a project with no tests) doesn't stop the rest.
+            let stops = !r.passed() && !r.skipped;
             out.push(r);
-            if failed {
+            if stops {
                 break;
             }
         }
@@ -351,9 +353,10 @@ pub trait Check: Send + Sync {
     fn run(&self, cx: &mut CheckCx) -> Result<CheckResult, ToolError>;
 }
 
-/// A plugin check absent from the kind's own list retains the default refinement behavior.
+/// A plugin check absent from the kind's own list retains the default refinement behavior. A check
+/// that could not run is the checker's failure: another builder turn cannot fix it.
 pub(super) fn can_refine(checks: &[Box<dyn Check>], result: &CheckResult) -> bool {
-    checks.iter().find(|check| check.id() == result.check).is_none_or(|check| check.can_refine(result))
+    result.state != CheckState::CouldNotRun && checks.iter().find(|check| check.id() == result.check).is_none_or(|check| check.can_refine(result))
 }
 
 /// A check that runs only in Deep mode on a program target, where the brief asked for what it

@@ -33,7 +33,7 @@ impl KeptChecks {
 }
 
 fn all_worked(round: &[CheckResult]) -> bool {
-    !round.is_empty() && round.iter().all(|c| c.passed)
+    !round.is_empty() && round.iter().all(|c| c.passed())
 }
 
 impl Worker {

@@ -438,7 +438,7 @@ fn own_project_build_check_separates_missing_tool_from_real_failure() {
     worker.editor = Some(failing);
     let checks = worker.run_checks(&ws, &GameKind, 1).unwrap();
     assert_eq!(checks.len(), 1);
-    assert!(!checks[0].passed && checks[0].note.contains("ERROR: own build failed"), "{checks:?}");
+    assert!(!checks[0].passed() && checks[0].note.contains("ERROR: own build failed"), "{checks:?}");
 }
 
 /// #2178: `checks_with_a_retry_now` still retries transient check errors (such as a dropped
@@ -502,7 +502,7 @@ fn retry_policy_and_unchecked_build_remediation_cover_transient_and_cancelled_er
     };
     let checks = worker.checks_with_a_retry_now(&ws, &kind, 1).unwrap();
     assert_eq!(checks.len(), 1);
-    assert!(checks[0].passed);
+    assert!(checks[0].passed());
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2, "transient check error must retry once");
 
     // Cancellation stops immediately with no retry.

@@ -23,7 +23,7 @@ use craft_anything_engine::inbox::{Answer, Inbox, InboxDir, Request};
 use craft_anything_engine::project::{Project, Purpose};
 use craft_anything_engine::questions::AskedQuestion;
 use craft_anything_engine::workspace::progress::{AppFingerprintCache, BuildProgress};
-use craft_anything_engine::workspace::{CheckResult, ProjectUsage, Status, TargetRef, Workspace};
+use craft_anything_engine::workspace::{CheckResult, CheckState, ProjectUsage, Status, TargetRef, Workspace};
 use craft_anything_engine::{CallOptions, Caller, CancelToken, Engine, ToolOutput};
 use craft_anything_engines::game;
 use craft_anything_evidence::{ErrorCode, ToolError};
@@ -1223,7 +1223,7 @@ impl Worker {
             ws.manifest.awaiting_check = false;
             // A round in which every check works (built and served) ends the streak; any other
             // round adds to it, across runs, until the limit stops the build.
-            ws.manifest.not_working_checks = if checks.iter().all(|c| c.passed) { 0 } else { ws.manifest.not_working_checks.saturating_add(1) };
+            ws.manifest.not_working_checks = if checks.iter().all(|c| c.passed()) { 0 } else { ws.manifest.not_working_checks.saturating_add(1) };
             ws.save()?;
             // Kept for the next prompt when every check worked; saved after craft.json has the round.
             progress.checked = self.kept_checks.lock().unwrap_or_else(PoisonError::into_inner).saved_for(round);
@@ -1273,7 +1273,15 @@ impl Worker {
         }
         let last = ws.manifest.checks.last().cloned();
         // A site that builds but isn't close enough is still usable; no working build is not.
-        let usable = last.as_ref().is_some_and(|c| c.passed);
+        // A check that couldn't run (a broken plugin) doesn't undo a build that was seen to work.
+        let built = ws
+            .manifest
+            .checks
+            .iter()
+            .rev()
+            .take_while(|c| Some(c.round) == last.as_ref().map(|l| l.round))
+            .any(|c| c.check == CheckResult::BUILD && c.passed());
+        let usable = last.as_ref().is_some_and(|c| c.passed() || (c.state == CheckState::CouldNotRun && built));
         if !usable {
             let why = last.map(|c| c.note).unwrap_or_default();
             return Err(ToolError::new(ErrorCode::ProgramFailed, format!("The build isn't working yet. {why}").trim().to_string())
@@ -1282,7 +1290,16 @@ impl Worker {
         let last = ws.manifest.checks.last().cloned();
         // The last round's checks, all of them: the last one alone (say a mechanics sheet) isn't the verdict.
         let last_round: Vec<CheckResult> = last.map(|l| ws.manifest.checks.iter().filter(|c| c.round == l.round).cloned().collect()).unwrap_or_default();
-        let mut summary = if last_round.is_empty() { "Ready.".to_string() } else { format!("Ready: {}.", self_check::summary(&last_round, opts.good_enough)) };
+        // The four counts are always said, zeros included; "Ready" with checks that didn't all run
+        // and pass is said to be unconfirmed rather than passed.
+        let counts = self_check::counts_line(&last_round);
+        let mut summary = match self_check::verdict(&last_round) {
+            self_check::Verdict::Passed | self_check::Verdict::NotPassed => format!("Ready: {}; {counts}.", self_check::summary(&last_round, opts.good_enough)),
+            self_check::Verdict::Undetermined if last_round.is_empty() => format!("Ready, but no check ran, so it is not confirmed ({counts})."),
+            self_check::Verdict::Undetermined => {
+                format!("Ready, but not every check ran, so it is not confirmed: {}; {counts}.", self_check::summary(&last_round, opts.good_enough))
+            }
+        };
         // What the builder couldn't find out is said, not hidden.
         match self_check::open_questions(ws).len() {
             0 => {}

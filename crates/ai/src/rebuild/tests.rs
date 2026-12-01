@@ -1769,7 +1769,7 @@ fn the_website_check_with_no_site_says_where_it_looked() {
         let place = if in_root { "the project folder" } else { "app/" };
         let r = check_worker(&ws, false).run_checks(&ws, &kinds::WebsiteKind, 1).unwrap();
         assert_eq!(r.len(), 1);
-        assert!(!r[0].passed && r[0].check == CheckResult::WEB_VISUAL, "{:?}", r[0]);
+        assert!(!r[0].passed() && r[0].check == CheckResult::WEB_VISUAL, "{:?}", r[0]);
         let note = &r[0].note;
         assert!(note.contains(&format!("No built site found in {place} yet")), "{note}");
         assert!(note.contains(&format!("index.html straight in {place}")) && note.contains("dist/, build/ or out/"), "{note}");
@@ -2034,12 +2034,12 @@ fn the_mechanics_sheet_is_required_without_claiming_effective_behavior() {
     let check = |round| w.run_checks(&ws, &SheetKind, round).unwrap().remove(0);
 
     let none = check(1);
-    assert!(!none.passed && none.note.contains("no app/mechanics.json") && none.note.contains("\"version\": 1"), "{}", none.note);
+    assert!(!none.passed() && none.note.contains("no app/mechanics.json") && none.note.contains("\"version\": 1"), "{}", none.note);
     assert!(MechanicsCheck.can_refine(&none) && kinds::DeepOnly(MechanicsCheck).can_refine(&none));
 
     std::fs::create_dir_all(ws.app_dir().join("src")).unwrap();
     std::fs::write(ws.mechanics_path(), "{ not json").unwrap();
-    assert!(!check(2).passed, "an unreadable sheet fails");
+    assert!(!check(2).passed(), "an unreadable sheet fails");
 
     std::fs::write(ws.app_dir().join("src/main.rs"), "const WALK: f32 = 4.5;\nconst GRAVITY: f32 = -9.8;\n").unwrap();
     std::fs::write(
@@ -2053,7 +2053,7 @@ fn the_mechanics_sheet_is_required_without_claiming_effective_behavior() {
     )
     .unwrap();
     let ok = check(3);
-    assert!(ok.passed, "an estimate may stay out of the code: {}", ok.note);
+    assert!(ok.passed(), "an estimate may stay out of the code: {}", ok.note);
     assert!(ok.note.contains("4 values (1 with a source, 2 estimated)"), "{}", ok.note);
     assert!(ok.note.contains("neither a source nor \"estimated\": crouch."), "{}", ok.note);
     assert!(ok.claims.is_empty() && !ok.unknowns.is_empty() && !ok.good(0.0), "{ok:?}");
@@ -2063,7 +2063,7 @@ fn the_mechanics_sheet_is_required_without_claiming_effective_behavior() {
     // of a broken build, and a matching literal isn't proof of effective behavior.
     std::fs::write(ws.app_dir().join("src/main.rs"), "fn speed() -> f64 { 9.0 / 2.0 }").unwrap();
     let computed = check(4);
-    assert!(computed.passed && !computed.good(0.0), "{computed:?}");
+    assert!(computed.passed() && !computed.good(0.0), "{computed:?}");
     assert!(computed.claims.is_empty() && computed.note.contains("unverified"));
 }
 
@@ -2087,7 +2087,7 @@ fn mechanics_literals_never_verify_effective_behavior() {
         std::fs::write(ws.mechanics_path(), r#"{"version":1,"values":[{"name":"walk speed","value":4.5,"unit":"m/s","source":"reference measurement"}]}"#)
             .unwrap();
         let c = check_worker(&ws, false).run_checks(&ws, &SheetKind, 1).unwrap().remove(0);
-        assert!(c.passed, "a valid sheet is readable even with computed values: {code}: {c:?}");
+        assert!(c.passed(), "a valid sheet is readable even with computed values: {code}: {c:?}");
         assert!(!c.good(0.0), "source text does not verify behavior: {code}: {c:?}");
         assert!(c.claims.is_empty(), "no behavior claim can be inferred: {c:?}");
         assert!(!c.unknowns.is_empty(), "no oracle was run: {c:?}");
@@ -2129,7 +2129,7 @@ printf '{{"version":1,"steps":[{{"step":"move","passed":%s}},{{"step":"act","pas
         if expected {
             assert_eq!(checks.len(), 2);
             assert_eq!(checks[1].check, "mechanics");
-            assert!(checks[1].passed && !checks[1].good(0.0), "even a measured self-test doesn't compare every sheet value: {checks:?}");
+            assert!(checks[1].passed() && !checks[1].good(0.0), "even a measured self-test doesn't compare every sheet value: {checks:?}");
             assert!(checks[1].claims.is_empty() && !checks[1].unknowns.is_empty());
         } else {
             assert_eq!(checks.len(), 1, "a failed measured core-loop step stops later checks");
@@ -3623,7 +3623,7 @@ fn a_check_that_worked_stands_while_nothing_it_looks_at_changes() {
     assert_eq!(runs.get(), 1);
     // The builder's own check, then the one after its turn: nothing changed, so it isn't run again.
     let kept = check(&ws, self_check::SELF_CHECK_ROUND);
-    assert_eq!((runs.get(), kept[0].round, kept[0].passed), (1, self_check::SELF_CHECK_ROUND, true));
+    assert_eq!((runs.get(), kept[0].round, kept[0].passed()), (1, self_check::SELF_CHECK_ROUND, true));
     assert_eq!(check(&ws, 2)[0].round, 2);
     assert_eq!(runs.get(), 1);
 
@@ -3717,7 +3717,7 @@ fn new_python_projects_build_and_save_screenshots_through_their_toolchain() {
     std::fs::write(app.join("fixture.png"), encode_png(&Image { width: 64, height: 36, rgba }).unwrap()).unwrap();
     let worker = check_worker(&ws, false);
     let checks = worker.run_checks(&ws, &AppKind, 1).unwrap();
-    assert_eq!(checks.iter().map(|c| (c.check.as_str(), c.passed)).collect::<Vec<_>>(), [("build", true), ("app-screenshot", true)], "{checks:?}");
+    assert_eq!(checks.iter().map(|c| (c.check.as_str(), c.passed())).collect::<Vec<_>>(), [("build", true), ("app-screenshot", true)], "{checks:?}");
     let args = std::fs::read_to_string(app.join("build-args.txt")).unwrap();
     assert!(args.starts_with("-m\ncompileall\n-q\n") && args.ends_with(".\n"), "{args}");
     assert_eq!(args.lines().nth(3), Some("-f"), "{args}");
@@ -3727,12 +3727,12 @@ fn new_python_projects_build_and_save_screenshots_through_their_toolchain() {
 
     std::fs::write(app.join("fail-shot"), "").unwrap();
     let checks = worker.run_checks(&ws, &AppKind, 1).unwrap();
-    assert!(checks[0].passed && !checks[1].passed && checks[1].note.contains("code 9"), "{checks:?}");
+    assert!(checks[0].passed() && !checks[1].passed() && checks[1].note.contains("code 9"), "{checks:?}");
     assert!(!shot.exists(), "the old screenshot cannot make a failed run pass");
     std::fs::write(app.join("fail-build"), "").unwrap();
     let checks = worker.run_checks(&ws, &AppKind, 2).unwrap();
     assert_eq!(checks.len(), 1);
-    assert!(!checks[0].passed && checks[0].note.contains("fixture compilation failed"), "{checks:?}");
+    assert!(!checks[0].passed() && checks[0].note.contains("fixture compilation failed"), "{checks:?}");
 }
 
 /// Opt-in smoke test with a real local Python; all files and bytecode stay in the temp project.
@@ -3759,12 +3759,12 @@ fn real_python_new_project_build_and_screenshot() {
     std::fs::write(app.join(".venv/ignored.py"), "def broken(\n").unwrap();
     let worker = check_worker(&ws, false);
     let checks = worker.run_checks(&ws, &AppKind, 1).unwrap();
-    assert_eq!(checks.iter().map(|c| (c.check.as_str(), c.passed)).collect::<Vec<_>>(), [("build", true), ("app-screenshot", true)], "{checks:?}");
+    assert_eq!(checks.iter().map(|c| (c.check.as_str(), c.passed())).collect::<Vec<_>>(), [("build", true), ("app-screenshot", true)], "{checks:?}");
     std::fs::write(app.join("main.py"), "def broken(\n").unwrap();
     std::fs::File::open(app.join("main.py")).unwrap().set_modified(same_time).unwrap();
     let checks = worker.run_checks(&ws, &AppKind, 2).unwrap();
     assert_eq!(checks.len(), 1, "{checks:?}");
-    assert!(!checks[0].passed && checks[0].note.contains("SyntaxError"), "{checks:?}");
+    assert!(!checks[0].passed() && checks[0].note.contains("SyntaxError"), "{checks:?}");
 }
 
 /// A kind with its checks after the first `.1`, so a test needn't build or start anything.
@@ -3806,7 +3806,7 @@ fn apps_keep_the_sheet_only_when_deep_mode_decompiles_a_program() {
     // Deep mode on a program: the sheet is checked (and missing here).
     let r = check_worker(&prog, true).run_checks(&prog, &APP_SHEET_ONLY, 1).unwrap();
     assert_eq!(r.len(), 1);
-    assert!(r[0].check == "mechanics" && !r[0].passed, "{:?}", r[0]);
+    assert!(r[0].check == "mechanics" && !r[0].passed(), "{:?}", r[0]);
     // Clean room, or nothing to decompile: skipped, leaving no result.
     assert!(check_worker(&prog, false).run_checks(&prog, &APP_SHEET_ONLY, 1).unwrap().is_empty());
     let fresh = Workspace::create(d.path(), "Fresh", "A notes app", TargetRef::None).unwrap();
@@ -3833,13 +3833,13 @@ fn a_game_is_ready_only_when_it_plays_and_credits_the_originals_files() {
     let ws = Workspace::create(d.path(), "Caves", "Copy this game", TargetRef::Local { path: d.path().join("game.exe") }).unwrap();
     // The self-test needs a built game to start.
     let r = check_worker(&ws, false).run_checks(&ws, &LaterChecks(&GameKind, 2), 1).unwrap();
-    assert!(r[0].check == "game-self-test" && !r[0].passed && r[0].note == "There's no built program to start yet.", "{:?}", r[0]);
+    assert!(r[0].check == "game-self-test" && !r[0].passed() && r[0].note == "There's no built program to start yet.", "{:?}", r[0]);
 
     // Deep mode on a program: the original's files must be credited and the README says they're private.
     const CREDITS_ONLY: LaterChecks = LaterChecks(&GameKind, 4);
     let r = check_worker(&ws, true).run_checks(&ws, &CREDITS_ONLY, 1).unwrap();
     assert_eq!(r.len(), 1);
-    assert!(r[0].check == "credits" && !r[0].passed && r[0].note.contains("app/CREDITS.md") && r[0].note.contains(PRIVATE_USE_NOTE), "{:?}", r[0]);
+    assert!(r[0].check == "credits" && !r[0].passed() && r[0].note.contains("app/CREDITS.md") && r[0].note.contains(PRIVATE_USE_NOTE), "{:?}", r[0]);
     std::fs::create_dir_all(ws.app_dir()).unwrap();
     std::fs::write(
         ws.app_dir().join("README.md"),
@@ -3857,7 +3857,7 @@ fn a_game_is_ready_only_when_it_plays_and_credits_the_originals_files() {
 ",
     )
     .unwrap();
-    assert!(check_worker(&ws, true).run_checks(&ws, &CREDITS_ONLY, 2).unwrap()[0].passed);
+    assert!(check_worker(&ws, true).run_checks(&ws, &CREDITS_ONLY, 2).unwrap()[0].passed());
     // Clean room copies none of the original's files, and a game without a target has none: skipped.
     assert!(check_worker(&ws, false).run_checks(&ws, &CREDITS_ONLY, 1).unwrap().is_empty());
     let snake = Workspace::create(d.path(), "Snake", "A snake game", TargetRef::None).unwrap();
@@ -4912,6 +4912,9 @@ fn a_persons_own_project_is_judged_by_its_own_build_and_tests_whatever_its_kind(
     assert_eq!(r.iter().map(|c| c.check.as_str()).collect::<Vec<_>>(), [CheckResult::BUILD, kinds::own::OwnTestsCheck::ID]);
     assert!(r.iter().all(|c| c.good(90.0)), "{r:?}");
     assert!(!r[0].skipped && r[1].skipped, "{r:?}");
+    assert!(r[0].passed() && r[1].state == CheckState::CouldNotRun, "a test run that found no tests didn't pass: {r:?}");
+    let counts = self_check::counts_line(&r);
+    assert_eq!(counts, "1 passed, 0 failed, 1 could not run, 0 pending", "{counts}");
     assert!(r[1].note.starts_with("No tests ran"), "says what wasn't run: {}", r[1].note);
     let summary = self_check::summary(&r, 90.0);
     assert!(summary.contains("static site"), "{summary}");
@@ -4930,8 +4933,9 @@ fn a_self_check_round_stops_at_pause_and_at_its_time_limit() {
     let round = self_check::SELF_CHECK_ROUND;
     // Past its limit before the first check: that check is reported as not run, and nothing runs.
     let r = check_worker(&ws, false).run_checks_within(&ws, &GameKind, round, Some(Duration::ZERO)).unwrap();
-    assert_eq!(r.len(), 1, "{r:?}");
-    assert!(!r[0].passed && r[0].note.starts_with("Not run:"), "{r:?}");
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert!(r[0].state == CheckState::CouldNotRun && r[0].note.starts_with("Not run:"), "{r:?}");
+    assert!(r[1].state == CheckState::Pending, "a check the round ran out of time for is pending, not passed or failed: {r:?}");
     // Paused: the round ends with the cancelled error before any check starts.
     let paused = check_worker(&ws, false);
     paused.stop.cancel();
@@ -4940,7 +4944,7 @@ fn a_self_check_round_stops_at_pause_and_at_its_time_limit() {
     // With time left, both checks run as they do without a limit.
     let r = check_worker(&ws, false).run_checks_within(&ws, &GameKind, round, Some(Duration::from_secs(600))).unwrap();
     assert_eq!(r.len(), 2, "{r:?}");
-    assert!(r.iter().all(|c| c.passed), "{r:?}");
+    assert!(r.iter().all(|c| c.good(90.0)), "{r:?}");
 }
 
 /// Each check is said before it runs, as a step of its own, so a stall names the check it is in.
