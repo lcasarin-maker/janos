@@ -118,6 +118,8 @@ fn project_quality_check(ctx: &mut Ctx<'_>, params: serde_json::Value) -> Result
 fn project_quality_tighten(ctx: &mut Ctx<'_>, params: serde_json::Value) -> Result<ToolOutput, ToolError> {
     let p: TightenParams = parse_params(params)?;
     let ws = open(&p.project)?;
+    // From the load to the save, so a second approved run cannot save marks built on stale ones.
+    let _lock = p.approve.then(|| marks::lock(&ws.root)).transpose()?;
     let current: QualityMarks = marks::load(&ws.root)?.unwrap_or_default();
     let inputs = Inputs { coverage_percent: p.coverage_percent, warnings: p.warnings, checks: &ws.manifest.checks };
     let adds: Vec<NewMark> = p.add.into_iter().map(|a| NewMark { id: a.id, measure: a.measure, scope: a.scope }).collect();

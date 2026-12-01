@@ -267,6 +267,23 @@ pub fn save(root: &Path, marks: &QualityMarks) -> Result<(), ToolError> {
     craft_anything_platform::fs::write_atomic(&root.join(MARKS_FILE), &bytes)
 }
 
+/// The lock that serializes load, check and save of the marks file across processes.
+const MARKS_LOCK: &str = "quality-marks.lock";
+
+/// Takes the project's marks lock, or fails at once when another run holds it. Hold the returned
+/// file from loading the marks until they are saved: a run that loaded earlier marks must not save
+/// over a stricter mark another run just wrote.
+pub fn lock(root: &Path) -> Result<std::fs::File, ToolError> {
+    let path = root.join(MARKS_LOCK);
+    let file = craft_anything_platform::fs::open_lock_file(&path, true)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(ToolError::new(ErrorCode::TimedOut, "Another run is changing this project's quality marks.")
+            .with_remediation("Run it again after that one finishes.")),
+        Err(std::fs::TryLockError::Error(e)) => Err(ToolError::io(path.display(), e)),
+    }
+}
+
 /// What was measured, or why it couldn't be.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reading {
@@ -568,9 +585,14 @@ pub fn propose(
 ) -> Result<Proposal, ToolError> {
     let mut marks = current.clone();
     let mut changes = Vec::new();
-    // Marks being added count too: a new scope must not share a value with an existing one.
-    let added: Vec<(Measure, Vec<String>)> =
-        adds.iter().map(|a| (a.measure, normalize_scope(a.measure, &a.scope).unwrap_or_else(|_| a.scope.clone()))).collect();
+    // Marks being added count too: a new scope must not share a value with an existing one. An
+    // addition that is refused anyway (a bad id, a taken id, a bad scope) adds nothing, so it must
+    // not stop valid operations on the same measure.
+    let added: Vec<(Measure, Vec<String>)> = adds
+        .iter()
+        .filter(|a| valid_id(&a.id) && !current.marks.iter().any(|m| m.id == a.id))
+        .filter_map(|a| normalize_scope(a.measure, &a.scope).ok().map(|scope| (a.measure, scope)))
+        .collect();
     let conflicts = |m: Measure| {
         shared_input_conflict(m, current.marks.iter().map(|x| (x.measure, x.scope.as_slice())).chain(added.iter().map(|(m, s)| (*m, s.as_slice()))))
     };

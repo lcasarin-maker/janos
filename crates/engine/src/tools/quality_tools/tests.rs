@@ -44,6 +44,22 @@ fn tighten_writes_only_with_approval_and_check_then_follows_the_marks() {
 }
 
 #[test]
+fn an_approved_tighten_cannot_run_while_another_holds_the_marks() {
+    let (_d, ws) = project();
+    let add = json!({"id": "size", "measure": "lines", "scope": ["app/src"]});
+    let params = |approve| json!({"project": ws.root, "add": [add], "approve": approve});
+    // A run that loaded the marks earlier is still between its load and its save.
+    let other = marks::lock(&ws.root).unwrap();
+    let refused = run(project_quality_tighten, params(true)).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::TimedOut, "{refused:?}");
+    assert!(!ws.root.join(marks::MARKS_FILE).exists(), "nothing was written over the other run's marks");
+    // A proposal writes nothing, so it needs no lock.
+    assert_eq!(run(project_quality_tighten, params(false)).unwrap()["written"], false);
+    drop(other);
+    assert_eq!(run(project_quality_tighten, params(true)).unwrap()["written"], true);
+}
+
+#[test]
 fn check_says_could_not_run_when_a_needed_input_is_missing_and_errors_without_marks() {
     let (_d, ws) = project();
     assert_eq!(run(project_quality_check, json!({"project": ws.root})).unwrap_err().code, ErrorCode::NotFound);

@@ -345,6 +345,23 @@ fn one_warning_count_never_stands_in_for_marks_of_different_scopes() {
 }
 
 #[test]
+fn an_addition_that_is_refused_anyway_does_not_hold_back_valid_marks() {
+    let root = tempfile::tempdir().unwrap();
+    let one = QualityMarks { version: MARKS_VERSION, marks: vec![mark("client", Measure::Warnings, &["client"], 5.0)] };
+    let given = Inputs { warnings: Some(0), ..inputs() };
+    let read = |m: &Mark| measure(root.path(), m, &given, &CancelToken::default());
+    let add = |id: &str, scope: &str| NewMark { id: id.into(), measure: Measure::Warnings, scope: vec![scope.into()] };
+    // Refused for a bad id and for a taken id, each in another scope: neither can start a second
+    // scope, so the shared count still stands for "client".
+    let adds = [add("client_copy", "client"), add("BAD", "server"), add("client", "other")];
+    let p = propose(&one, &adds, &[], &read, day("2026-06-01")).unwrap();
+    let change = |id: &str| p.changes.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("{id}: {:?}", p.changes));
+    assert_eq!((change("client").action, change("client").to), (Action::Tightened, Some(0.0)), "{:?}", p.changes);
+    assert_eq!(change("client_copy").action, Action::Added, "{:?}", p.changes);
+    assert_eq!(p.changes.iter().filter(|c| c.action == Action::Refused).count(), 2, "{:?}", p.changes);
+}
+
+#[test]
 fn the_entry_budget_stops_a_wide_folder_exactly_at_its_limit() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("wide");
