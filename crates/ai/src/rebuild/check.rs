@@ -45,14 +45,17 @@ pub(super) fn is_unavailable_tool_error(err: &ToolError) -> bool {
 }
 
 /// Map a failed check command launch: cancellation passes straight through, unavailable tools
-/// surface as check errors so the build is not blamed or sent into refinement turns (#2178), and
-/// other failures remain a failed check result.
+/// surface as check errors so the build is not blamed or sent into refinement turns (#2178), a
+/// timeout does too (it is a check that could not finish), and other failures remain a failed
+/// check result.
 fn step_error(what: &str, err: ToolError) -> Result<(bool, String), ToolError> {
     if err.code == ErrorCode::Cancelled {
         return Err(err);
     }
     let message = format!("Couldn't run the {what}: {}", err.message);
-    if is_unavailable_tool_error(&err) {
+    // A step that ran past its time limit says nothing about the build either: the check couldn't
+    // finish, so it is an error the round records as not run, never a failed build or test.
+    if is_unavailable_tool_error(&err) || err.code == ErrorCode::TimedOut {
         let mut out = ToolError::new(err.code, message);
         if let Some(fix) = err.remediation {
             out = out.with_remediation(fix);
@@ -513,6 +516,12 @@ func TestAnswer(t *testing.T) {
         std::fs::write(node.path().join("page.test.js"), "").unwrap();
         let (outcome, note) = own_tests_check(node.path(), Some(node_tool), &stop, &[]).unwrap();
         assert!(outcome == OwnTestsOutcome::NoneFound && note.contains("test files"), "test files with no runner are unverified: {note}");
+        // A test run cut off at its time limit didn't fail the project's tests: the check errors,
+        // and the round records it as not run.
+        let slow = stand_in("sleep 5", &[]);
+        let limited = CheckStop::limited(Instant::now() + Duration::from_millis(300));
+        let err = own_tests_check(d.path(), Some(&slow), &limited, &[]).unwrap_err();
+        assert_eq!(err.code, ErrorCode::TimedOut, "{err:?}");
         // An unknown toolchain doesn't prove there is no suite; only a static site does.
         let (outcome, note) = own_tests_check(d.path(), None, &stop, &[]).unwrap();
         assert!(outcome == OwnTestsOutcome::NoneFound && note.starts_with("No tests ran"), "no evidence: {note}");
@@ -842,8 +851,9 @@ func TestAnswer(t *testing.T) {
         assert_eq!(step_error("tests", denied).unwrap_err().code, ErrorCode::NoPermission);
 
         let timed_out = ToolError::new(ErrorCode::TimedOut, "command timed out");
-        let (passed, note) = step_error("build", timed_out).unwrap();
-        assert!(!passed && note.contains("command timed out"), "{note}");
+        let err = step_error("build", timed_out).unwrap_err();
+        assert_eq!(err.code, ErrorCode::TimedOut, "a timeout is a check that could not finish, not a failed build");
+        assert!(err.message.starts_with("Couldn't run the build:") && err.message.contains("command timed out"), "{err:?}");
 
         let generic = ToolError::new(ErrorCode::ProgramFailed, "spawn failed");
         let (passed, note) = step_error("build", generic).unwrap();

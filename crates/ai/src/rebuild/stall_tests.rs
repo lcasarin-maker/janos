@@ -506,6 +506,19 @@ fn retry_policy_and_unchecked_build_remediation_cover_transient_and_cancelled_er
     assert!(checks[0].passed());
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2, "transient check error must retry once");
 
+    // A step that timed out is not tried again, and is recorded as not run, never as a failure.
+    let timeout_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let timeout_kind = ScriptedKind {
+        calls: Arc::clone(&timeout_calls),
+        outcomes: Mutex::new(std::collections::VecDeque::from([Err(ToolError::new(ErrorCode::TimedOut, "Couldn't run the tests: timed out"))])),
+    };
+    let err = worker.checks_with_a_retry_now(&ws, &timeout_kind, 1).unwrap_err();
+    assert_eq!(err.code, ErrorCode::TimedOut);
+    assert_eq!(timeout_calls.load(std::sync::atomic::Ordering::SeqCst), 1, "a timed-out check must not retry");
+    let kept = worker.kept_checks.lock().unwrap_or_else(PoisonError::into_inner).unfinished.clone();
+    assert_eq!(kept.iter().map(|c| c.state).collect::<Vec<_>>(), [CheckState::CouldNotRun], "{kept:?}");
+    worker.kept_checks.lock().unwrap_or_else(PoisonError::into_inner).unfinished.clear();
+
     // Cancellation stops immediately with no retry.
     let cancel_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let cancel_kind = ScriptedKind { calls: Arc::clone(&cancel_calls), outcomes: Mutex::new(std::collections::VecDeque::from([Err(ToolError::cancelled())])) };

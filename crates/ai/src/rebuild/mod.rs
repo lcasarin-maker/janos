@@ -1412,7 +1412,8 @@ impl Worker {
         if e.code == ErrorCode::Cancelled {
             return Err(e);
         }
-        if check::is_unavailable_tool_error(&e) {
+        // A missing tool, or a step that ran out of time, would only fail again: no second go.
+        if check::is_unavailable_tool_error(&e) || e.code == ErrorCode::TimedOut {
             return Err(self.unfinished_round(out, e));
         }
         self.emit(RunEvent::Agent(AgentEvent::Status { text: format!("The check couldn't finish ({}). Trying it once more…", e.message) }));
