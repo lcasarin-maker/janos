@@ -134,7 +134,11 @@ impl AgentAdapter for Copilot {
             servers.insert(extra.name.clone(), json!({"type": "stdio", "command": extra.command, "args": extra.args, "tools": ["*"], "timeout": 86_400_000}));
         }
         let config = json!({"mcpServers": servers});
-        vec![format!("--additional-mcp-config={config}")]
+        let mut opts = vec![format!("--additional-mcp-config={config}")];
+        if !mcp.extra.is_empty() {
+            opts.push(format!("--available-tools={}", mcp_tools_with_extra(&mcp.extra)));
+        }
+        opts
     }
 
     fn sign_in_fix(&self) -> Option<String> {
@@ -160,9 +164,16 @@ fn catalogue(metadata: &super::super::acp::ModelMetadata, options: &BackendOptio
 /// the same catalogues as the MCP server so new built-ins aren't lost to a handwritten list.
 /// Runtime plugin tools stay out until their exposure has its own restriction test.
 fn mcp_tools() -> String {
+    mcp_tools_with_extra(&[])
+}
+
+fn mcp_tools_with_extra(extra: &[craft_anything_engine::settings::ExtraMcpServer]) -> String {
     let specs = craft_anything_engine::tools::all().into_iter().chain(crate::tools());
     let mut names: Vec<String> = specs.map(|spec| format!("{MCP_NAME}-{}", spec.id)).collect();
     names.extend(["list_toolsets", "enable_toolset"].map(|name| format!("{MCP_NAME}-{name}")));
+    for server in extra {
+        names.push(format!("{}-*", server.name));
+    }
     names.sort();
     names.dedup();
     names.join(",")

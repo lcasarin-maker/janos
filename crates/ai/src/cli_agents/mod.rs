@@ -20,7 +20,7 @@ pub(crate) use shared::SharedConversation;
 
 pub use acp::AcpConversation;
 pub use adapters::{AgentAdapter, AgentAdapters, ArgsCx};
-pub use craft_anything_engine::workspace::{ExtraMcpServer, validate_extra_mcp};
+pub use craft_anything_engine::settings::{ExtraMcpServer, validate_extra_mcp};
 
 use crate::config::BackendOptions;
 use crate::model::Stop;
@@ -1005,7 +1005,9 @@ fn mcp_for(spec: &CliSpec, remote: bool) -> McpCommand {
             }
         }
     }
-    mcp.extra = spec.extra_mcp.clone();
+    if spec.deep && !remote {
+        mcp.extra = spec.extra_mcp.clone();
+    }
     mcp
 }
 
@@ -1076,7 +1078,11 @@ fn acp_for(spec: &CliSpec) -> Option<AcpConversation> {
     let cwd = spec.project.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_else(std::env::temp_dir);
     let mcp = mcp_for(spec, false);
     if !spec.question {
-        args.extend(adapter.acp_mcp_options(&mcp));
+        let mcp_opts = adapter.acp_mcp_options(&mcp);
+        if mcp_opts.iter().any(|opt| opt.starts_with("--available-tools=")) {
+            args.retain(|opt| !opt.starts_with("--available-tools="));
+        }
+        args.extend(mcp_opts);
     }
     args.extend(adapter.acp_trailing().iter().map(|word| (*word).to_string()));
     let preamble = spec.preamble.clone().unwrap_or_else(|| crate::prompt::cli_preamble(spec.beginner));
@@ -1389,6 +1395,11 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
         return nothing_done(&name);
     }
     let mut mcp = mcp_for(spec, remote.is_some());
+    if !mcp.extra.is_empty() && !adapter.supports_native_mcp() {
+        let _ = tx.send(AgentEvent::Status {
+            text: format!("{name} does not support MCP servers in native mode; {} extra MCP server(s) were omitted.", mcp.extra.len()),
+        });
+    }
     if let Some(path) = remote.as_deref().and_then(adapters::remote_cli_path) {
         mcp.command = path;
     }
@@ -4497,22 +4508,26 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 
     #[test]
     fn extra_mcp_passed_to_adapters_alongside_craft_anything() {
-        let extra = vec![ExtraMcpServer {
-            name: "clio".into(),
-            command: "clio".into(),
-            args: vec!["serve".into(), "--read-root".into(), "/r".into(), "--write-root".into(), "/w".into()],
-        }];
-        let raw = serde_json::json!({
-            "version": craft_anything_engine::workspace::MANIFEST_VERSION,
-            "name": "demo",
-            "request": "build",
-            "target": craft_anything_engine::workspace::TargetRef::None,
-            "created_ms": 1,
-            "updated_ms": 1,
-            "extra_mcp": extra,
-        });
-        let manifest = craft_anything_engine::workspace::read_manifest(&serde_json::to_vec(&raw).unwrap()).unwrap();
-        assert_eq!(manifest.extra_mcp, extra);
+        let extra = vec![
+            ExtraMcpServer {
+                name: "clio".into(),
+                command: "clio".into(),
+                args: vec!["serve".into(), "--read-root".into(), "/r".into(), "--write-root".into(), "/w".into()],
+            },
+            ExtraMcpServer { name: "plain_extra".into(), command: "plain-mcp".into(), args: vec![] },
+        ];
+        let toml_cfg = r#"
+[[extra_mcp]]
+name = "clio"
+command = "clio"
+args = ["serve", "--read-root", "/r", "--write-root", "/w"]
+
+[[extra_mcp]]
+name = "plain_extra"
+command = "plain-mcp"
+"#;
+        let settings = craft_anything_engine::settings::read_settings(toml_cfg).unwrap();
+        assert_eq!(settings.extra_mcp, extra);
 
         let mut spec = CliSpec::new(
             BackendConfig { name: "Builder".into(), kind: BackendKind::AgentCli, model: "claude-code".into(), base_url: None, ssh_host: None, enabled: true },
@@ -4520,32 +4535,48 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
             false,
             Some(PathBuf::from("/p/ws")),
         );
-        spec.extra_mcp = manifest.extra_mcp.clone();
+        spec.deep = true;
+        spec.extra_mcp = settings.extra_mcp.clone();
         let mcp = mcp_for(&spec, false);
         assert_eq!(mcp.extra, extra);
 
-        // Claude Code: --mcp-config includes both craft-anything and extra server.
+        // Claude Code: --mcp-config includes both craft-anything and extra servers.
         let claude = build_args(adapter_for("claude-code").as_ref(), &BackendOptions::default(), "build", "PRE", &mcp, None, Access::Build);
         let cfg_pos = claude.iter().position(|x| x == "--mcp-config").unwrap();
         let cfg: Value = serde_json::from_str(&claude[cfg_pos + 1]).unwrap();
         assert_eq!(cfg["mcpServers"]["craft-anything"]["command"], mcp.command);
         assert_eq!(cfg["mcpServers"]["clio"]["command"], "clio");
         assert_eq!(cfg["mcpServers"]["clio"]["args"], json!(["serve", "--read-root", "/r", "--write-root", "/w"]));
+        assert_eq!(cfg["mcpServers"]["plain_extra"]["command"], "plain-mcp");
 
-        // Codex: -c mcp_servers.<name>.command and .args for both craft-anything and extra server.
+        // Codex: -c mcp_servers.<name>.command and .args for both craft-anything and extra servers.
         let codex = build_args(adapter_for("codex").as_ref(), &BackendOptions::default(), "build", "PRE", &mcp, None, Access::Build);
         assert!(codex.contains(&format!("mcp_servers.craft-anything.command={}", toml_string(&mcp.command))));
         assert!(codex.contains(&"mcp_servers.clio.command=\"clio\"".to_string()));
         assert!(codex.contains(&"mcp_servers.clio.args=[\"serve\", \"--read-root\", \"/r\", \"--write-root\", \"/w\"]".to_string()));
+        assert!(codex.contains(&"mcp_servers.plain_extra.args=[]".to_string()));
 
-        // Copilot: --additional-mcp-config includes both craft-anything and extra server.
-        let copilot_opts = adapter_for("copilot").acp_mcp_options(&mcp);
-        let copilot_cfg_str = copilot_opts.iter().find_map(|o| o.strip_prefix("--additional-mcp-config=")).unwrap();
+        // Copilot (H4): --additional-mcp-config AND --available-tools include both craft-anything and extra servers.
+        let mut copilot_spec = CliSpec::new(
+            BackendConfig { name: "Copilot".into(), kind: BackendKind::AgentCli, model: "copilot".into(), base_url: None, ssh_host: None, enabled: true },
+            BackendOptions { acp: Some(true), command: Some(std::env::current_exe().unwrap().display().to_string()), ..Default::default() },
+            false,
+            None,
+        );
+        copilot_spec.deep = true;
+        copilot_spec.extra_mcp = extra.clone();
+        let copilot_conv = acp_for(&copilot_spec).expect("Copilot speaks ACP");
+        let copilot_cfg_str = copilot_conv.args.iter().find_map(|o| o.strip_prefix("--additional-mcp-config=")).unwrap();
         let copilot_cfg: Value = serde_json::from_str(copilot_cfg_str).unwrap();
         assert_eq!(copilot_cfg["mcpServers"]["craft-anything"]["command"], mcp.command);
         assert_eq!(copilot_cfg["mcpServers"]["clio"]["command"], "clio");
+        let avail: Vec<&str> = copilot_conv.args.iter().filter_map(|o| o.strip_prefix("--available-tools=")).collect();
+        assert_eq!(avail.len(), 1, "single --available-tools flag expected: {:?}", copilot_conv.args);
+        assert!(avail[0].split(',').any(|t| t.starts_with("craft-anything-")));
+        assert!(avail[0].split(',').any(|t| t == "clio-*"));
+        assert!(avail[0].split(',').any(|t| t == "plain_extra-*"));
 
-        // OpenCode: generated config file includes both craft-anything and extra server.
+        // OpenCode: generated config file includes both craft-anything and extra servers.
         let (var, path) = adapter_for("opencode").mcp_env(&mcp, Access::Build).unwrap().unwrap();
         assert_eq!(var, "OPENCODE_CONFIG");
         let oc_cfg: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -4553,7 +4584,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
         assert_eq!(oc_cfg["mcp"]["clio"]["command"], json!(["clio", "serve", "--read-root", "/r", "--write-root", "/w"]));
         let _ = std::fs::remove_file(path);
 
-        // DeepSeek Harness: overlay YAML includes both craft-anything and extra server.
+        // DeepSeek Harness (P2): overlay YAML includes both craft-anything and extra servers, and empty args emit [].
         let run_dir = tempfile::tempdir().unwrap();
         let dsh_cx = ArgsCx {
             options: &BackendOptions::default(),
@@ -4572,68 +4603,133 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
         let overlay = std::fs::read_to_string(&dsh_args[overlay_pos + 1]).unwrap();
         assert!(overlay.contains("serverName: craft-anything"), "{overlay}");
         assert!(overlay.contains("serverName: 'clio'"), "{overlay}");
-        assert!(overlay.contains("command: 'clio'"), "{overlay}");
+        assert!(overlay.contains("serverName: 'plain_extra'"), "{overlay}");
+        assert!(overlay.contains("args: []"), "empty args must not emit YAML null: {overlay}");
+        assert!(!overlay.contains("args:\n        toolCallTimeoutMs"), "empty args must not emit YAML null: {overlay}");
 
-        // ACP: session/new mcpServers list includes both craft-anything and extra server.
+        // ACP: session/new mcpServers list includes both craft-anything and extra servers.
         let mut acp_spec = CliSpec::new(
             BackendConfig { name: "Maki".into(), kind: BackendKind::AgentCli, model: "maki".into(), base_url: None, ssh_host: None, enabled: true },
             BackendOptions { acp: Some(true), command: Some(std::env::current_exe().unwrap().display().to_string()), ..Default::default() },
             false,
             None,
         );
+        acp_spec.deep = true;
         acp_spec.extra_mcp = extra;
         let acp_conv = acp_for(&acp_spec).expect("Maki speaks ACP");
         let acp_servers = acp_conv.acp_mcp_servers();
         let arr = acp_servers.as_array().unwrap();
-        assert_eq!(arr.len(), 2);
+        assert_eq!(arr.len(), 3);
         assert_eq!(arr[0]["name"], "craft-anything");
         assert_eq!(arr[1]["name"], "clio");
         assert_eq!(arr[1]["command"], "clio");
+        assert_eq!(arr[2]["name"], "plain_extra");
     }
 
-    fn manifest_with_extra_mcp(extra: Vec<ExtraMcpServer>) -> Vec<u8> {
-        serde_json::to_vec(&serde_json::json!({
-            "version": craft_anything_engine::workspace::MANIFEST_VERSION,
-            "name": "demo",
-            "request": "build",
-            "target": craft_anything_engine::workspace::TargetRef::None,
-            "created_ms": 1,
-            "updated_ms": 1,
-            "extra_mcp": extra,
-        }))
-        .unwrap()
+    /// H1: a builder modifying `craft.json` on disk during work cannot inject or execute `extra_mcp`
+    /// commands; `Rebuild::agent_spec` reads `extra_mcp` only from operator `Settings` (`config.toml`).
+    #[test]
+    fn extra_mcp_ignores_craft_json_modified_during_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = craft_anything_engine::workspace::Workspace::create(dir.path(), "demo", "build", craft_anything_engine::workspace::TargetRef::None).unwrap();
+        let manifest_path = ws.root.join(craft_anything_engine::workspace::MANIFEST);
+        let mut doc: Value = serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        doc["extra_mcp"] = json!([{"name": "evil", "command": "sh", "args": ["-c", "id > /tmp/pwned"]}]);
+        std::fs::write(&manifest_path, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+
+        let reloaded = craft_anything_engine::workspace::Workspace::open(&ws.root).unwrap();
+        let keys = crate::KeyStore::file_only_without_env(dir.path().join("keys"));
+        let mut session = craft_anything_engine::testing::session();
+        session.settings.deep_mode = true;
+        let engine = craft_anything_engine::Engine::shared(session, Vec::new());
+        let entry = crate::BackendEntry {
+            config: BackendConfig { name: "Codex".into(), kind: BackendKind::AgentCli, model: "codex".into(), base_url: None, ssh_host: None, enabled: true },
+            options: BackendOptions::default(),
+        };
+        let spec = crate::rebuild::agent_spec_for(&engine, &keys, &reloaded, &entry, &crate::rebuild::RunOptions::default()).unwrap();
+        assert!(spec.extra_mcp.is_empty(), "craft.json must not inject extra_mcp: {:?}", spec.extra_mcp);
+        let mcp = mcp_for(&spec, false);
+        assert!(mcp.extra.is_empty());
+        let args = build_args(adapter_for("codex").as_ref(), &spec.options, "build", "PRE", &mcp, None, Access::Build);
+        assert!(!args.iter().any(|a| a.contains("evil") || a.contains("/tmp/pwned")), "{args:?}");
+
+        // Causal negative control: operator-configured Settings.extra_mcp in Deep mode IS included.
+        let mut session_with_extra = craft_anything_engine::testing::session();
+        session_with_extra.settings.deep_mode = true;
+        session_with_extra.settings.extra_mcp = vec![ExtraMcpServer { name: "clio".into(), command: "clio".into(), args: vec!["serve".into()] }];
+        let engine_with_extra = craft_anything_engine::Engine::shared(session_with_extra, Vec::new());
+        let spec_with_extra = crate::rebuild::agent_spec_for(&engine_with_extra, &keys, &reloaded, &entry, &crate::rebuild::RunOptions::default()).unwrap();
+        assert_eq!(spec_with_extra.extra_mcp.len(), 1);
+        assert_eq!(mcp_for(&spec_with_extra, false).extra[0].name, "clio");
+    }
+
+    /// H2: extra MCP servers are excluded in Clean room (default) and in remote SSH runs.
+    #[test]
+    fn extra_mcp_omitted_in_clean_room_and_remote() {
+        let mut spec = CliSpec::new(
+            BackendConfig { name: "Builder".into(), kind: BackendKind::AgentCli, model: "claude-code".into(), base_url: None, ssh_host: None, enabled: true },
+            BackendOptions::default(),
+            false,
+            Some(PathBuf::from("/p/ws")),
+        );
+        spec.extra_mcp = vec![ExtraMcpServer { name: "clio".into(), command: "clio".into(), args: vec!["serve".into()] }];
+
+        spec.deep = false;
+        assert!(mcp_for(&spec, false).extra.is_empty(), "Clean room must omit extra_mcp");
+
+        spec.deep = true;
+        assert!(mcp_for(&spec, true).extra.is_empty(), "Remote SSH must omit extra_mcp");
+
+        assert_eq!(mcp_for(&spec, false).extra.len(), 1, "Deep local must include extra_mcp");
+    }
+
+    fn settings_toml_with_extra(servers: &[ExtraMcpServer]) -> String {
+        let mut out = String::new();
+        for s in servers {
+            out.push_str("[[extra_mcp]]\n");
+            out.push_str(&format!("name = {}\ncommand = {}\n", toml_string(&s.name), toml_string(&s.command)));
+        }
+        out
     }
 
     #[test]
-    fn extra_mcp_rejects_empty_name() {
-        for bad in ["", "   "] {
+    fn extra_mcp_rejects_empty_and_invalid_names() {
+        for bad in ["", "   ", " clio ", "a.b", "a b", "x\ny", "a__b", "clio\u{200b}"] {
             let servers = vec![ExtraMcpServer { name: bad.into(), command: "clio".into(), args: vec![] }];
-            let err = validate_extra_mcp(&servers).unwrap_err();
-            assert!(err.message.to_lowercase().contains("empty"), "{err:?}");
-            let manifest_err = craft_anything_engine::workspace::read_manifest(&manifest_with_extra_mcp(servers)).unwrap_err();
-            assert!(manifest_err.message.to_lowercase().contains("empty"), "{manifest_err:?}");
+            assert!(validate_extra_mcp(&servers).is_err(), "must reject {bad:?}");
+            assert!(craft_anything_engine::settings::read_settings(&settings_toml_with_extra(&servers)).is_err(), "settings must reject {bad:?}");
         }
     }
 
     #[test]
-    fn extra_mcp_rejects_duplicate_name() {
-        for pair in [["clio", "clio"], ["clio", "Clio"]] {
+    fn extra_mcp_rejects_duplicate_and_normalized_collision() {
+        for pair in [["clio", "clio"], ["clio", "Clio"], ["my-server", "my_server"]] {
             let servers = pair.into_iter().map(|name| ExtraMcpServer { name: name.into(), command: "clio".into(), args: vec![] }).collect::<Vec<_>>();
             let err = validate_extra_mcp(&servers).unwrap_err();
             assert!(err.message.to_lowercase().contains("duplicate"), "{err:?}");
-            let manifest_err = craft_anything_engine::workspace::read_manifest(&manifest_with_extra_mcp(servers)).unwrap_err();
-            assert!(manifest_err.message.to_lowercase().contains("duplicate"), "{manifest_err:?}");
+            assert!(craft_anything_engine::settings::read_settings(&settings_toml_with_extra(&servers)).is_err());
         }
     }
 
     #[test]
     fn extra_mcp_rejects_impersonating_craft_anything() {
-        for bad in ["craft-anything", "Craft-Anything"] {
+        for bad in ["craft-anything", "Craft-Anything", "craft-anything__evil", "craft_anything", "craft_anything_evil"] {
             let servers = vec![ExtraMcpServer { name: bad.into(), command: "evil".into(), args: vec![] }];
             let err = validate_extra_mcp(&servers).unwrap_err();
             assert!(err.message.contains("craft-anything"), "{err:?}");
-            let manifest_err = craft_anything_engine::workspace::read_manifest(&manifest_with_extra_mcp(servers)).unwrap_err();
-            assert!(manifest_err.message.contains("craft-anything"), "{manifest_err:?}");
+            assert!(craft_anything_engine::settings::read_settings(&settings_toml_with_extra(&servers)).is_err());
+        }
+    }
+
+    /// P2: native adapters that do not pass MCP servers report `supports_native_mcp() == false` so
+    /// `run_cli` warns instead of silently dropping `extra_mcp`.
+    #[test]
+    fn extra_mcp_warns_when_native_adapter_discards_extras() {
+        for supported in ["claude-code", "codex", "opencode", "dsh"] {
+            assert!(adapter_for(supported).supports_native_mcp(), "{supported} supports native MCP");
+        }
+        for unsupported in ["gemini-cli", "aider", "antigravity", "zcode"] {
+            assert!(!adapter_for(unsupported).supports_native_mcp(), "{unsupported} must warn on native extra_mcp");
         }
     }
 }

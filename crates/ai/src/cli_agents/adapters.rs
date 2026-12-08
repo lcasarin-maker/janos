@@ -114,6 +114,10 @@ pub trait AgentAdapter: Send + Sync {
     fn acp_mcp_options(&self, _mcp: &McpCommand) -> Vec<String> {
         Vec::new()
     }
+    /// Whether this adapter's native (non-ACP) runner passes MCP servers to the agent.
+    fn supports_native_mcp(&self) -> bool {
+        false
+    }
     /// Include `"type": "stdio"` on the MCP server in `session/new`. Grok's server enum requires
     /// it. Other agents leave it off, so a session that has not been checked with the field
     /// stays on the payload it already accepts.
@@ -493,6 +497,10 @@ impl AgentAdapter for ClaudeCode {
     }
 
     fn prompt_on_stdin(&self) -> bool {
+        true
+    }
+
+    fn supports_native_mcp(&self) -> bool {
         true
     }
 
@@ -1023,6 +1031,10 @@ impl AgentAdapter for Codex {
     /// `codex exec -` reads the message from stdin, so a long one can't pass Windows'
     /// command-line limit (os error 206, #528).
     fn prompt_on_stdin(&self) -> bool {
+        true
+    }
+
+    fn supports_native_mcp(&self) -> bool {
         true
     }
 

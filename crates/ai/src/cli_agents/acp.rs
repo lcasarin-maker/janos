@@ -693,7 +693,7 @@ impl Shared {
 /// A conversation with an ACP agent running on this computer.
 pub struct AcpConversation {
     program: String,
-    args: Vec<String>,
+    pub(super) args: Vec<String>,
     /// Process setup and startup guidance from the same registered adapter that chose the flags.
     adapter: Arc<dyn super::AgentAdapter>,
     agent: String,

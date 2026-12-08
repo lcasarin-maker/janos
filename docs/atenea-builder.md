@@ -4,7 +4,7 @@ Documento específico del fork `lcasarin-maker/janos`. Sólo diseño y recomenda
 
 ## Contexto
 
-Según D10 (`~/projects/delfos/docs/janos/DISENO.md`), el fork `lcasarin-maker/janos` actúa como motor de desarrollo sobre el ciclo **Study → Build → Check → Refine** (`crates/ai/src/rebuild/mod.rs`), donde:
+Según D10 (`docs/janos/DISENO.md` en el repositorio de gobierno), el fork `lcasarin-maker/janos` actúa como motor de desarrollo sobre el ciclo **Study → Build → Check → Refine** (`crates/ai/src/rebuild/mod.rs`), donde:
 
 - **Study** analiza donantes/objetivos y produce el expediente/captura.
 - **Build** genera o modifica el código del producto.
@@ -30,7 +30,7 @@ Implementar `AteneaAdapter` bajo `AgentAdapter` para que `CliConversation` / `Ac
 Integrar Atenea en el nivel de orquestación de `Rebuild` (`crates/ai/src/rebuild/mod.rs`) como un backend de despacho de Build, manteniendo **Study**, **Check** y **Refine** en Janos:
 
 1. **Preparación de ficha en Build:** Janos materializa el contexto de Build (SPEC, hallazgos de Study, `extra_mcp` incluyendo `craft-anything` y Clío, rutas `OWNS` del proyecto y `close_check`) en una ficha consumible por `atenea_ficha` / `atenea_enrutar`.
-2. **Despacho:** Janos invoca `atenea lanzar <ID> --parent <task_id>` (desde `~/projects/delfos/tools/atenea_lanzar.py`), que valida los recibos previos y lanza el worker vía `atenea_worker_start` en su worktree con el modelo/cuota elegidos por Atenea.
+2. **Despacho:** Janos invoca `atenea lanzar <ID> --parent <task_id>` (`tools/atenea_lanzar.py`), que valida los recibos previos y lanza el worker vía `atenea_worker_start` en su worktree con el modelo/cuota elegidos por Atenea.
 3. **Cierre y retorno a Check:** Al recibir `worker_done` (y, si aplica, el dictamen de revisión ciega e integración en la rama destino del proyecto), Janos retoma el ciclo pasando directamente a **Check** sobre el código integrado.
 4. **Refinamiento:** Si Check detecta brechas, **Refine** abre una nueva iteración/ficha acotada en lugar de reanudar un hilo ad hoc.
 
@@ -39,7 +39,7 @@ Integrar Atenea en el nivel de orquestación de `Rebuild` (`crates/ai/src/rebuil
   - Evita duplicar lógica de enrutamiento de modelos o cuotas dentro de `crates/ai/src/cli_agents/`.
   - Mantiene intactos los adaptadores `AgentAdapter` para ejecución directa (cuando no se delega a Atenea).
 - **Desventajas:**
-  - Requiere un punto de extensión explícito en `Rebuild` (por ejemplo, un modo/estrategia de Build delegada) además de una convención de intercambio entre `craft.json`/workspace y las fichas de Atenea.
+  - Requiere un punto de extensión explícito en `Rebuild` (por ejemplo, un modo/estrategia de Build delegada) además de una convención de intercambio entre `config.toml`/workspace y las fichas de Atenea.
 
 ## Recomendación
 

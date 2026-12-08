@@ -50,6 +50,10 @@ impl AgentAdapter for DeepSeekHarness {
         true
     }
 
+    fn supports_native_mcp(&self) -> bool {
+        true
+    }
+
     /// The headless task includes the preamble, with no added or removed whitespace.
     fn stdin_text(&self, preamble: &str, prompt: &str) -> String {
         format!("{preamble}{prompt}")
@@ -324,7 +328,10 @@ fn overlay_yaml(mcp: Option<&McpCommand>, model: Option<&str>, desktop: &str) ->
     let q = |s: &str| format!("'{}'", s.replace('\'', "''"));
     let mut out = String::from("# Craft Anything's overlay for this run. Generated; safe to delete.\n");
     if let Some(mcp) = mcp {
-        let args: String = mcp.args.iter().map(|a| format!("\n          - {}", q(a))).collect();
+        let format_args = |items: &[String]| -> String {
+            if items.is_empty() { " []".to_string() } else { items.iter().map(|a| format!("\n          - {}", q(a))).collect() }
+        };
+        let args = format_args(&mcp.args);
         out.push_str(&format!(
             "- insert:\n    \
                - id: {OVERLAY_ID}\n      \
@@ -338,7 +345,7 @@ fn overlay_yaml(mcp: Option<&McpCommand>, model: Option<&str>, desktop: &str) ->
             q(&mcp.command)
         ));
         for (idx, extra) in mcp.extra.iter().enumerate() {
-            let extra_args: String = extra.args.iter().map(|a| format!("\n          - {}", q(a))).collect();
+            let extra_args = format_args(&extra.args);
             out.push_str(&format!(
                 "- insert:\n    \
                    - id: {OVERLAY_ID}-extra-{idx}\n      \

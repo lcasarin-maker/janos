@@ -913,31 +913,43 @@ impl Worker {
     /// is held by the first until the statement ends, and the second then waits forever. A saved
     /// Claude `--resume` that would continue the project's Deep session in Clean room is refused.
     fn agent_spec(&self, ws: &Workspace, entry: &crate::BackendEntry, opts: &RunOptions) -> Result<CliSpec, ToolError> {
-        let (deep, config_dir, targets) = {
-            let session = self.engine.session();
-            (!session.clean_room(), session.config_dir(), session.shared_targets())
-        };
-        refuse_deep_session_reuse_in_clean_room(ws, &entry.config.model, &entry.options.args, deep)?;
-        Ok(CliSpec {
-            builder: Some(Builder { investigation: Some(ws.investigation_dir()), inbox: ws.inbox_dir() }),
-            deep,
-            targets,
-            logs: Some(crate::failure_log::dir_in(&config_dir)),
-            key: crate::cli_agents::acp::key_for(&self.keys, &entry.config.model, &entry.config.name, entry.config.kind),
-            cost_totals: Some(crate::cli_agents::claude_cost::path_in(&config_dir)),
-            resume: ws.manifest.agent_session_for_mode(&entry.config.model, deep).map(str::to_string),
-            preamble: Some(
-                "You work inside Craft Anything for a person who doesn't code. The message below is your task.
+        agent_spec_for(&self.engine, &self.keys, ws, entry, opts)
+    }
+}
+
+pub(crate) fn agent_spec_for(
+    engine: &Engine,
+    keys: &crate::KeyStore,
+    ws: &Workspace,
+    entry: &crate::BackendEntry,
+    opts: &RunOptions,
+) -> Result<CliSpec, ToolError> {
+    let (deep, config_dir, targets, extra_mcp) = {
+        let session = engine.session();
+        (!session.clean_room(), session.config_dir(), session.shared_targets(), session.settings.extra_mcp.clone())
+    };
+    refuse_deep_session_reuse_in_clean_room(ws, &entry.config.model, &entry.options.args, deep)?;
+    Ok(CliSpec {
+        builder: Some(Builder { investigation: Some(ws.investigation_dir()), inbox: ws.inbox_dir() }),
+        deep,
+        targets,
+        logs: Some(crate::failure_log::dir_in(&config_dir)),
+        key: crate::cli_agents::acp::key_for(keys, &entry.config.model, &entry.config.name, entry.config.kind),
+        cost_totals: Some(crate::cli_agents::claude_cost::path_in(&config_dir)),
+        resume: ws.manifest.agent_session_for_mode(&entry.config.model, deep).map(str::to_string),
+        preamble: Some(
+            "You work inside Craft Anything for a person who doesn't code. The message below is your task.
 
 "
-                .into(),
-            ),
-            adapters: opts.adapters.clone(),
-            extra_mcp: ws.manifest.extra_mcp.clone(),
-            ..CliSpec::new(entry.config.clone(), entry.options.clone(), opts.beginner, Some(ws.root.clone()))
-        })
-    }
+            .into(),
+        ),
+        adapters: opts.adapters.clone(),
+        extra_mcp,
+        ..CliSpec::new(entry.config.clone(), entry.options.clone(), opts.beginner, Some(ws.root.clone()))
+    })
+}
 
+impl Worker {
     /// The whole run: checks the builder can start, studies a new project, then builds and checks
     /// in rounds until it's good enough or the rounds run out. A coding agent's saved session is
     /// put back from the project first when this computer doesn't have it, and the project keeps
