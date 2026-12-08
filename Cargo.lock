@@ -1632,6 +1632,7 @@ dependencies = [
  "craft-anything-engine",
  "craft-anything-evidence",
  "craft-anything-platform",
+ "craft-anything-testkit",
  "craft-jsonrpc",
  "craft-mcp-server",
  "log",
