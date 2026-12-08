@@ -163,7 +163,8 @@ mod tests {
     /// What a builder run of `adapter` hands the process: its arguments, and the environment
     /// variable that names our server when it goes that way.
     fn builder_run(adapter: &dyn AgentAdapter) -> (Vec<String>, Option<String>) {
-        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: Some(StdPath::new("notes").to_path_buf()) };
+        let mcp =
+            McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: Some(StdPath::new("notes").to_path_buf()), extra: Vec::new() };
         let options = BackendOptions::default();
         let cx = ArgsCx {
             options: &options,

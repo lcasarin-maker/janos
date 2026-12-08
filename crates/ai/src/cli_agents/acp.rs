@@ -306,17 +306,24 @@ impl AcpCore {
         vec![self.request("session/prompt", params, Pending::Prompt)]
     }
 
-    fn mcp_servers(&self) -> Value {
+    pub(super) fn mcp_servers(&self) -> Value {
         // Questions attach no server. `"type": "stdio"` is only added for an adapter that
         // requires it (Grok). Other agents keep the payload their sessions already accept.
         if self.question {
             return json!([]);
         }
-        let mut server = json!({"name": super::MCP_NAME, "command": self.mcp.command, "args": self.mcp.args, "env": []});
-        if self.typed_mcp {
-            server["type"] = json!("stdio");
+        let entry = |name: &str, command: &str, args: &[String]| {
+            let mut server = json!({"name": name, "command": command, "args": args, "env": []});
+            if self.typed_mcp {
+                server["type"] = json!("stdio");
+            }
+            server
+        };
+        let mut servers = vec![entry(super::MCP_NAME, &self.mcp.command, &self.mcp.args)];
+        for extra in &self.mcp.extra {
+            servers.push(entry(&extra.name, &extra.command, &extra.args));
         }
-        json!([server])
+        Value::Array(servers)
     }
 
     /// The current string value of a session config option, when the agent reports one.
@@ -719,6 +726,14 @@ pub struct AcpConversation {
 }
 
 impl AcpConversation {
+    #[cfg(test)]
+    pub(super) fn acp_mcp_servers(&self) -> Value {
+        let mut core = AcpCore::new(&self.backend, &self.agent, &self.agent, self.cwd.clone(), self.mcp.clone(), self.resume.clone());
+        core.question = self.question;
+        core.typed_mcp = self.adapter.acp_mcp_stdio_type();
+        core.mcp_servers()
+    }
+
     /// Open a session and read its model catalogue without sending a prompt. Waits for metadata
     /// until `timeout`, carrying startup errors back to the caller; dropping this temporary
     /// conversation stops its process. Blocking: call off the UI thread.
@@ -1099,7 +1114,7 @@ mod tests {
     #[test]
     fn model_metadata_deadlines_name_the_current_agent() {
         for (agent, name) in [("gemini-cli", "Gemini CLI"), ("copilot", "GitHub Copilot"), ("grok", "Grok Build")] {
-            let mcp = McpCommand { command: "not-started".into(), args: Vec::new(), notes: None };
+            let mcp = McpCommand { command: "not-started".into(), args: Vec::new(), notes: None, extra: Vec::new() };
             let conversation = AcpConversation::new("Test", agent, "not-started".into(), Vec::new(), PathBuf::new(), mcp, None);
             let error = conversation.model_metadata_timeout();
             assert_eq!(error.message, format!("{name} did not list its models before the deadline."));
@@ -1122,7 +1137,7 @@ mod tests {
     }
 
     fn core(resume: Option<&str>) -> AcpCore {
-        let mcp = McpCommand { command: "/opt/ca/craft-anything-cli".into(), args: vec!["mcp".into()], notes: None };
+        let mcp = McpCommand { command: "/opt/ca/craft-anything-cli".into(), args: vec!["mcp".into()], notes: None, extra: Vec::new() };
         AcpCore::new("Gemini", "gemini-cli", "Gemini CLI", PathBuf::from("/w/project"), mcp, resume.map(str::to_string))
     }
 
@@ -1227,7 +1242,7 @@ mod tests {
 
         // A `session/new` refusal with ACP's auth-required code gets the stored-key fix for an
         // agent that takes one, whatever its message says ("Login required" names no key).
-        let mcp = McpCommand { command: "/opt/ca/craft-anything-cli".into(), args: vec!["mcp".into()], notes: None };
+        let mcp = McpCommand { command: "/opt/ca/craft-anything-cli".into(), args: vec!["mcp".into()], notes: None, extra: Vec::new() };
         let mut c = AcpCore::new("Devin", "devin", "Devin", PathBuf::from("/w/project"), mcp, None).with_auth(Some(("devin-browser".into(), "sk-test".into())));
         c.start();
         c.line(r#"{"jsonrpc":"2.0","id":1,"result":{"authMethods":[{"id":"devin-browser"}]}}"#);
@@ -1336,7 +1351,7 @@ printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$prompt
 "#;
         std::fs::write(&program, script).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: None };
+        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: None, extra: Vec::new() };
         let mut c = AcpConversation::new("Scripted ACP", "gemini-cli", program.display().to_string(), vec![recovery.into()], dir.path().into(), mcp, None)
             .with_preamble("P:".into());
         let finish = |c: &mut AcpConversation| {

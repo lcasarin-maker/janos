@@ -933,6 +933,7 @@ impl Worker {
                 .into(),
             ),
             adapters: opts.adapters.clone(),
+            extra_mcp: ws.manifest.extra_mcp.clone(),
             ..CliSpec::new(entry.config.clone(), entry.options.clone(), opts.beginner, Some(ws.root.clone()))
         })
     }

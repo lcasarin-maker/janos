@@ -128,7 +128,12 @@ impl AgentAdapter for Copilot {
     fn acp_mcp_options(&self, mcp: &McpCommand) -> Vec<String> {
         // CLI 1.0.105 exposed no tools with ACP's server list alone. Its documented startup
         // config works without rewriting settings; the tool deadline matches a long build.
-        let config = json!({"mcpServers": {MCP_NAME: {"type": "stdio", "command": mcp.command, "args": mcp.args, "tools": ["*"], "timeout": 86_400_000}}});
+        let mut servers = serde_json::Map::new();
+        servers.insert(MCP_NAME.into(), json!({"type": "stdio", "command": mcp.command, "args": mcp.args, "tools": ["*"], "timeout": 86_400_000}));
+        for extra in &mcp.extra {
+            servers.insert(extra.name.clone(), json!({"type": "stdio", "command": extra.command, "args": extra.args, "tools": ["*"], "timeout": 86_400_000}));
+        }
+        let config = json!({"mcpServers": servers});
         vec![format!("--additional-mcp-config={config}")]
     }
 

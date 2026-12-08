@@ -1203,7 +1203,7 @@ input.on('line', line => {
         let program = std::env::var("CRAFT_TEST_COPILOT").unwrap_or_else(|_| "copilot".into());
         let mut args = crate::cli_agents::adapters::Copilot.acp_options(&BackendOptions::default(), access);
         args.extend(["--acp".into(), "--stdio".into()]);
-        let mcp = McpCommand { command: "node".into(), args: vec![script.display().to_string()], notes: None };
+        let mcp = McpCommand { command: "node".into(), args: vec![script.display().to_string()], notes: None, extra: Vec::new() };
         let question = matches!(access, Access::Question | Access::CleanRoomQuestion);
         if !question {
             args.extend(crate::cli_agents::adapters::Copilot.acp_mcp_options(&mcp));

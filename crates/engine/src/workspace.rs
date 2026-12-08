@@ -175,7 +175,44 @@ pub fn read_manifest(bytes: &[u8]) -> Result<Manifest, ToolError> {
     if let Some(obj) = doc.as_object_mut() {
         obj.insert("version".into(), Value::from(reached));
     }
-    serde_json::from_value(doc).map_err(|e| ToolError::invalid(e.to_string()))
+    let manifest: Manifest = serde_json::from_value(doc).map_err(|e| ToolError::invalid(e.to_string()))?;
+    validate_extra_mcp(&manifest.extra_mcp)?;
+    Ok(manifest)
+}
+
+/// Reserved MCP server name used by Craft Anything's own tool server.
+pub const RESERVED_MCP_NAME: &str = "craft-anything";
+
+/// An additional MCP server configured on a project (`craft.json`) and passed to CLI builders
+/// alongside `craft-anything`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExtraMcpServer {
+    pub name: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+}
+
+/// Validate extra MCP server entries: reject empty names, empty commands, duplicates, and any
+/// attempt to impersonate `craft-anything`.
+pub fn validate_extra_mcp(servers: &[ExtraMcpServer]) -> Result<(), ToolError> {
+    let mut seen = std::collections::HashSet::with_capacity(servers.len());
+    for server in servers {
+        let name = server.name.trim();
+        if name.is_empty() {
+            return Err(ToolError::invalid("An extra MCP server name cannot be empty."));
+        }
+        if name.eq_ignore_ascii_case(RESERVED_MCP_NAME) {
+            return Err(ToolError::invalid("An extra MCP server cannot be named \"craft-anything\"."));
+        }
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return Err(ToolError::invalid(format!("Duplicate extra MCP server name: \"{name}\".")));
+        }
+        if server.command.trim().is_empty() {
+            return Err(ToolError::invalid(format!("Extra MCP server \"{name}\" needs a command.")));
+        }
+    }
+    Ok(())
 }
 
 /// The JSON Schema of `craft.json` as published in `docs/schemas/craft.schema.json`.
@@ -594,6 +631,9 @@ pub struct Manifest {
     /// saves, which costs at most one more reminder, so the format version stays.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub decompiled: bool,
+    /// Additional MCP servers passed to CLI builders alongside `craft-anything`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_mcp: Vec<ExtraMcpServer>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -638,6 +678,7 @@ impl Manifest {
             awaiting_check: false,
             not_working_checks: 0,
             decompiled: false,
+            extra_mcp: Vec::new(),
         }
     }
 
@@ -663,6 +704,7 @@ impl Manifest {
         self.approvals.clone_from(&other.approvals);
         self.name.clone_from(&other.name);
         self.website_language.clone_from(&other.website_language);
+        self.extra_mcp.clone_from(&other.extra_mcp);
     }
 }
 
@@ -1234,6 +1276,7 @@ impl Workspace {
     }
 
     fn write_manifest(&self, m: &Manifest) -> Result<(), ToolError> {
+        validate_extra_mcp(&m.extra_mcp)?;
         let newer = self.manifest.version.max(self.version_on_disk());
         if newer > MANIFEST_VERSION {
             return Err(ToolError::unsupported(format!(

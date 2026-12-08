@@ -535,7 +535,7 @@ mod tests {
     }
 
     fn args_with(builder: bool, options: &BackendOptions, message_file: Option<&Path>) -> Vec<String> {
-        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: None };
+        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: None, extra: Vec::new() };
         Aider.args(&ArgsCx {
             options,
             prompt: "make a game",

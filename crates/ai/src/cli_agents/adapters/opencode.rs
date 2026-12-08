@@ -224,7 +224,13 @@ fn record_rules() -> Vec<Value> {
 /// tool server for `mcp`, and for a builder, [`record_rules`].
 fn config_content(mcp: &McpCommand, access: Access) -> String {
     let command: Vec<&str> = std::iter::once(mcp.command.as_str()).chain(mcp.args.iter().map(String::as_str)).collect();
-    let mut config = json!({"mcp": {MCP_NAME: {"type": "local", "command": command, "enabled": true}}});
+    let mut servers = serde_json::Map::new();
+    servers.insert(MCP_NAME.into(), json!({"type": "local", "command": command, "enabled": true}));
+    for extra in &mcp.extra {
+        let extra_cmd: Vec<&str> = std::iter::once(extra.command.as_str()).chain(extra.args.iter().map(String::as_str)).collect();
+        servers.insert(extra.name.clone(), json!({"type": "local", "command": extra_cmd, "enabled": true}));
+    }
+    let mut config = json!({"mcp": servers});
     if matches!(access, Access::Build | Access::CleanRoomBuild) {
         config["permissions"] = Value::Array(record_rules());
     }
@@ -388,7 +394,7 @@ mod tests {
     use super::*;
 
     fn args(builder: bool, options: &BackendOptions) -> Vec<String> {
-        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: None };
+        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: None, extra: Vec::new() };
         OpenCode.args(&ArgsCx {
             options,
             prompt: "make a game",
@@ -516,7 +522,7 @@ mod tests {
 
     #[test]
     fn native_runs_get_the_tool_server_from_a_config_file() {
-        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: None };
+        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: None, extra: Vec::new() };
         let (var, path) = OpenCode.mcp_env(&mcp, Access::Build).unwrap().unwrap();
         assert_eq!(var, "OPENCODE_CONFIG");
         let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -528,13 +534,13 @@ mod tests {
 
     #[test]
     fn the_tool_server_config_and_name_are_stable() {
-        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into(), "--clean-room".into()], notes: None };
+        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into(), "--clean-room".into()], notes: None, extra: Vec::new() };
         let content = config_content(&mcp, Access::CleanRoomBuild);
         assert_eq!(content, config_content(&mcp, Access::CleanRoomBuild));
         assert!(content.contains("craft-anything-cli"));
         assert!(content.contains("--clean-room"));
         assert_eq!(config_name(&content), config_name(&content));
-        let other = config_content(&McpCommand { command: "other".into(), args: vec![], notes: None }, Access::CleanRoomBuild);
+        let other = config_content(&McpCommand { command: "other".into(), args: vec![], notes: None, extra: Vec::new() }, Access::CleanRoomBuild);
         assert_ne!(config_name(&content), config_name(&other));
     }
 
@@ -558,7 +564,7 @@ mod tests {
 
     #[test]
     fn a_builders_own_edits_cant_reach_our_records() {
-        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: None };
+        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: None, extra: Vec::new() };
         let rules_for = |access| serde_json::from_str::<Value>(&config_content(&mcp, access)).unwrap()["permissions"].as_array().cloned();
         let rules = rules_for(Access::Build).expect("a builder gets rules");
         assert_eq!(rules_for(Access::CleanRoomBuild), Some(rules.clone()), "in either mode");
@@ -611,7 +617,7 @@ mod tests {
         }
 
         let home = root.path().join("home");
-        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into(), "--clean-room".into()], notes: None };
+        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into(), "--clean-room".into()], notes: None, extra: Vec::new() };
         let content = config_content(&mcp, Access::Build);
         let name = config_name(&content);
         let line = remote_prepare_line(&name, &content);
@@ -646,7 +652,7 @@ mod tests {
 
     #[test]
     fn the_remote_line_needs_no_input_and_checks_the_helper_first() {
-        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: None };
+        let mcp = McpCommand { command: "craft-anything-cli".into(), args: vec!["mcp".into()], notes: None, extra: Vec::new() };
         let content = config_content(&mcp, Access::Build);
         let name = config_name(&content);
         let line = remote_prepare_line(&name, &content);
