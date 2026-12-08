@@ -7,6 +7,7 @@
 
 pub mod ai_requests;
 pub mod clean_room;
+mod config_guard;
 
 /// Tools an agent app may be told to approve on its own side (Codex's `approval_mode`), because
 /// we limit each one ourselves, so approving it there skips nothing: `rebuild_start` asks the
@@ -435,6 +436,7 @@ impl Engine {
         // tool's schema says the value is one, it's read as one rather than refused. A builder
         // used to retry the refused call until the run was out of room (#1825).
         let params = tool::params_as_schema(&self.registry.input_schema(&spec), params);
+        config_guard::check(&spec, &params, &session, opts.caller)?;
         let run = spec.run;
         let invoke = |session: &mut Session| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

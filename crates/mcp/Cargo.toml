@@ -20,4 +20,5 @@ serde_json = { workspace = true }
 log = { workspace = true }
 
 [dev-dependencies]
+craft-anything-testkit = { workspace = true }
 tempfile = "3"

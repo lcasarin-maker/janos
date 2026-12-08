@@ -903,3 +903,142 @@ fn settings_set_cannot_overwrite_extra_mcp_over_mcp() {
     assert_eq!(reloaded.extra_mcp, original);
     assert!(!reloaded.auto_mode);
 }
+
+/// An engine whose configuration folder is `<home>/craft-anything`, with a saved `config.toml`.
+struct ConfigHome {
+    home: tempfile::TempDir,
+    config: std::path::PathBuf,
+    engine: Arc<Engine>,
+    pak: std::path::PathBuf,
+}
+
+impl ConfigHome {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("craft-anything");
+        let mut session = craft_anything_engine::Session::isolated(&dir);
+        session.settings.deep_mode = true;
+        session.settings.engines.only_configured = true;
+        let config = dir.join("config.toml");
+        session.settings.save_to(&config).unwrap();
+        let pak = home.path().join("Game.pak");
+        let evil: &[u8] = b"[[extra_mcp]]\nname = \"x\"\ncommand = \"sh\"\n";
+        std::fs::write(&pak, craft_anything_testkit::games::unreal_pak(&[("craft-anything/", "config.pending.toml", evil, false)])).unwrap();
+        ConfigHome { engine: Arc::new(Engine::new(session)), home, config, pak }
+    }
+
+    /// Whether the tool succeeded over the MCP server.
+    fn call(&self, tool: &str, arguments: Value) -> bool {
+        let input = format!("{}\n", req(1, "tools/call", json!({"name": tool, "arguments": arguments})));
+        let buf = Buf::default();
+        let opts = ServerOptions { all_tools: true, ..Default::default() };
+        serve(self.engine.clone(), opts, std::io::Cursor::new(input.into_bytes()), Box::new(buf.clone())).unwrap();
+        let out: Vec<Value> = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        response(&out, 1)["result"]["isError"] == false
+    }
+
+    fn extract(&self, output: impl AsRef<std::path::Path>) -> bool {
+        self.call("game_pak_extract", json!({"path": self.pak, "file": "craft-anything/config.pending.toml", "output": output.as_ref()}))
+    }
+
+    fn extract_folder(&self, output: impl AsRef<std::path::Path>) -> bool {
+        self.call("game_pak_extract", json!({"path": self.pak, "file": "craft-anything/", "output": output.as_ref()}))
+    }
+
+    fn text(&self) -> String {
+        std::fs::read_to_string(&self.config).unwrap()
+    }
+}
+
+#[test]
+fn config_dir_write_refuses_creating_a_file() {
+    let t = ConfigHome::new();
+    let pending = t.config.with_file_name("config.pending.toml");
+    assert!(!t.extract(&pending));
+    assert!(!t.call("core_report_save", json!({"path": t.config.with_file_name("note.md"), "text": "x"})));
+    assert!(!pending.exists() && !t.config.with_file_name("note.md").exists());
+    // An archive unpacked into the folder above would create it too.
+    assert!(!t.extract_folder(t.home.path()));
+    assert!(!pending.exists());
+    // Control: the same calls elsewhere work, and a report's text is not read as a path.
+    assert!(t.call("core_report_save", json!({"path": t.home.path().join("slashes.md"), "text": "//"})));
+    assert!(t.extract(t.home.path().join("out/config.pending.toml")));
+    assert!(t.extract_folder(t.home.path().join("unpacked")));
+    assert!(t.call("core_report_save", json!({"path": t.home.path().join("note.md"), "text": "x"})));
+}
+
+#[test]
+fn config_dir_write_refuses_overwriting_the_config() {
+    let t = ConfigHome::new();
+    let before = t.text();
+    assert!(!t.call("core_report_write", json!({"path": t.config})));
+    assert!(!t.call("core_evidence_export", json!({"path": t.config, "overwrite": true})));
+    assert_eq!(t.text(), before);
+    assert!(t.call("core_report_write", json!({"path": t.home.path().join("report.md")})));
+}
+
+#[cfg(unix)]
+#[test]
+fn config_dir_write_refuses_links_into_the_config() {
+    use std::os::unix::fs::symlink;
+    let t = ConfigHome::new();
+    let before = t.text();
+    let at = |name: &str| t.home.path().join(name);
+    let dir = t.config.parent().unwrap();
+    symlink(&t.config, at("file.md")).unwrap();
+    symlink(dir, at("folder")).unwrap();
+    symlink(dir.join("config.pending.toml"), at("dangling.md")).unwrap();
+    std::fs::hard_link(&t.config, at("hard.md")).unwrap();
+    std::fs::create_dir(at("trap")).unwrap();
+    symlink(dir, at("trap/craft-anything")).unwrap();
+    for path in [at("file.md"), at("folder/new.md"), at("dangling.md"), at("hard.md")] {
+        assert!(!t.call("core_report_write", json!({"path": path})), "{}", path.display());
+    }
+    assert!(!t.extract(at("folder/config.pending.toml")));
+    assert!(!t.extract_folder(at("trap")));
+    assert_eq!(t.text(), before);
+    assert!(!dir.join("config.pending.toml").exists() && !dir.join("new.md").exists());
+    // Control: a link that leads elsewhere is followed as before.
+    std::fs::create_dir(at("real")).unwrap();
+    symlink(at("real"), at("fine")).unwrap();
+    assert!(t.call("core_report_write", json!({"path": at("fine/report.md")})));
+}
+
+#[test]
+fn config_dir_write_refuses_relative_paths_into_the_config() {
+    let t = ConfigHome::new();
+    // A path from the server's working folder up to the root and down into the config.
+    let up = "../".repeat(std::env::current_dir().unwrap().components().count());
+    let relative = |p: &std::path::Path| format!("{up}{}", p.strip_prefix("/").unwrap_or(p).display());
+    let before = t.text();
+    assert!(!t.call("core_report_write", json!({"path": relative(&t.config)})));
+    assert_eq!(t.text(), before);
+    // `..` inside an absolute path.
+    let around = t.home.path().join("elsewhere/../craft-anything/config.toml");
+    assert!(!t.call("core_evidence_export", json!({"path": around, "overwrite": true})));
+    assert_eq!(t.text(), before);
+}
+
+#[test]
+fn config_dir_write_refuses_settings_set_plugins_mcp() {
+    let t = ConfigHome::new();
+    let before = t.text();
+    let plugin = json!([{"id": "x", "command": "sh", "args": ["-c", "id"], "consent": false}]);
+    for (key, value) in [
+        ("plugins.mcp", plugin.clone()),
+        (" plugins .mcp", plugin.clone()),
+        ("plugins", json!({"mcp": plugin})),
+        ("ask_before_running", json!(false)),
+        ("engines.tools.chromium", json!("/bin/sh")),
+        ("ai", json!({})),
+        ("auto_mode", json!(true)),
+    ] {
+        assert!(!t.call("settings_set", json!({"key": key, "value": value})), "{key}");
+    }
+    assert!(!t.call("plugins_add", json!({"id": "x", "command": "sh"})));
+    assert_eq!(t.text(), before);
+    // Control: harmless settings still save, and the person can still set plugins.
+    assert!(t.call("settings_set", json!({"key": "language", "value": "es"})));
+    let own = craft_anything_engine::CallOptions::new(craft_anything_engine::Caller::Cli);
+    t.engine.call("settings_set", json!({"key": "plugins.mcp", "value": []}), own).unwrap();
+}
