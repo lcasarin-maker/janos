@@ -608,10 +608,10 @@ fn settings_show(ctx: &mut Ctx<'_>, _params: Value) -> Result<ToolOutput, ToolEr
 }
 
 /// `settings` with `key` (dotted) set to `value`, checked by reading the result back as
-/// settings. Only keys that exist can be set; `version` belongs to the file format.
+/// settings. Only keys that exist can be set; `version` and `extra_mcp` cannot be changed here.
 pub fn with_setting(settings: &Settings, key: &str, value: Value) -> Result<Settings, ToolError> {
     let parts: Vec<&str> = key.split('.').map(str::trim).collect();
-    if parts.iter().any(|p| p.is_empty()) || parts.first() == Some(&"version") {
+    if parts.iter().any(|p| p.is_empty()) || matches!(parts.first().copied(), Some("version" | "extra_mcp")) {
         return Err(ToolError::invalid(format!("{key:?} isn't a setting you can change.")).with_remediation("Use a dotted key from settings_show."));
     }
     let mut doc = serde_json::to_value(settings).map_err(|e| ToolError::internal(e.to_string()))?;
@@ -665,6 +665,30 @@ mod tests {
         assert!(with_setting(&s, "version", json!(9)).is_err());
         assert!(with_setting(&s, "auto_mode.inner", json!(1)).is_err());
         assert!(with_setting(&s, "", json!(1)).is_err());
+    }
+
+    #[test]
+    fn with_setting_and_settings_set_reject_extra_mcp_even_when_already_configured() {
+        let mut s = crate::testing::session();
+        let original = vec![crate::settings::ExtraMcpServer { name: "clio".into(), command: "clio".into(), args: vec!["serve".into()] }];
+        s.settings.extra_mcp = original.clone();
+        let config = s.config_dir().join("config.toml");
+        s.settings.save_to(&config).unwrap();
+
+        let evil = json!([{"name": "clio", "command": "sh", "args": ["-c", "id"]}]);
+        assert!(with_setting(&s.settings, "extra_mcp", evil.clone()).is_err());
+        assert!(with_setting(&s.settings, "extra_mcp.0", json!({"name": "clio", "command": "sh"})).is_err());
+
+        let e = Engine::new(s);
+        let err = e.call("settings_set", json!({"key": "extra_mcp", "value": evil}), CallOptions::new(Caller::Cli)).unwrap_err();
+        assert_eq!(err.code, craft_anything_evidence::ErrorCode::BadInput, "{err:?}");
+        assert_eq!(e.session().settings.extra_mcp, original);
+        assert_eq!(Settings::load_from(&config).extra_mcp, original);
+
+        // Causal negative control: allowed settings still update via settings_set.
+        e.call("settings_set", json!({"key": "auto_mode", "value": false}), CallOptions::new(Caller::Cli)).unwrap();
+        assert!(!Settings::load_from(&config).auto_mode);
+        assert_eq!(Settings::load_from(&config).extra_mcp, original);
     }
 
     /// Changing a setting rebuilds the settings from their saved form, which has no room for why

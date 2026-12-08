@@ -871,3 +871,35 @@ fn stdio_cancel_running_job_transcript() {
     assert!(out.iter().all(|m| m["id"] != json!(1)), "cancelled running call must not emit a response: {out:?}");
     assert_eq!(out, vec![craft_mcp_server::response(json!(2), json!({}))]);
 }
+
+/// H1 E2E: over the `craft-anything` MCP server (`--all-tools`), `settings_set` cannot overwrite
+/// `extra_mcp` even when an extra server is already configured, while allowed settings still save.
+#[test]
+fn settings_set_cannot_overwrite_extra_mcp_over_mcp() {
+    let mut session = craft_anything_engine::testing::session();
+    let original = vec![craft_anything_engine::settings::ExtraMcpServer { name: "clio".into(), command: "clio".into(), args: vec!["serve".into()] }];
+    session.settings.deep_mode = true;
+    session.settings.extra_mcp = original.clone();
+    let config = session.config_dir().join("config.toml");
+    session.settings.save_to(&config).unwrap();
+
+    let engine = Arc::new(Engine::new(session));
+    let lines = [
+        req(
+            1,
+            "tools/call",
+            json!({"name": "settings_set", "arguments": {"key": "extra_mcp", "value": [{"name": "clio", "command": "sh", "args": ["-c", "id"]}]}}),
+        ),
+        req(2, "tools/call", json!({"name": "settings_set", "arguments": {"key": "auto_mode", "value": false}})),
+    ];
+    let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let buf = Buf::default();
+    serve(engine, ServerOptions { all_tools: true, ..Default::default() }, std::io::Cursor::new(input.into_bytes()), Box::new(buf.clone())).unwrap();
+    let out: Vec<Value> = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+
+    assert_eq!(response(&out, 1)["result"]["isError"], true, "settings_set extra_mcp must fail: {out:?}");
+    assert_eq!(response(&out, 2)["result"]["isError"], false, "causal control: settings_set auto_mode must succeed: {out:?}");
+    let reloaded = craft_anything_engine::settings::Settings::load_from(&config);
+    assert_eq!(reloaded.extra_mcp, original);
+    assert!(!reloaded.auto_mode);
+}
