@@ -321,6 +321,8 @@ impl Worker {
         let checks: Vec<Box<dyn Check>> = all.into_iter().chain(plugin_checks).filter(|c| c.applies(&cx)).collect();
         let mut out = Vec::new();
         let mut errored = None;
+        // The last check that started; the ones recorded after it didn't run.
+        let mut ran = None;
         for (i, c) in checks.iter().enumerate() {
             // Pause, or a round past its limit, stops before this check starts. A check that
             // couldn't start is a failed result, so its reason reaches the builder and the feed.
@@ -337,6 +339,7 @@ impl Worker {
             // the CLI and the progress panel show.
             let (step, doing) = if round == self_check::SELF_CHECK_ROUND { (Step::Build, "Checking its work") } else { (Step::Check, "Checking the build") };
             self.emit(RunEvent::Step { step, text: format!("{doing} ({} of {}): {}…", i + 1, checks.len(), c.id()) });
+            ran = Some(out.len());
             let r = match c.run(&mut cx) {
                 Ok(r) => r,
                 Err(e) => {
@@ -357,7 +360,8 @@ impl Worker {
             }
         }
         let refused = standin_tools::writes_refused(&self.engine.session()).saturating_sub(refused_before);
-        if let (true, Some(last)) = (refused > 0, out.last_mut()) {
+        let at = ran.unwrap_or(out.len().saturating_sub(1));
+        if let (true, Some(last)) = (refused > 0, out.get_mut(at)) {
             let writes = if refused == 1 { "1 write".to_string() } else { format!("{refused} writes") };
             let said = format!("The stand-in backend refused {writes} nobody recorded during this check, so what they would have changed wasn't seen.");
             last.note = if last.note.is_empty() { said } else { format!("{} {said}", last.note) };

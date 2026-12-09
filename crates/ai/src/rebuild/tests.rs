@@ -1948,7 +1948,21 @@ impl Check for StandInProbe {
     }
 }
 
-struct ProbeKind(String);
+/// [`StandInProbe`] with a failing verdict, so the checks after it don't run.
+struct FailedProbe(String);
+
+impl Check for FailedProbe {
+    fn id(&self) -> &'static str {
+        "failed-probe"
+    }
+    fn run(&self, cx: &mut CheckCx) -> Result<CheckResult, ToolError> {
+        let seen = StandInProbe(self.0.clone()).run(cx)?;
+        Ok(CheckResult::new(self.id(), cx.round, false, seen.note))
+    }
+}
+
+/// The stand-in at the URL, probed once; with `true`, a failing probe goes first.
+struct ProbeKind(String, bool);
 
 impl TargetKind for ProbeKind {
     fn id(&self) -> &'static str {
@@ -1967,7 +1981,11 @@ impl TargetKind for ProbeKind {
         "a website"
     }
     fn checks(&self, _ws: &Workspace) -> Vec<Box<dyn Check>> {
-        vec![Box::new(StandInProbe(self.0.clone()))]
+        let mut checks: Vec<Box<dyn Check>> = vec![Box::new(StandInProbe(self.0.clone()))];
+        if self.1 {
+            checks.insert(0, Box::new(FailedProbe(self.0.clone())));
+        }
+        checks
     }
 }
 
@@ -1987,11 +2005,17 @@ fn a_check_reads_a_stand_in_from_the_start_and_says_what_it_refused() {
     assert!(StandInProbe(url.clone()).add().starts_with("HTTP/1.1 201"));
     assert!(StandInProbe(url.clone()).add().starts_with("HTTP/1.1 404"), "refused before the check, so not the check's to report");
 
-    let c = w.run_checks(&ws, &ProbeKind(url.clone()), 1).unwrap().remove(0);
+    let c = w.run_checks(&ws, &ProbeKind(url.clone(), false), 1).unwrap().remove(0);
     assert!(c.note.contains(r#"first read {"todos":[]}"#), "the check's first read is the recording's first: {}", c.note);
     assert!(c.note.contains("adds HTTP/1.1 201 HTTP/1.1 404"), "{}", c.note);
     let said = c.note.split("adds HTTP/1.1 201 HTTP/1.1 404").nth(1).unwrap_or_default();
     assert!(said.contains("stand-in") && said.contains("1 write"), "the check says what was refused during it, not before: {}", c.note);
+
+    // A check that fails leaves the ones after it pending; the refusal is still said on the one that ran.
+    let checks = w.run_checks(&ws, &ProbeKind(url.clone(), true), 2).unwrap();
+    assert_eq!(checks[1].state, CheckState::Pending, "{checks:?}");
+    assert!(checks[0].note.contains("1 write nobody recorded"), "{checks:?}");
+    assert!(!checks[1].note.contains("nobody recorded"), "{checks:?}");
     call("web_standin_stop", json!({}));
 }
 
