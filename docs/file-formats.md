@@ -59,7 +59,8 @@ with them and not with a commit. The generated schema is
   measurement and scope; a mark whose digest doesn't match was edited by hand and reads as regressed.
 - An `exception` has a `reason` and `expires` (`YYYY-MM-DD`, at most 90 days after the day it was
   made). Until that day (included) it turns a regression into "excused"; afterwards, or with a date
-  that can't be read, the regression counts.
+  that can't be read, the regression counts. A new one is refused while one is in force, and
+  `project_quality_tighten` clears it once the mark is held or improved.
 - An input that wasn't given counts as "could not run", never as passed. A damaged, oversized or
   newer file is refused and left as it is.
 

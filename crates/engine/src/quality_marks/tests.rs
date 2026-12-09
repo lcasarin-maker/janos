@@ -414,3 +414,40 @@ fn the_entry_budget_stops_a_wide_folder_exactly_at_its_limit() {
     assert_eq!(within(5), Ok(4.0), "the folder and its 4 files fit in 5 entries");
     assert!(within(4).unwrap_err().contains("more than 4 entries"));
 }
+
+#[test]
+fn an_exception_in_force_is_not_renewed() {
+    let state = current(mark("warn", Measure::Warnings, &["w"], 5.0));
+    let ex = || NewException { id: "warn".into(), reason: "upgrade".into(), days: 30 };
+    let worse = |m: &Mark| Reading::Value(m.value + 1.0);
+    let first = propose(&state, &[], &[ex()], &worse, day("2026-01-01")).unwrap().marks;
+    let again = propose(&first, &[], &[ex()], &worse, day("2026-01-20")).unwrap();
+    assert_eq!(again.marks, first);
+    assert!(again.changes.iter().any(|c| c.action == Action::Refused), "{:?}", again.changes);
+    let twice = propose(&state, &[], &[ex(), ex()], &worse, day("2026-01-01")).unwrap();
+    assert!(twice.changes.iter().any(|c| c.action == Action::Refused), "one grant per run: {:?}", twice.changes);
+    let lapsed = propose(&first, &[], &[ex()], &worse, day("2026-03-01")).unwrap();
+    assert_ne!(lapsed.marks, first, "after it expires a new one may be granted");
+}
+
+#[test]
+fn a_mark_that_is_met_again_loses_its_exception() {
+    let mut state = current(mark("warn", Measure::Warnings, &["w"], 5.0));
+    state.marks[0].exception = Some(Exception { reason: "upgrade".into(), expires: "2026-06-30".into() });
+    for measured in [5.0, 4.0] {
+        let p = propose(&state, &[], &[], &|_: &Mark| Reading::Value(measured), day("2026-06-01")).unwrap();
+        assert!(p.marks.marks[0].exception.is_none(), "{measured}");
+        assert!(p.changes_file(), "the cleared exception is written: {measured}");
+    }
+    let still = propose(&state, &[], &[], &|_: &Mark| Reading::Value(6.0), day("2026-06-01")).unwrap();
+    assert_eq!(still.marks, state, "a regression keeps the exception that excuses it");
+}
+
+#[test]
+fn the_marks_and_their_lock_are_records_the_app_does_not_own() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = crate::workspace::Workspace::create(root.path(), "Todos", "Recreate it", crate::workspace::TargetRef::None).unwrap();
+    for name in [MARKS_FILE, MARKS_LOCK] {
+        assert!(ws.is_own_record(&ws.root.join(name)), "{name}");
+    }
+}

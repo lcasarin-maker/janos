@@ -268,7 +268,7 @@ pub fn save(root: &Path, marks: &QualityMarks) -> Result<(), ToolError> {
 }
 
 /// The lock that serializes load, check and save of the marks file across processes.
-const MARKS_LOCK: &str = "quality-marks.lock";
+pub const MARKS_LOCK: &str = "quality-marks.lock";
 
 /// Takes the project's marks lock, or fails at once when another run holds it. Hold the returned
 /// file from loading the marks until they are saved: a run that loaded earlier marks must not save
@@ -574,8 +574,9 @@ impl Proposal {
 }
 
 /// Proposes the next marks: each improved mark moves to what was measured, each new mark starts
-/// at what is measured now, each exception gets its expiry date from `today`. A mark that held,
-/// regressed or couldn't be measured stays as it is. Nothing is written here.
+/// at what is measured now, each exception gets its expiry date from `today`, and none replaces one
+/// still in force. A mark that is improved or held loses its exception. A mark that held, regressed
+/// or couldn't be measured keeps its value. Nothing is written here.
 pub fn propose(
     current: &QualityMarks,
     adds: &[NewMark],
@@ -625,11 +626,17 @@ pub fn propose(
     };
     for m in &mut marks.marks {
         let finding = evaluate(m, &read(m), today);
-        let (action, to) = match (finding.status, finding.measured) {
+        let (mut action, to) = match (finding.status, finding.measured) {
             (Status::Improved, Some(v)) => (Action::Tightened, Some(v)),
             _ => (Action::Kept, None),
         };
-        changes.push(Change { id: m.id.clone(), action, from: Some(m.value), to, detail: finding.detail });
+        let mut detail = finding.detail;
+        // A mark that is met has no regression left to excuse.
+        if matches!(finding.status, Status::Improved | Status::Held) && m.exception.take().is_some() {
+            action = Action::Tightened;
+            detail.push_str("; its exception is cleared");
+        }
+        changes.push(Change { id: m.id.clone(), action, from: Some(m.value), to, detail });
         if let Some(v) = to {
             m.value = v;
         }
@@ -660,6 +667,13 @@ pub fn propose(
             changes.push(refuse("no mark has this id".into()));
             continue;
         };
+        // The stored one counts even when this run cleared it, and so does one granted by this run.
+        let stored = current.marks.iter().find(|m| m.id == x.id).and_then(|m| m.exception.as_ref());
+        let in_force = |e: &&Exception| NaiveDate::parse_from_str(&e.expires, "%Y-%m-%d").is_ok_and(|date| date >= today);
+        if let Some(e) = stored.into_iter().chain(mark.exception.as_ref()).find(in_force) {
+            changes.push(refuse(format!("an exception is in force until {}; it isn't renewed before it expires", e.expires)));
+            continue;
+        }
         if reason.is_empty() || reason.len() > MAX_TEXT {
             changes.push(refuse(format!("an exception needs a reason of at most {MAX_TEXT} characters")));
             continue;

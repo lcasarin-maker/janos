@@ -1344,6 +1344,8 @@ pub const OWN_NAMES: &[&str] = &[
     "attachments",
     "investigation.cany",
     crate::pins::PINNED,
+    crate::quality_marks::MARKS_FILE,
+    crate::quality_marks::MARKS_LOCK,
 ];
 
 /// `p` is `dir` or inside it (case-insensitive on Windows, where paths are).
