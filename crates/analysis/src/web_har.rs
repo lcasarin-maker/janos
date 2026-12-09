@@ -401,7 +401,28 @@ fn merge_outlines(a: Value, b: Value) -> Value {
     }
 }
 
-fn sse_outline(text: &str, bytes: usize, red: &mut Redactor, pointer: &str) -> Value {
+/// The offset in `raw` of the byte that `from_utf8_lossy(raw)` put at `lossy`: each invalid
+/// sequence of 1 to 3 bytes takes the 3 bytes of U+FFFD there. `lossy` is on a character boundary.
+fn offset_before_decoding(raw: &[u8], lossy: usize) -> usize {
+    let (mut text, mut original) = (0, 0);
+    for chunk in raw.utf8_chunks() {
+        let valid = chunk.valid().len();
+        if lossy <= text + valid {
+            return original + lossy.saturating_sub(text);
+        }
+        text += valid;
+        original += valid;
+        if !chunk.invalid().is_empty() {
+            text += char::REPLACEMENT_CHARACTER.len_utf8();
+            original += chunk.invalid().len();
+        }
+    }
+    original
+}
+
+/// `text` is `raw` decoded with `from_utf8_lossy`.
+fn sse_outline(text: &str, raw: &[u8], red: &mut Redactor, pointer: &str) -> Value {
+    // Counts decoded bytes, so invalid input only makes the cut come a little earlier.
     const MAX_BYTES: usize = 256 * 1024;
     const MAX_EVENTS: usize = 100;
     const MAX_LABEL_BYTES: usize = 256;
@@ -416,13 +437,13 @@ fn sse_outline(text: &str, bytes: usize, red: &mut Redactor, pointer: &str) -> V
     let mut offset = 0usize;
     let mut event_start = 0usize;
     let mut lines = text.split_inclusive(['\r', '\n']).peekable();
-    while let Some(raw) = lines.next() {
-        let mut end = offset + raw.len();
-        if raw.ends_with('\r') && lines.peek().is_some_and(|next| *next == "\n") {
+    while let Some(next_line) = lines.next() {
+        let mut end = offset + next_line.len();
+        if next_line.ends_with('\r') && lines.peek().is_some_and(|next| *next == "\n") {
             lines.next();
             end += 1;
         }
-        let mut line = raw.trim_end_matches(['\r', '\n']);
+        let mut line = next_line.trim_end_matches(['\r', '\n']);
         if offset == 0 {
             line = line.strip_prefix('\u{feff}').unwrap_or(line);
         }
@@ -492,7 +513,8 @@ fn sse_outline(text: &str, bytes: usize, red: &mut Redactor, pointer: &str) -> V
         omitted += 1;
         omitted_from.get_or_insert(event_start);
     }
-    let omitted_bytes = omitted_from.map_or(0, |start| bytes.saturating_sub(start));
+    let bytes = raw.len();
+    let omitted_bytes = omitted_from.map_or(0, |start| bytes.saturating_sub(offset_before_decoding(raw, start)));
     json!({"kind": "event-stream", "bytes": bytes, "events": events, "omitted_events": omitted, "omitted_bytes": omitted_bytes})
 }
 
@@ -513,9 +535,9 @@ fn body_outline(
     let bytes = decoded_bytes.as_ref().map_or(0, Vec::len);
     let decoded = decoded_bytes.as_deref().map(|b| String::from_utf8_lossy(b).into_owned());
     if mime_l.split(';').next().is_some_and(|m| m.trim() == "text/event-stream")
-        && let Some(t) = decoded.as_deref()
+        && let (Some(t), Some(raw)) = (decoded.as_deref(), decoded_bytes.as_deref())
     {
-        return sse_outline(t, bytes, red, pointer);
+        return sse_outline(t, raw, red, pointer);
     }
     let json_like = mime_l.contains("json") || decoded.as_deref().is_some_and(|t| t.trim_start().starts_with('{') || t.trim_start().starts_with('['));
     if json_like && let Some(v) = decoded.as_deref().and_then(|t| serde_json::from_str::<Value>(t).ok()) {
@@ -921,6 +943,16 @@ mod tests {
         let empty = body_outline(Some("text/event-stream"), Some("id:\nevent:\ndata: text\n\n"), None, &[], &mut red, "/body");
         assert!(empty["events"][0].get("id").is_none());
         assert!(empty["events"][0].get("event").is_none());
+    }
+
+    #[test]
+    fn omitted_stream_bytes_are_counted_in_the_bytes_that_were_recorded() {
+        let mut red = Redactor::new(&[]);
+        // `data: ` + ten 0xFF + a cut-off 3-byte character, a blank line, then `data: unfinished`.
+        let stream = "ZGF0YTog/////////////+KCCgpkYXRhOiB1bmZpbmlzaGVk";
+        let result = body_outline(Some("text/event-stream"), Some(stream), Some("base64"), &[], &mut red, "/body");
+        assert_eq!(result["omitted_events"], 1);
+        assert_eq!(result["omitted_bytes"], "data: unfinished".len());
     }
 
     #[test]
