@@ -15,7 +15,8 @@
 //!
 //! - every config folder (each one keeps its own identity, also when it sits inside another);
 //! - every other mount of the same files (a bind mount of the folder at a second path), read from
-//!   the mount table;
+//!   the mount table. A mount below a config folder may be another disk: the other mounts of that
+//!   disk that show the same files are protected too;
 //! - the target of every link inside a config folder that leaves it (a dotfile manager links
 //!   `config.toml` to its own store), at any depth;
 //! - the folder of the running executable when the child could write there: the app reads
@@ -36,7 +37,10 @@
 //! - a writable path that holds a protected path, or sits inside one outside `investigations/`, is
 //!   refused. A project inside the config folder therefore cannot be shielded: keep projects (and
 //!   the projects folder setting) outside it, and do not run the app from a folder inside the
-//!   project.
+//!   project;
+//! - `investigations/` may not share files with a protected path by way of a mount: when it is a
+//!   mount of the config folder (or of a folder above it), or a protected folder is mounted inside
+//!   it, the shield is refused.
 //!
 //! # Names
 //!
@@ -73,6 +77,7 @@
 //! A service that trusts any local connection (no token, no peer check) is therefore not
 //! protected from the builder's programs; limiting what they may connect to needs a separate
 //! network policy (a private network with an allow-listed relay), not a change to this module.
+//! That policy is not implemented here: it moved to JANOS-BUILDER-DEEP-RED-RELAY-01.
 //! The child keeps write access to the rest of the user's files (shell start-up files, autostart
 //! entries, other programs' settings), which can run code later outside the sandbox. This closes
 //! the route to the app's own settings, not every route to code execution as the user.
@@ -224,6 +229,16 @@ impl ConfigShield {
                 if alias.exists() && !read_only.contains(&alias) {
                     read_only.push(alias);
                 }
+            }
+        }
+        // The evidence folder stays writable, so it may not be, or reach, protected files by way
+        // of a mount: that would hand the config folder back through it.
+        for (root, ev) in roots.iter().zip(&evidence) {
+            if let Some(p) = evidence_overlap(&host.mounts, ev, root, &read_only) {
+                return Err(bad(
+                    format!("The evidence folder {} shares files with the protected path {}, so it cannot stay writable.", ev.display(), p.display()),
+                    "Do not mount protected files over or inside investigations/, and keep it off a mount of the config folder.",
+                ));
             }
         }
         // A link target or alias may not be, or sit in, a folder that stays writable.
@@ -652,33 +667,66 @@ fn parse_mounts(table: &[u8]) -> Vec<Mount> {
         .collect()
 }
 
+/// Where `path` lives on its disk: the device and the folder of that disk. The mount that serves
+/// `path` is the most specific one, the latest when two share a point.
+fn on_disk<'a>(mounts: &'a [Mount], path: &Path) -> Option<(&'a str, PathBuf)> {
+    let host = mounts.iter().filter(|m| path.starts_with(&m.point)).max_by_key(|m| m.point.components().count())?;
+    let rel = path.strip_prefix(&host.point).ok()?;
+    Some((host.dev.as_str(), host.root.join(rel)))
+}
+
 /// Other paths at which the same files of `path` are visible: a bind mount or a second mount of
 /// the same disk that holds `path`, and a mount that exposes only a folder *inside* `path` (the
 /// mount point of such a descendant reaches part of the tree without passing through `path`, so
 /// the read-only mount of `path` does not cover it).
+///
+/// A mount below `path` is carried along by the read-only mount of `path`, but its files can be
+/// on another disk, and that disk can be mounted elsewhere too: those other mounts are aliases of
+/// `path` as well.
 fn aliases(mounts: &[Mount], path: &Path) -> Vec<PathBuf> {
-    // The mount that serves `path`: the most specific one, the latest when two share a point.
-    let Some(host) = mounts.iter().filter(|m| path.starts_with(&m.point)).max_by_key(|m| m.point.components().count()) else {
-        return Vec::new();
-    };
-    let Ok(rel) = path.strip_prefix(&host.point) else { return Vec::new() };
-    let on_disk = host.root.join(rel);
+    let Some((dev, disk)) = on_disk(mounts, path) else { return Vec::new() };
+    let mut sources: Vec<(&str, PathBuf)> = vec![(dev, disk)];
+    for m in mounts.iter().filter(|m| m.point != path && m.point.starts_with(path)) {
+        sources.push((m.dev.as_str(), m.root.clone()));
+    }
     let mut found: Vec<PathBuf> = Vec::new();
-    for m in mounts.iter().filter(|m| m.dev == host.dev) {
-        let alias = if let Ok(inside) = on_disk.strip_prefix(&m.root) {
-            m.point.join(inside)
-        } else if m.root.starts_with(&on_disk) {
-            // A descendant of `path`, seen at the point of this mount. A mount that already sits
-            // below `path` is carried along by the recursive read-only mount of `path`.
-            m.point.clone()
-        } else {
-            continue;
-        };
-        if alias != path && !alias.starts_with(path) && !found.contains(&alias) {
-            found.push(alias);
+    for (dev, disk) in &sources {
+        for m in mounts.iter().filter(|m| m.dev == *dev) {
+            let alias = if let Ok(inside) = disk.strip_prefix(&m.root) {
+                if inside.as_os_str().is_empty() { m.point.clone() } else { m.point.join(inside) }
+            } else if m.root.starts_with(disk) {
+                // A descendant of the files, seen at the point of this mount.
+                m.point.clone()
+            } else {
+                continue;
+            };
+            if alias != path && !alias.starts_with(path) && !found.contains(&alias) {
+                found.push(alias);
+            }
         }
     }
     found
+}
+
+/// A protected path whose files overlap the files seen at the evidence folder `ev`, or at a
+/// mount below it. Those stay writable, and a mount that reaches protected files from inside
+/// them would hand the config back. An evidence folder that is an ordinary child of its config
+/// folder shares its disk location with that folder by design, and is left out of the test.
+fn evidence_overlap<'a>(mounts: &[Mount], ev: &Path, root: &Path, protected: &'a [PathBuf]) -> Option<&'a PathBuf> {
+    let mut views: Vec<(&str, PathBuf)> = Vec::new();
+    let serving = |p: &Path| mounts.iter().filter(|m| p.starts_with(&m.point)).max_by_key(|m| m.point.components().count()).map(|m| m.point.clone());
+    if serving(ev) != serving(root)
+        && let Some(view) = on_disk(mounts, ev)
+    {
+        views.push(view);
+    }
+    for m in mounts.iter().filter(|m| m.point != ev && m.point.starts_with(ev)) {
+        views.push((m.dev.as_str(), m.root.clone()));
+    }
+    protected.iter().find(|p| {
+        let Some((pdev, pdisk)) = on_disk(mounts, p) else { return false };
+        views.iter().any(|(dev, disk)| *dev == pdev && (disk.starts_with(&pdisk) || pdisk.starts_with(disk)))
+    })
 }
 
 fn mount_table() -> Result<Vec<Mount>, ToolError> {
@@ -1162,6 +1210,88 @@ mod tests {
     }
 
     #[test]
+    fn a_mount_of_another_disk_below_the_protected_path_has_its_aliases_found() {
+        let table = "\
+36 1 8:2 / / rw - ext4 /dev/sda2 rw
+60 36 8:5 /data /home/u/cfg/ext rw - ext4 /dev/sda5 rw
+61 36 8:5 /data /mnt/ext-second rw - ext4 /dev/sda5 rw
+62 36 8:5 /data/deep /mnt/ext-deep rw - ext4 /dev/sda5 rw
+63 36 8:5 / /mnt/ext-whole rw - ext4 /dev/sda5 rw
+64 36 8:5 /elsewhere /mnt/ext-unrelated rw - ext4 /dev/sda5 rw
+65 36 8:6 /data /mnt/third-disk rw - ext4 /dev/sda6 rw
+";
+        let mounts = parse_mounts(table.as_bytes());
+        let found = aliases(&mounts, Path::new("/home/u/cfg"));
+        assert!(found.contains(&PathBuf::from("/mnt/ext-second")), "the same files of the other disk: {found:?}");
+        assert!(found.contains(&PathBuf::from("/mnt/ext-deep")), "a part of them: {found:?}");
+        assert!(found.contains(&PathBuf::from("/mnt/ext-whole/data")), "the whole disk shows them in a folder: {found:?}");
+        assert!(!found.contains(&PathBuf::from("/mnt/ext-unrelated")), "other files of that disk: {found:?}");
+        assert!(!found.contains(&PathBuf::from("/mnt/third-disk")), "a third disk is not the same files: {found:?}");
+        // The submount itself rides along with the recursive read-only mount, so it is not listed.
+        assert!(!found.contains(&PathBuf::from("/home/u/cfg/ext")), "{found:?}");
+    }
+
+    fn mount(dev: &str, root: &Path, point: &Path) -> Mount {
+        Mount { dev: dev.into(), root: root.to_path_buf(), point: point.to_path_buf() }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_aliases_of_a_mount_of_another_disk_inside_the_config_folder_join_the_shield() {
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let (ext, alias, third) = (cfg.join("ext"), base.join("ext-alias"), base.join("third"));
+        for dir in [&ext, &alias, &third] {
+            std::fs::create_dir_all(dir).expect("dir");
+        }
+        let data = Path::new("/data");
+        let mounts = vec![mount("8:2", Path::new("/"), Path::new("/")), mount("8:5", data, &ext), mount("8:5", data, &alias), mount("8:6", data, &third)];
+        let shield = shield_on(&[&cfg], host_with(mounts, Vec::new())).expect("shield");
+        let args = args_of(&shield);
+        assert!(position(&args, "--ro-bind", &alias).is_some(), "the other view of the submount's files is read-only: {args:?}");
+        assert!(position(&args, "--ro-bind", &third).is_none(), "a third disk is left alone: {args:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_evidence_folder_that_shares_files_with_the_config_folder_is_refused() {
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let ev = cfg.join("investigations");
+        let (inner, sub) = (ev.join("inner"), cfg.join("sub"));
+        std::fs::create_dir_all(&inner).expect("inner");
+        std::fs::create_dir_all(&sub).expect("sub");
+        let root = Path::new("/");
+        let on_ev = |source: &Path| vec![mount("8:2", root, root), mount("8:2", source, &ev)];
+        // `investigations/` is the config folder, or a folder above it, seen through a mount.
+        let same = shield_on(&[&cfg], host_with(on_ev(&cfg), Vec::new())).expect_err("the config folder is under investigations/");
+        assert_eq!(same.code, ErrorCode::BadSettings);
+        let above = shield_on(&[&cfg], host_with(on_ev(&base), Vec::new())).expect_err("a parent of the config folder");
+        assert_eq!(above.code, ErrorCode::BadSettings);
+        // A protected folder mounted inside `investigations/`.
+        let below = vec![mount("8:2", root, root), mount("8:2", &sub, &inner)];
+        let err = shield_on(&[&cfg], host_with(below, Vec::new())).expect_err("protected files inside investigations/");
+        assert_eq!(err.code, ErrorCode::BadSettings);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_evidence_folder_with_no_protected_files_in_it_stays_writable() {
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let ev = cfg.join("investigations");
+        let inner = ev.join("inner");
+        std::fs::create_dir_all(&inner).expect("inner");
+        let root = Path::new("/");
+        // Its own disk, a folder of the same disk that is not the config folder, and no mounts at all.
+        let own = vec![mount("8:2", root, root), mount("8:7", Path::new("/ev"), &ev)];
+        assert!(shield_on(&[&cfg], host_with(own, Vec::new())).is_ok());
+        let other = vec![mount("8:2", root, root), mount("8:2", Path::new("/srv/evidence"), &inner)];
+        assert!(shield_on(&[&cfg], host_with(other, Vec::new())).is_ok());
+        assert!(shield_on(&[&cfg], host_with(Vec::new(), Vec::new())).is_ok());
+    }
+
+    #[test]
     fn mount_names_keep_their_bytes() {
         // `\377` is how the kernel may write a byte; a raw byte is also possible. Neither is UTF-8.
         let table: &[u8] = b"\
@@ -1477,16 +1607,24 @@ mod tests {
     /// to `alias/<file>`, or `None` when nested sandboxes are unavailable and not required.
     #[cfg(unix)]
     fn alias_run(bwrap: &Path, cfg: &Path, source: &Path, alias: &Path, file: &str) -> Option<String> {
+        alias_run_with(bwrap, cfg, &[(source, alias)], alias, file)
+    }
+
+    /// Like [`alias_run`] with several `(source, mount point)` binds, probing `probed/<file>`.
+    #[cfg(unix)]
+    fn alias_run_with(bwrap: &Path, cfg: &Path, binds: &[(&Path, &Path)], probed: &Path, file: &str) -> Option<String> {
         let exe = std::env::current_exe().expect("exe");
-        let out = std::process::Command::new(bwrap)
-            .args(["--dev-bind", "/", "/", "--bind"])
-            .arg(source)
-            .arg(alias)
+        let mut command = std::process::Command::new(bwrap);
+        command.args(["--dev-bind", "/", "/"]);
+        for (source, point) in binds {
+            command.arg("--bind").arg(source).arg(point);
+        }
+        let out = command
             .args(["--die-with-parent", "--"])
             .arg(exe)
             .args(["--exact", "sandbox::tests::inner_alias", "--nocapture", "--test-threads=1"])
             .env("CA_ALIAS_CFG", cfg)
-            .env("CA_ALIAS_ALIAS", alias)
+            .env("CA_ALIAS_ALIAS", probed)
             .env("CA_ALIAS_FILE", file)
             .env("CA_ALIAS_BWRAP", bwrap)
             .stdin(std::process::Stdio::null())
@@ -1536,6 +1674,33 @@ mod tests {
         assert!(shielded.starts_with("shielded=refused"), "{result}");
         assert_eq!(control, "written", "{result}");
         assert_eq!(std::fs::read_to_string(inside.join("plugin.toml")).unwrap_or_default(), "changed", "the control write went through");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mount_of_another_disk_inside_the_config_folder_is_protected_through_its_other_mounts() {
+        let Some(bwrap) = usable_bwrap() else { return };
+        let shm = Path::new("/dev/shm");
+        if !shm.is_dir() {
+            assert!(std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(), "a second disk (/dev/shm) is required for this run");
+            eprintln!("skipped: no /dev/shm");
+            return;
+        }
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let (inside, alias) = (cfg.join("ext"), base.join("alias"));
+        std::fs::create_dir_all(&inside).expect("mount point inside the config folder");
+        std::fs::create_dir_all(&alias).expect("alias");
+        let disk = tempfile::Builder::new().prefix("ca-sandbox-").tempdir_in(shm).expect("a folder on another disk");
+        std::fs::write(disk.path().join("secret.toml"), "original").expect("file");
+        // The folder of the other disk is mounted inside the config folder and again at `alias`:
+        // the second view never passes through the config folder, and it is not on the config's disk.
+        let binds = [(disk.path(), inside.as_path()), (disk.path(), alias.as_path())];
+        let Some(result) = alias_run_with(&bwrap, &cfg, &binds, &alias, "secret.toml") else { return };
+        let (shielded, control) = result.split_once(";control=").expect("both results");
+        assert!(shielded.starts_with("shielded=refused"), "{result}");
+        assert_eq!(control, "written", "{result}");
+        assert_eq!(std::fs::read_to_string(disk.path().join("secret.toml")).unwrap_or_default(), "changed", "the control write went through");
     }
 
     #[cfg(unix)]
