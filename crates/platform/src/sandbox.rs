@@ -47,6 +47,14 @@
 //! repointed at a fake config folder). A `~/.config` that is a link into a dotfile store is such a
 //! case: set `CRAFT_ANYTHING_CONFIG_DIR` to the real path.
 //!
+//! # The launcher
+//!
+//! `bwrap` builds the shield, so a replaced `bwrap` defeats it. Only a system copy is accepted
+//! (`/usr/bin/bwrap` and the other paths in `LAUNCHER_PATHS`), never one found through the
+//! builder's PATH, and only when the file and every folder above it belong to root and cannot be
+//! written by group or others. The accepted file is run by its canonical path and an untrusted
+//! one is never started, not even for the start-up probe.
+//!
 //! # Host services
 //!
 //! Programs outside the sandbox act on the user's behalf through unix sockets (the session bus,
@@ -55,12 +63,17 @@
 //! is built (the kernel's own list, `/proc/net/unix`), each replaced by an empty file. A program
 //! that needs one of them (git over an ssh agent, signing, a screenshot helper, a container
 //! build) stops working in Deep mode; that is the price of not trusting the host's services.
+//! Mounts are read as bytes, so a name that is not UTF-8 is still found, and a mount that exposes
+//! only a folder inside the config folder is protected at its own mount point.
 //!
 //! # What this does not stop
 //!
 //! The network is shared (builder CLIs need it), so loopback TCP services and sockets in the
-//! abstract namespace stay reachable, and so does a socket created after the shield was built. The
-//! child keeps write access to the rest of the user's files (shell start-up files, autostart
+//! abstract namespace stay reachable, and so does a socket created after the shield was built.
+//! A service that trusts any local connection (no token, no peer check) is therefore not
+//! protected from the builder's programs; limiting what they may connect to needs a separate
+//! network policy (a private network with an allow-listed relay), not a change to this module.
+//! The child keeps write access to the rest of the user's files (shell start-up files, autostart
 //! entries, other programs' settings), which can run code later outside the sandbox. This closes
 //! the route to the app's own settings, not every route to code execution as the user.
 //!
@@ -132,8 +145,10 @@ impl ConfigShield {
     /// Like [`ConfigShield::new`] with a chosen `bwrap` (tests use an absent one to prove that the
     /// refusal holds).
     pub fn with_bwrap(config_dirs: &[PathBuf], bwrap: &Path) -> Result<Self, ToolError> {
-        probe(bwrap)?;
-        let shield = Self::build(config_dirs, bwrap.to_owned())?;
+        // The program is checked before it is ever run, so an untrusted launcher never starts.
+        let bwrap = trusted_launcher(bwrap).map_err(|why| unavailable(&why))?;
+        probe(&bwrap)?;
+        let shield = Self::build(config_dirs, bwrap)?;
         shield.trial()?;
         Ok(shield)
     }
@@ -590,14 +605,27 @@ struct Mount {
     point: PathBuf,
 }
 
-/// Unescapes the octal sequences (`\040`) the kernel writes in mount paths.
-fn unescape(field: &str) -> PathBuf {
-    let bytes = field.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+/// A path made of exactly these bytes. Names on disk are bytes, not text: a lossy conversion would
+/// turn a name that is not UTF-8 into another one, and the mount of the real name would be missed.
+fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(std::ffi::OsString::from_vec(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+/// Unescapes the octal sequences (`\040`) the kernel writes in mount paths, byte by byte.
+fn unescape(field: &[u8]) -> PathBuf {
+    let mut out: Vec<u8> = Vec::with_capacity(field.len());
     let mut i = 0;
-    while i < bytes.len() {
-        let octal = (bytes[i] == b'\\' && i + 4 <= bytes.len())
-            .then(|| std::str::from_utf8(&bytes[i + 1..i + 4]).ok().and_then(|d| u8::from_str_radix(d, 8).ok()))
+    while i < field.len() {
+        let octal = (field[i] == b'\\' && i + 4 <= field.len())
+            .then(|| std::str::from_utf8(&field[i + 1..i + 4]).ok().and_then(|d| u8::from_str_radix(d, 8).ok()))
             .flatten();
         match octal {
             Some(b) => {
@@ -605,26 +633,29 @@ fn unescape(field: &str) -> PathBuf {
                 i += 4;
             }
             None => {
-                out.push(bytes[i]);
+                out.push(field[i]);
                 i += 1;
             }
         }
     }
-    PathBuf::from(String::from_utf8_lossy(&out).into_owned())
+    path_from_bytes(out)
 }
 
-fn parse_mounts(table: &str) -> Vec<Mount> {
+fn parse_mounts(table: &[u8]) -> Vec<Mount> {
     table
-        .lines()
+        .split(|b| *b == b'\n')
         .filter_map(|line| {
-            let f: Vec<&str> = line.split_whitespace().collect();
-            (f.len() > 5).then(|| Mount { dev: f[2].to_owned(), root: unescape(f[3]), point: unescape(f[4]) })
+            let f: Vec<&[u8]> = line.split(|b| b.is_ascii_whitespace()).filter(|w| !w.is_empty()).collect();
+            // The device is `major:minor`, plain ASCII; the two paths keep their bytes.
+            (f.len() > 5).then(|| Mount { dev: String::from_utf8_lossy(f[2]).into_owned(), root: unescape(f[3]), point: unescape(f[4]) })
         })
         .collect()
 }
 
-/// Other paths at which the same files of `path` are visible (a bind mount, a second mount of the
-/// same disk).
+/// Other paths at which the same files of `path` are visible: a bind mount or a second mount of
+/// the same disk that holds `path`, and a mount that exposes only a folder *inside* `path` (the
+/// mount point of such a descendant reaches part of the tree without passing through `path`, so
+/// the read-only mount of `path` does not cover it).
 fn aliases(mounts: &[Mount], path: &Path) -> Vec<PathBuf> {
     // The mount that serves `path`: the most specific one, the latest when two share a point.
     let Some(host) = mounts.iter().filter(|m| path.starts_with(&m.point)).max_by_key(|m| m.point.components().count()) else {
@@ -634,9 +665,16 @@ fn aliases(mounts: &[Mount], path: &Path) -> Vec<PathBuf> {
     let on_disk = host.root.join(rel);
     let mut found: Vec<PathBuf> = Vec::new();
     for m in mounts.iter().filter(|m| m.dev == host.dev) {
-        let Ok(inside) = on_disk.strip_prefix(&m.root) else { continue };
-        let alias = m.point.join(inside);
-        if alias != path && !found.contains(&alias) {
+        let alias = if let Ok(inside) = on_disk.strip_prefix(&m.root) {
+            m.point.join(inside)
+        } else if m.root.starts_with(&on_disk) {
+            // A descendant of `path`, seen at the point of this mount. A mount that already sits
+            // below `path` is carried along by the recursive read-only mount of `path`.
+            m.point.clone()
+        } else {
+            continue;
+        };
+        if alias != path && !alias.starts_with(path) && !found.contains(&alias) {
             found.push(alias);
         }
     }
@@ -647,7 +685,7 @@ fn mount_table() -> Result<Vec<Mount>, ToolError> {
     if !cfg!(target_os = "linux") {
         return Ok(Vec::new());
     }
-    let table = std::fs::read_to_string("/proc/self/mountinfo")
+    let table = std::fs::read("/proc/self/mountinfo")
         .map_err(|_| unavailable("the list of mounts cannot be read, so other mounts of the config folder cannot be found."))?;
     Ok(parse_mounts(&table))
 }
@@ -658,25 +696,31 @@ fn socket_paths() -> Result<Vec<PathBuf>, ToolError> {
     if !cfg!(target_os = "linux") {
         return Ok(Vec::new());
     }
-    let table = std::fs::read_to_string("/proc/net/unix")
-        .map_err(|_| unavailable("the list of sockets cannot be read, so the services of this machine cannot be hidden."))?;
+    let table =
+        std::fs::read("/proc/net/unix").map_err(|_| unavailable("the list of sockets cannot be read, so the services of this machine cannot be hidden."))?;
     Ok(parse_sockets(&table))
 }
 
-fn parse_sockets(table: &str) -> Vec<PathBuf> {
+fn parse_sockets(table: &[u8]) -> Vec<PathBuf> {
     table
-        .lines()
+        .split(|b| *b == b'\n')
         .skip(1)
         .filter_map(|line| {
             // Num RefCount Protocol Flags Type St Inode Path: the inode is padded, so count words.
             let mut rest = line;
             for _ in 0..7 {
-                rest = rest.trim_start().split_once(char::is_whitespace)?.1;
+                rest = trim_start(rest);
+                rest = &rest[rest.iter().position(|b| b.is_ascii_whitespace())? + 1..];
             }
-            let path = rest.trim_start();
-            path.starts_with('/').then(|| PathBuf::from(path))
+            let path = trim_start(rest);
+            path.starts_with(b"/").then(|| path_from_bytes(path.to_vec()))
         })
         .collect()
+}
+
+fn trim_start(bytes: &[u8]) -> &[u8] {
+    let skip = bytes.iter().take_while(|b| b.is_ascii_whitespace()).count();
+    &bytes[skip..]
 }
 
 #[cfg(unix)]
@@ -714,6 +758,10 @@ fn unavailable(why: &str) -> ToolError {
         .with_remediation("Install bubblewrap (bwrap) and make sure unprivileged user namespaces are allowed, or turn Deep mode off.")
 }
 
+/// Where a system `bwrap` may live. The builder's own PATH is not searched: it can hold folders the
+/// builder writes to, and the program found there would run outside the shield it is meant to build.
+const LAUNCHER_PATHS: [&str; 4] = ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap", "/run/current-system/sw/bin/bwrap"];
+
 fn system_bwrap() -> Result<PathBuf, ToolError> {
     static FOUND: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     FOUND
@@ -721,11 +769,72 @@ fn system_bwrap() -> Result<PathBuf, ToolError> {
             if !cfg!(target_os = "linux") {
                 return Err(format!("{} has no sandbox for them yet.", std::env::consts::OS));
             }
-            let path = crate::which::which("bwrap").ok_or_else(|| "the sandbox program bwrap is not installed.".to_owned())?;
+            let candidates: Vec<&Path> = LAUNCHER_PATHS.iter().map(Path::new).collect();
+            let path = trusted_launcher_among(&candidates)?;
             probe(&path).map(|()| path).map_err(|e| e.message)
         })
         .clone()
         .map_err(|why| unavailable(&why))
+}
+
+/// The first of `candidates` that exists and is a trusted launcher, or why the last one was refused.
+fn trusted_launcher_among(candidates: &[&Path]) -> Result<PathBuf, String> {
+    let mut why = "the sandbox program bwrap is not installed in a system folder.".to_owned();
+    for candidate in candidates {
+        if !candidate.exists() {
+            continue;
+        }
+        match trusted_launcher(candidate) {
+            Ok(path) => return Ok(path),
+            Err(reason) => why = reason,
+        }
+    }
+    Err(why)
+}
+
+/// Accepts `path` only when the program that would run is owned by root and neither it nor any
+/// folder above it can be changed by someone else. Returns the canonical path, so the file that was
+/// checked is the one that runs (a link cannot be repointed afterwards).
+#[cfg(unix)]
+fn trusted_launcher(path: &Path) -> Result<PathBuf, String> {
+    trusted_launcher_owned_by(path, &[0])
+}
+
+#[cfg(unix)]
+fn trusted_launcher_owned_by(path: &Path, owners: &[u32]) -> Result<PathBuf, String> {
+    let real = std::fs::canonicalize(path).map_err(|_| format!("the sandbox program bwrap at {} cannot be resolved.", path.display()))?;
+    let file = std::fs::metadata(&real).map_err(|_| format!("the sandbox program bwrap at {} cannot be read.", real.display()))?;
+    if !file.is_file() {
+        return Err(format!("{} is not a regular file, so it is not accepted as the sandbox program bwrap.", real.display()));
+    }
+    for entry in real.ancestors() {
+        let meta = std::fs::metadata(entry)
+            .map_err(|_| format!("{} cannot be read, so the sandbox program bwrap at {} is not trusted.", entry.display(), real.display()))?;
+        if untrusted_entry(&meta, owners) {
+            return Err(format!(
+                "the sandbox program bwrap at {} is not trusted: {} is not owned by root or can be changed by others.",
+                real.display(),
+                entry.display()
+            ));
+        }
+    }
+    Ok(real)
+}
+
+#[cfg(not(unix))]
+fn trusted_launcher(path: &Path) -> Result<PathBuf, String> {
+    Err(format!("{} cannot be checked as the sandbox program bwrap on this system.", path.display()))
+}
+
+/// True when `meta` belongs to none of `owners`, or when group or others can write to it.
+/// A sticky folder (such as a store whose entries only their owners may replace) is allowed to be
+/// group-writable: what matters is the entry below it, and that one is checked in turn.
+#[cfg(unix)]
+fn untrusted_entry(meta: &std::fs::Metadata, owners: &[u32]) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let shared_write = meta.mode() & 0o022 != 0;
+    let sticky_dir = meta.is_dir() && meta.mode() & 0o1000 != 0;
+    !owners.contains(&meta.uid()) || (shared_write && !sticky_dir)
 }
 
 /// Runs a trivial program under `bwrap`.
@@ -1018,7 +1127,7 @@ mod tests {
 41 36 8:3 /home/u/cfg /mnt/other-disk rw - ext4 /dev/sda3 rw
 42 36 8:2 /srv/my\\040data /mnt/spaced rw - ext4 /dev/sda2 rw
 ";
-        let mounts = parse_mounts(table);
+        let mounts = parse_mounts(table.as_bytes());
         let found = aliases(&mounts, Path::new("/home/u/cfg"));
         assert!(found.contains(&PathBuf::from("/mnt/second")), "{found:?}");
         assert!(!found.contains(&PathBuf::from("/mnt/other-disk")), "another disk is not the same files: {found:?}");
@@ -1030,6 +1139,167 @@ mod tests {
             aliases(&mounts, Path::new("/mnt/spaced/x")).contains(&PathBuf::from("/srv/my data/x"))
                 || aliases(&mounts, Path::new("/srv/my data/x")).contains(&PathBuf::from("/mnt/spaced/x"))
         );
+    }
+
+    #[test]
+    fn a_mount_of_a_folder_inside_the_protected_one_is_an_alias() {
+        let table = "\
+36 1 8:2 / / rw - ext4 /dev/sda2 rw
+50 36 8:2 /home/u/cfg/sub /mnt/sub rw - ext4 /dev/sda2 rw
+51 36 8:2 /home/u/cfg/sub/deep /mnt/deep rw - ext4 /dev/sda2 rw
+52 36 8:2 /home/u/cfg-other /mnt/sibling rw - ext4 /dev/sda2 rw
+53 36 8:3 /home/u/cfg/sub /mnt/other-disk rw - ext4 /dev/sda3 rw
+54 36 8:2 /home/u/cfg/inner /home/u/cfg/inner rw - ext4 /dev/sda2 rw
+";
+        let mounts = parse_mounts(table.as_bytes());
+        let found = aliases(&mounts, Path::new("/home/u/cfg"));
+        assert!(found.contains(&PathBuf::from("/mnt/sub")), "a part of the tree seen elsewhere: {found:?}");
+        assert!(found.contains(&PathBuf::from("/mnt/deep")), "{found:?}");
+        assert!(!found.contains(&PathBuf::from("/mnt/sibling")), "a folder whose name merely starts the same: {found:?}");
+        assert!(!found.contains(&PathBuf::from("/mnt/other-disk")), "another disk is not the same files: {found:?}");
+        // A mount below the protected path is carried along by the recursive read-only mount.
+        assert!(!found.contains(&PathBuf::from("/home/u/cfg/inner")), "{found:?}");
+    }
+
+    #[test]
+    fn mount_names_keep_their_bytes() {
+        // `\377` is how the kernel may write a byte; a raw byte is also possible. Neither is UTF-8.
+        let table: &[u8] = b"\
+36 1 8:2 / / rw - ext4 /dev/sda2 rw
+40 36 8:2 /home/u/cfg /mnt/escaped\\377name rw - ext4 /dev/sda2 rw
+41 36 8:2 /home/u/cfg /mnt/raw\xffname rw - ext4 /dev/sda2 rw
+";
+        let found = aliases(&parse_mounts(table), Path::new("/home/u/cfg"));
+        let (escaped, raw) = (path_from_bytes(b"/mnt/escaped\xffname".to_vec()), path_from_bytes(b"/mnt/raw\xffname".to_vec()));
+        assert!(found.contains(&escaped), "{found:?}");
+        assert!(found.contains(&raw), "{found:?}");
+        // The replacement character is what a lossy conversion would have put there.
+        assert!(!found.iter().any(|p| p.to_string_lossy().contains('\u{fffd}') && p.to_str().is_some()), "{found:?}");
+    }
+
+    #[test]
+    fn socket_names_keep_their_bytes() {
+        let table: &[u8] = b"Num RefCount Protocol Flags Type St Inode Path\n0000: 00000002 00000000 00010000 0001 01 11111 /run/svc\xff.sock\n";
+        assert_eq!(parse_sockets(table), vec![path_from_bytes(b"/run/svc\xff.sock".to_vec())]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_service_socket_with_a_name_that_is_not_utf8_is_listed_and_masked() {
+        use std::os::unix::ffi::OsStrExt;
+        let (_keep, base) = base();
+        let socket = base.join(std::ffi::OsStr::from_bytes(b"svc\xff.sock"));
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+        let listed = socket_paths().expect("the socket table");
+        assert!(listed.contains(&socket), "the table gives the real name, not a lossy one");
+        assert!(masks(&host_with(Vec::new(), listed)).contains(&socket));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_aliases_that_are_sockets_are_masked() {
+        let (_keep, base) = base();
+        let (real_dir, other_dir) = (base.join("real"), base.join("other"));
+        std::fs::create_dir_all(&real_dir).expect("real");
+        std::fs::create_dir_all(&other_dir).expect("other");
+        let service = real_dir.join("svc.sock");
+        let twin = real_dir.join("twin.sock");
+        let _a = std::os::unix::net::UnixListener::bind(&service).expect("bind svc");
+        let _b = std::os::unix::net::UnixListener::bind(&twin).expect("bind twin");
+        // Seen at `other`, `svc.sock` is a plain file (a stale name) and `twin.sock` is a socket.
+        std::fs::write(other_dir.join("svc.sock"), "").expect("plain file");
+        let _c = std::os::unix::net::UnixListener::bind(other_dir.join("twin.sock")).expect("bind alias");
+        let mounts = vec![
+            Mount { dev: "8:2".into(), root: PathBuf::from("/"), point: PathBuf::from("/") },
+            Mount { dev: "8:2".into(), root: real_dir.clone(), point: other_dir.clone() },
+        ];
+        let masked = masks(&host_with(mounts, vec![service.clone(), twin.clone()]));
+        assert!(masked.contains(&service) && masked.contains(&twin), "{masked:?}");
+        assert!(masked.contains(&other_dir.join("twin.sock")), "an alias that is a socket is hidden too: {masked:?}");
+        assert!(!masked.contains(&other_dir.join("svc.sock")), "an alias that is a plain file is not a service: {masked:?}");
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path, mode: u32) -> std::fs::Metadata {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        std::fs::metadata(path).expect("metadata")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_others_can_change_is_untrusted() {
+        let (_keep, base) = base();
+        let (dir, file) = (base.join("dir"), base.join("file"));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(&file, "").expect("file");
+        let me = [current_uid()];
+        assert!(!untrusted_entry(&mode_of(&dir, 0o755), &me));
+        assert!(untrusted_entry(&mode_of(&dir, 0o775), &me), "group can write");
+        assert!(untrusted_entry(&mode_of(&dir, 0o757), &me), "others can write");
+        assert!(!untrusted_entry(&mode_of(&dir, 0o1777), &me), "a sticky folder only lets owners replace their entries");
+        assert!(!untrusted_entry(&mode_of(&file, 0o755), &me));
+        assert!(untrusted_entry(&mode_of(&file, 0o666), &me));
+        assert!(untrusted_entry(&mode_of(&file, 0o1775), &me), "sticky protects folders, not files");
+        assert!(untrusted_entry(&mode_of(&dir, 0o755), &[current_uid() + 1]), "another owner");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_above_the_launcher_that_others_can_change_is_refused() {
+        let (_keep, base) = base();
+        let dir = base.join("bin");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let tool = dir.join("bwrap");
+        std::fs::write(&tool, "").expect("file");
+        mode_of(&tool, 0o755);
+        let owners = [current_uid(), 0];
+        mode_of(&dir, 0o777);
+        let open = trusted_launcher_owned_by(&tool, &owners).expect_err("a world-writable folder above it");
+        assert!(open.contains(&dir.display().to_string()), "{open}");
+        // Closing the folder moves the refusal elsewhere (a folder higher up) or lifts it.
+        mode_of(&dir, 0o755);
+        let closed = trusted_launcher_owned_by(&tool, &owners).err().unwrap_or_default();
+        assert!(!closed.contains(&format!("{} is not owned", dir.display())), "{closed}");
+        // The file itself counts too.
+        mode_of(&tool, 0o777);
+        let loose = trusted_launcher_owned_by(&tool, &owners).expect_err("a world-writable file");
+        assert!(loose.contains(&tool.display().to_string()), "{loose}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launcher_the_builder_could_have_planted_is_refused_and_never_started() {
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        std::fs::create_dir_all(&cfg).expect("cfg");
+        let ran = base.join("ran");
+        let script = base.join("bwrap");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\nexec /usr/bin/bwrap \"$@\"\n", ran.display())).expect("script");
+        mode_of(&script, 0o755);
+        let err = ConfigShield::with_bwrap(std::slice::from_ref(&cfg), &script).expect_err("a user-owned launcher");
+        assert_eq!(err.code, ErrorCode::FeatureMissing);
+        assert!(err.message.contains("Deep mode") && err.message.contains("bwrap"), "{}", err.message);
+        assert!(!ran.exists(), "an untrusted launcher must not be run, not even to probe it");
+        assert_eq!(std::fs::read_dir(&cfg).expect("cfg").count(), 0, "nothing is created when the launcher is refused");
+        // Candidates are tried in order, and a refused one does not hide a good one after it.
+        assert!(trusted_launcher_among(&[script.as_path()]).is_err());
+        assert!(trusted_launcher_among(&[base.join("absent").as_path(), script.as_path()]).expect_err("only untrusted").contains("bwrap"));
+        assert!(!ran.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_system_launcher_is_accepted_by_its_real_path() {
+        let Some(bwrap) = usable_bwrap() else { return };
+        // Positive control: what the checks above refuse is not everything.
+        assert_eq!(trusted_launcher(&bwrap).expect("the system launcher"), std::fs::canonicalize(&bwrap).expect("real"));
+        let (_keep, base) = base();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&bwrap, &link).expect("link");
+        // A link to the system program is followed, and what runs is the file that was checked.
+        assert_eq!(trusted_launcher_among(&[link.as_path()]).expect("through a link"), std::fs::canonicalize(&bwrap).expect("real"));
+        assert!(LAUNCHER_PATHS.iter().all(|p| Path::new(p).is_absolute()), "no launcher is looked up through PATH");
     }
 
     #[test]
@@ -1065,7 +1335,7 @@ mod tests {
                      0000: 00000002 00000000 00010000 0001 01 22222 @/tmp/.X11-unix/X0\n\
                      0000: 00000003 00000000 00000000 0001 03 33333\n\
                      0000: 00000002 00000000 00010000 0001 01 44444 /run/my service/sock\n";
-        let paths = parse_sockets(table);
+        let paths = parse_sockets(table.as_bytes());
         assert!(paths.contains(&PathBuf::from("/run/user/1000/bus")), "{paths:?}");
         assert!(paths.contains(&PathBuf::from("/run/my service/sock")), "{paths:?}");
         // Abstract names and sockets without a name have no file to hide.
@@ -1186,16 +1456,49 @@ mod tests {
     fn inner_alias() {
         let (Ok(cfg), Ok(alias)) = (std::env::var("CA_ALIAS_CFG"), std::env::var("CA_ALIAS_ALIAS")) else { return };
         let cfg = PathBuf::from(cfg);
-        let target = format!("write:{}", Path::new(&alias).join("config.toml").display());
+        let file = std::env::var("CA_ALIAS_FILE").unwrap_or_else(|_| "config.toml".to_owned());
+        let target = format!("write:{}", Path::new(&alias).join(file).display());
         let seen = Host { mounts: mount_table().expect("mounts"), sockets: Vec::new(), exe_dir: None, uid: current_uid() };
         let blind = host_with(Vec::new(), Vec::new());
-        let shielded = ConfigShield::build_with(std::slice::from_ref(&cfg), system_bwrap().unwrap_or_default(), seen).and_then(|s| s.trial().map(|()| s));
-        let control = ConfigShield::build_with(std::slice::from_ref(&cfg), system_bwrap().unwrap_or_default(), blind).and_then(|s| s.trial().map(|()| s));
+        // Inside this namespace root-owned files show as owned by nobody, so the launcher's trust check
+        // (covered by its own tests) cannot pass here: the outer test hands over the path it checked.
+        let bwrap = PathBuf::from(std::env::var("CA_ALIAS_BWRAP").unwrap_or_default());
+        let shielded = ConfigShield::build_with(std::slice::from_ref(&cfg), bwrap.clone(), seen).and_then(|s| s.trial().map(|()| s));
+        let control = ConfigShield::build_with(std::slice::from_ref(&cfg), bwrap, blind).and_then(|s| s.trial().map(|()| s));
         let result = match (shielded, control) {
             (Ok(a), Ok(b)) => format!("shielded={};control={}", probe(&a, &target), probe(&b, &target)),
             _ => "nested-unavailable".to_owned(),
         };
         println!("INNER_RESULT={result}");
+    }
+
+    /// Mounts `source` at `alias` in a fresh namespace and runs `inner_alias` there with the config
+    /// folder `cfg`. Returns what a shielded and an unshielded (blind to the mounts) child could do
+    /// to `alias/<file>`, or `None` when nested sandboxes are unavailable and not required.
+    #[cfg(unix)]
+    fn alias_run(bwrap: &Path, cfg: &Path, source: &Path, alias: &Path, file: &str) -> Option<String> {
+        let exe = std::env::current_exe().expect("exe");
+        let out = std::process::Command::new(bwrap)
+            .args(["--dev-bind", "/", "/", "--bind"])
+            .arg(source)
+            .arg(alias)
+            .args(["--die-with-parent", "--"])
+            .arg(exe)
+            .args(["--exact", "sandbox::tests::inner_alias", "--nocapture", "--test-threads=1"])
+            .env("CA_ALIAS_CFG", cfg)
+            .env("CA_ALIAS_ALIAS", alias)
+            .env("CA_ALIAS_FILE", file)
+            .env("CA_ALIAS_BWRAP", bwrap)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run the namespace");
+        let result = marker(&out, "the alias namespace");
+        if result == "nested-unavailable" {
+            assert!(std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(), "nested sandboxes are required for this run");
+            eprintln!("skipped: nested bwrap unavailable");
+            return None;
+        }
+        Some(result)
     }
 
     #[cfg(unix)]
@@ -1208,30 +1511,31 @@ mod tests {
         std::fs::create_dir_all(&cfg).expect("cfg");
         std::fs::create_dir_all(&alias).expect("alias");
         std::fs::write(cfg.join("config.toml"), "original").expect("config");
-        let exe = std::env::current_exe().expect("exe");
-        let out = std::process::Command::new(&bwrap)
-            .args(["--dev-bind", "/", "/", "--bind"])
-            .arg(&cfg)
-            .arg(&alias)
-            .args(["--die-with-parent", "--"])
-            .arg(exe)
-            .args(["--exact", "sandbox::tests::inner_alias", "--nocapture", "--test-threads=1"])
-            .env("CA_ALIAS_CFG", &cfg)
-            .env("CA_ALIAS_ALIAS", &alias)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .expect("run the namespace");
-        let result = marker(&out, "the alias namespace");
-        if result == "nested-unavailable" {
-            assert!(std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(), "nested sandboxes are required for this run");
-            eprintln!("skipped: nested bwrap unavailable");
-            return;
-        }
+        let Some(result) = alias_run(&bwrap, &cfg, &cfg, &alias, "config.toml") else { return };
         let (shielded, control) = result.split_once(";control=").expect("both results");
         // The same files through the second name stay read-only, and without the alias list they would not.
         assert!(shielded.starts_with("shielded=refused"), "{result}");
         assert_eq!(control, "written", "{result}");
         assert_eq!(std::fs::read_to_string(cfg.join("config.toml")).unwrap_or_default(), "changed", "the control write went through");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mount_of_a_folder_inside_the_config_folder_is_protected_too() {
+        let Some(bwrap) = usable_bwrap() else { return };
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let inside = cfg.join("plugins");
+        let alias = base.join("alias");
+        std::fs::create_dir_all(&inside).expect("plugins");
+        std::fs::create_dir_all(&alias).expect("alias");
+        std::fs::write(inside.join("plugin.toml"), "original").expect("plugin file");
+        // `alias` shows only `cfg/plugins`: it never passes through the config folder's own path.
+        let Some(result) = alias_run(&bwrap, &cfg, &inside, &alias, "plugin.toml") else { return };
+        let (shielded, control) = result.split_once(";control=").expect("both results");
+        assert!(shielded.starts_with("shielded=refused"), "{result}");
+        assert_eq!(control, "written", "{result}");
+        assert_eq!(std::fs::read_to_string(inside.join("plugin.toml")).unwrap_or_default(), "changed", "the control write went through");
     }
 
     #[cfg(unix)]
