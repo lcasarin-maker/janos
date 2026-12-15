@@ -534,7 +534,7 @@ fn build_command_run(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Too
     // The same value the approval was asked under: Unknown never comes from here.
     let (program, flag) = if shell == CommandShell::Cmd { ("cmd", "/C") } else { ("sh", "-c") };
     // Deep mode: the command can't write the config folder, and without a working sandbox it
-    // doesn't run. The project folder stays writable even when it sits inside that folder.
+    // doesn't run. The project folder stays writable, but a project inside that folder is refused.
     let shield = ctx.session.builder_shield(&[ws.root.as_path()])?;
     let cancel = ctx.cancel.clone();
     ctx.report(None, format!("Running {}", p.command.chars().take(120).collect::<String>()));

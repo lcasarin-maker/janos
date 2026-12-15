@@ -7,31 +7,62 @@
 //! started through `bwrap` with the config folder mounted read-only, so the write fails with
 //! `EROFS` whatever path or link the program uses to reach it.
 //!
-//! What the shield mounts read-only, so the invariant "the child cannot change what the app reads
-//! as settings" holds:
+//! The shield is an allowlist. The child sees the whole disk read-write except what is listed
+//! here, so each writable place and each outside resource is named, and anything that would let a
+//! writable place lead back into the protected set is refused when the shield is built.
+//!
+//! # Protected (mounted read-only)
 //!
 //! - every config folder (each one keeps its own identity, also when it sits inside another);
 //! - every other mount of the same files (a bind mount of the folder at a second path), read from
 //!   the mount table;
 //! - the target of every link inside a config folder that leaves it (a dotfile manager links
 //!   `config.toml` to its own store), at any depth;
+//! - the folder of the running executable when the child could write there: the app reads
+//!   `portable.txt` beside it to pick the config folder, so creating that file, or replacing the
+//!   program, would move the config into the child's hands;
 //! - every folder above those paths is bound onto itself first, so it becomes a mount point and
 //!   cannot be renamed away to put a fake config folder in its place.
 //!
-//! The shield refuses to start when it cannot keep that promise: a hard link to a config file (the
-//! inode is the same through any mount), a link that goes through other links or dangles (the child
-//! could repoint the middle one), a link target that holds the home folder, or an evidence folder
-//! that is itself a link.
+//! # Writable zones
 //!
-//! Only `investigations/` stays writable (the MCP child saves its evidence there), plus the paths
-//! the caller names with [`ConfigShield::writable`] (the project the builder is working on). A
-//! writable path that holds any protected path is refused.
+//! Only two kinds of place are writable *inside* the protected set: `investigations/` of each
+//! config folder (the MCP child saves its evidence there) and the paths the caller names with
+//! [`ConfigShield::writable`] (the project the builder works on). Nothing the app reads as
+//! settings may lead into those zones, and they may not hold or sit inside protected paths:
 //!
-//! The child also loses the sockets of the services that start processes outside the sandbox on
-//! the user's behalf: the session bus, the user's systemd manager and the container engines. They
-//! are replaced by an empty file or folder, so the builder's programs cannot ask them to run
-//! something unshielded. A service listening in the abstract socket namespace is not hidden (the
-//! network is not unshared), and that stays a known limit.
+//! - a link in a config folder whose target is in a writable zone is refused (the child could
+//!   rewrite the target and so the file the app reads);
+//! - a writable path that holds a protected path, or sits inside one outside `investigations/`, is
+//!   refused. A project inside the config folder therefore cannot be shielded: keep projects (and
+//!   the projects folder setting) outside it, and do not run the app from a folder inside the
+//!   project.
+//!
+//! # Names
+//!
+//! The mounts protect files, but the app resolves them by name (`config_dir()` and
+//! `Settings::path()`). A name is stable only if no link on the way can be replaced by the child.
+//! Every link component of every configured folder is therefore checked, and the shield refuses
+//! when the folder that holds the link is one the child can write (the link could then be
+//! repointed at a fake config folder). A `~/.config` that is a link into a dotfile store is such a
+//! case: set `CRAFT_ANYTHING_CONFIG_DIR` to the real path.
+//!
+//! # Host services
+//!
+//! Programs outside the sandbox act on the user's behalf through unix sockets (the session bus,
+//! the systemd manager, container engines, agents, other apps' control sockets). Instead of
+//! listing the known ones, the shield hides every socket that is bound to a path at the time it
+//! is built (the kernel's own list, `/proc/net/unix`), each replaced by an empty file. A program
+//! that needs one of them (git over an ssh agent, signing, a screenshot helper, a container
+//! build) stops working in Deep mode; that is the price of not trusting the host's services.
+//!
+//! # What this does not stop
+//!
+//! The network is shared (builder CLIs need it), so loopback TCP services and sockets in the
+//! abstract namespace stay reachable, and so does a socket created after the shield was built. The
+//! child keeps write access to the rest of the user's files (shell start-up files, autostart
+//! entries, other programs' settings), which can run code later outside the sandbox. This closes
+//! the route to the app's own settings, not every route to code execution as the user.
 //!
 //! There is no fallback: when the sandbox cannot be set up, [`ConfigShield::new`] fails and the
 //! program is never started unprotected. Only Linux has a sandbox today; elsewhere the error says
@@ -46,23 +77,46 @@ const SCAN_LIMIT: usize = 4096;
 /// Deepest folder the scan enters.
 const SCAN_DEPTH: usize = 8;
 
+/// Links followed while checking the name of a config folder.
+const NAME_HOPS: usize = 40;
+
+/// What the shield learns from the running host before it mounts anything. Tests pass their own.
+#[derive(Debug, Clone)]
+struct Host {
+    /// The mount table.
+    mounts: Vec<Mount>,
+    /// Every path a unix socket is bound to.
+    sockets: Vec<PathBuf>,
+    /// The folder of the running program: the app reads `portable.txt` there to pick its config.
+    exe_dir: Option<PathBuf>,
+    /// The user the child runs as.
+    uid: u32,
+}
+
+impl Host {
+    fn current() -> Result<Self, ToolError> {
+        let exe_dir = std::env::current_exe().ok().and_then(|p| std::fs::canonicalize(p).ok()).and_then(|p| p.parent().map(Path::to_path_buf));
+        Ok(Host { mounts: mount_table()?, sockets: socket_paths()?, exe_dir, uid: current_uid() })
+    }
+}
+
 /// A read-only view of the config folders, applied to a child process.
 #[derive(Debug, Clone)]
 pub struct ConfigShield {
     bwrap: PathBuf,
     /// Canonical config folders.
     roots: Vec<PathBuf>,
-    /// Everything mounted read-only: the roots, their other mounts, and the targets of links that
-    /// leave them (with their other mounts).
+    /// Everything mounted read-only: the roots, their other mounts, the targets of links that
+    /// leave them (with their other mounts), and the folder of the running program.
     read_only: Vec<PathBuf>,
     /// Folders above `read_only`, bound onto themselves (outermost first) so they cannot be renamed.
     pins: Vec<PathBuf>,
     /// `investigations/` of every root: writable.
     evidence: Vec<PathBuf>,
-    /// Canonical folders that stay writable, even when they sit inside a protected one.
+    /// Canonical folders that stay writable, outside every protected path.
     writable: Vec<PathBuf>,
-    /// Service sockets and folders hidden from the child; `true` for a folder.
-    masked: Vec<(PathBuf, bool)>,
+    /// Sockets of host services, each replaced by an empty file for the child.
+    masked: Vec<PathBuf>,
 }
 
 impl ConfigShield {
@@ -85,6 +139,10 @@ impl ConfigShield {
     }
 
     fn build(config_dirs: &[PathBuf], bwrap: PathBuf) -> Result<Self, ToolError> {
+        Self::build_with(config_dirs, bwrap, Host::current()?)
+    }
+
+    fn build_with(config_dirs: &[PathBuf], bwrap: PathBuf, host: Host) -> Result<Self, ToolError> {
         let home = std::env::var_os(crate::which::HOME_VAR).and_then(|h| std::fs::canonicalize(h).ok());
         let mut roots: Vec<PathBuf> = Vec::new();
         let mut evidence: Vec<PathBuf> = Vec::new();
@@ -119,17 +177,35 @@ impl ConfigShield {
                 "Point CRAFT_ANYTHING_CONFIG_DIR outside of investigations/.",
             ));
         }
+        // The app finds its config by name; a name is only as stable as the links on the way.
+        for dir in config_dirs {
+            check_name(dir, &host, &roots, &evidence)?;
+        }
 
-        let mut read_only = roots.clone();
-        let mut budget = SCAN_LIMIT;
+        let mut walk = Walk { roots: &roots, evidence: &evidence, home: home.as_deref(), out: roots.clone(), budget: SCAN_LIMIT };
         for root in &roots {
-            scan(root, root, &roots, home.as_deref(), &mut read_only, &mut budget, 0)?;
+            walk.scan(root, root, 0)?;
+        }
+        let mut read_only = walk.out;
+        // `portable.txt` beside the program moves the config folder, and the program itself runs
+        // with the user's rights next time: the folder stays read-only when the child could write it.
+        if let Some(exe) = &host.exe_dir {
+            let can_write = std::fs::metadata(exe).is_ok_and(|m| dir_writable(&m, host.uid));
+            let covered = read_only.iter().any(|p| exe.starts_with(p)) && !evidence.iter().any(|e| exe.starts_with(e));
+            if can_write && !covered {
+                if exe.parent().is_none() || home.as_ref().is_some_and(|h| h.starts_with(exe)) {
+                    return Err(bad(
+                        format!("The program runs from {}, which is the root or holds the home folder, so it cannot be mounted read-only.", exe.display()),
+                        "Run the app from a folder of its own.",
+                    ));
+                }
+                read_only.insert(0, exe.clone());
+            }
         }
         // Other mounts of the same files, for the roots and for the link targets alike.
-        let mounts = mount_table()?;
         let known = read_only.clone();
         for path in &known {
-            for alias in aliases(&mounts, path) {
+            for alias in aliases(&host.mounts, path) {
                 if alias.exists() && !read_only.contains(&alias) {
                     read_only.push(alias);
                 }
@@ -143,18 +219,26 @@ impl ConfigShield {
             ));
         }
         let pins = pins_for(&read_only);
-        let masked = masks(std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).as_deref());
+        let masked = masks(&host);
         Ok(ConfigShield { bwrap, roots, read_only, pins, evidence, writable: Vec::new(), masked })
     }
 
     /// Keep `path` writable (the project the builder works on). Refused when it is, or holds, a
-    /// protected path: that would hand the config back.
+    /// protected path, or sits inside one outside `investigations/`: that would hand the config
+    /// back, or let the child rewrite what the config links to.
     pub fn writable(mut self, path: &Path) -> Result<Self, ToolError> {
         let real = std::fs::canonicalize(path).map_err(|e| ToolError::io(format!("resolve {}", path.display()), e))?;
         if let Some(cfg) = self.read_only.iter().find(|p| p.starts_with(&real)) {
             return Err(bad(
                 format!("The writable folder {} is, or holds, the protected path {}.", real.display(), cfg.display()),
                 "Keep projects outside the config folder.",
+            ));
+        }
+        let in_evidence = self.evidence.iter().any(|e| real.starts_with(e));
+        if !in_evidence && let Some(cfg) = self.read_only.iter().find(|p| real.starts_with(p)) {
+            return Err(bad(
+                format!("The writable folder {} sits inside the protected path {}.", real.display(), cfg.display()),
+                "Keep projects (and the projects folder setting) outside the config folder.",
             ));
         }
         if !self.writable.contains(&real) {
@@ -178,12 +262,10 @@ impl ConfigShield {
         for w in self.evidence.iter().chain(&self.writable) {
             args.extend(["--bind".into(), w.into(), w.into()]);
         }
-        for (path, is_dir) in &self.masked {
-            if *is_dir {
-                args.extend(["--tmpfs".into(), path.into()]);
-            } else {
-                args.extend(["--ro-bind".into(), "/dev/null".into(), path.into()]);
-            }
+        // A connection to a socket works through a read-only mount, so the socket itself is
+        // replaced by an empty file.
+        for path in &self.masked {
+            args.extend(["--ro-bind".into(), "/dev/null".into(), path.into()]);
         }
         // The child stays in the caller's process group, so a timeout still kills it.
         args.push("--die-with-parent".into());
@@ -251,63 +333,198 @@ fn bad(message: String, remediation: &str) -> ToolError {
     ToolError::new(ErrorCode::BadSettings, message).with_remediation(remediation)
 }
 
-/// Walks a config folder (never into a link) and collects what links in it point at outside the
-/// roots. Refuses what cannot be protected: a hard-linked file, a link that dangles or goes through
-/// other links, a link to a folder that holds the home folder.
-fn scan(dir: &Path, root: &Path, roots: &[PathBuf], home: Option<&Path>, out: &mut Vec<PathBuf>, budget: &mut usize, depth: usize) -> Result<(), ToolError> {
-    if depth > SCAN_DEPTH {
-        return Err(bad(format!("{} is nested too deeply to check.", dir.display()), "Flatten the config folder."));
+/// What a walk over the config folders needs, and what it finds.
+struct Walk<'a> {
+    roots: &'a [PathBuf],
+    evidence: &'a [PathBuf],
+    home: Option<&'a Path>,
+    /// The roots, then what links in them point at outside the roots.
+    out: Vec<PathBuf>,
+    budget: usize,
+}
+
+impl Walk<'_> {
+    /// Walks a config folder (never into a link) and collects what links in it point at outside the
+    /// roots. Refuses what cannot be protected: a hard-linked file, a link that dangles, goes through
+    /// other links or leads into a writable zone, a link to a folder that holds the home folder.
+    fn scan(&mut self, dir: &Path, root: &Path, depth: usize) -> Result<(), ToolError> {
+        if depth > SCAN_DEPTH {
+            return Err(bad(format!("{} is nested too deeply to check.", dir.display()), "Flatten the config folder."));
+        }
+        let entries = std::fs::read_dir(dir).map_err(|e| ToolError::io(format!("read {}", dir.display()), e))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| ToolError::io(format!("read {}", dir.display()), e))?;
+            self.budget =
+                self.budget.checked_sub(1).ok_or_else(|| bad(format!("{} holds too many entries to check.", root.display()), "Clean up the config folder."))?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|e| ToolError::io(format!("inspect {}", path.display()), e))?;
+            if kind.is_symlink() {
+                if let Some(target) = self.resolve_link(&path)?
+                    && !self.out.contains(&target)
+                {
+                    self.out.push(target);
+                }
+            } else if kind.is_dir() {
+                // The evidence folder is the writable exception; it is not config.
+                if depth == 0 && path == root.join("investigations") {
+                    continue;
+                }
+                self.scan(&path, root, depth + 1)?;
+            } else if kind.is_file() {
+                let meta = entry.metadata().map_err(|e| ToolError::io(format!("inspect {}", path.display()), e))?;
+                refuse_hard_link(&path, &meta)?;
+            }
+        }
+        Ok(())
     }
-    let entries = std::fs::read_dir(dir).map_err(|e| ToolError::io(format!("read {}", dir.display()), e))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| ToolError::io(format!("read {}", dir.display()), e))?;
-        *budget = budget.checked_sub(1).ok_or_else(|| bad(format!("{} holds too many entries to check.", root.display()), "Clean up the config folder."))?;
-        let path = entry.path();
-        let kind = entry.file_type().map_err(|e| ToolError::io(format!("inspect {}", path.display()), e))?;
-        if kind.is_symlink() {
-            if let Some(target) = resolve_link(&path, roots, home)?
-                && !out.contains(&target)
-            {
-                out.push(target);
+
+    /// Where a link inside a config folder really leads, when that is outside every root.
+    fn resolve_link(&self, link: &Path) -> Result<Option<PathBuf>, ToolError> {
+        let canonical = std::fs::canonicalize(link).map_err(|_| {
+            bad(format!("The link {} does not lead to an existing file, so it cannot be protected.", link.display()), "Remove or repair the link.")
+        })?;
+        // A name the app reads as config must not lead where the child can write.
+        if self.evidence.iter().any(|e| canonical.starts_with(e)) {
+            return Err(bad(
+                format!("The link {} leads to {}, inside a folder that stays writable.", link.display(), canonical.display()),
+                "Keep what the config folder links to outside investigations/.",
+            ));
+        }
+        if self.roots.iter().any(|r| canonical.starts_with(r)) {
+            return Ok(None);
+        }
+        let direct = std::fs::read_link(link).map_err(|e| ToolError::io(format!("read link {}", link.display()), e))?;
+        let direct = normalize(&if direct.is_absolute() { direct } else { link.parent().unwrap_or(Path::new("/")).join(direct) });
+        if direct != canonical {
+            return Err(bad(
+                format!("The link {} reaches {} through other links, which the child could repoint.", link.display(), canonical.display()),
+                "Point the link straight at the final file, by its real path.",
+            ));
+        }
+        if canonical.parent().is_none() || self.home.is_some_and(|h| h.starts_with(&canonical)) {
+            return Err(bad(
+                format!("The link {} leads to {}, which holds the home folder, so it cannot be mounted read-only.", link.display(), canonical.display()),
+                "Point the link at a file or folder of its own.",
+            ));
+        }
+        let meta = std::fs::metadata(&canonical).map_err(|e| ToolError::io(format!("inspect {}", canonical.display()), e))?;
+        refuse_hard_link(&canonical, &meta)?;
+        Ok(Some(canonical))
+    }
+}
+
+/// One step of a path, as `check_name` walks it.
+enum Piece {
+    Root,
+    Parent,
+    Name(OsString),
+}
+
+fn pieces(path: &Path) -> Vec<Piece> {
+    path.components()
+        .filter_map(|c| match c {
+            Component::CurDir => None,
+            Component::ParentDir => Some(Piece::Parent),
+            Component::RootDir | Component::Prefix(_) => Some(Piece::Root),
+            Component::Normal(n) => Some(Piece::Name(n.to_owned())),
+        })
+        .collect()
+}
+
+/// The app finds its config by name, and a name is only as stable as the links on the way. Follows
+/// every component of `dir` and refuses a link that sits in a folder the child can write (it could
+/// repoint the link, and the app would read another folder).
+fn check_name(dir: &Path, host: &Host, roots: &[PathBuf], evidence: &[PathBuf]) -> Result<(), ToolError> {
+    let absolute =
+        if dir.is_absolute() { dir.to_owned() } else { std::env::current_dir().map_err(|e| ToolError::io("read the current folder".to_owned(), e))?.join(dir) };
+    let mut pending = pieces(&absolute);
+    pending.reverse();
+    let mut at = PathBuf::from("/");
+    let mut hops = 0;
+    while let Some(piece) = pending.pop() {
+        match piece {
+            Piece::Root => at = PathBuf::from("/"),
+            Piece::Parent => {
+                at.pop();
             }
-        } else if kind.is_dir() {
-            // The evidence folder is the writable exception; it is not config.
-            if depth == 0 && path == root.join("investigations") {
-                continue;
+            Piece::Name(name) => {
+                let next = at.join(&name);
+                match std::fs::symlink_metadata(&next) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        hops += 1;
+                        let target = std::fs::read_link(&next).map_err(|e| ToolError::io(format!("read link {}", next.display()), e))?;
+                        let unstable = hops > NAME_HOPS || link_replaceable(&at, &meta, host, roots, evidence);
+                        if unstable {
+                            let real = std::fs::canonicalize(dir).map(|p| p.display().to_string()).unwrap_or_else(|_| "its real path".to_owned());
+                            return Err(bad(
+                                format!(
+                                    "The config folder {} is reached through the link {}, which sits in {}, a folder the builder's programs can write; they could repoint it.",
+                                    dir.display(),
+                                    next.display(),
+                                    at.display()
+                                ),
+                                &format!("Set CRAFT_ANYTHING_CONFIG_DIR to the real path ({real})."),
+                            ));
+                        }
+                        let mut steps = pieces(&target);
+                        steps.reverse();
+                        pending.extend(steps);
+                    }
+                    _ => at = next,
+                }
             }
-            scan(&path, root, roots, home, out, budget, depth + 1)?;
-        } else if kind.is_file() {
-            let meta = entry.metadata().map_err(|e| ToolError::io(format!("inspect {}", path.display()), e))?;
-            refuse_hard_link(&path, &meta)?;
         }
     }
     Ok(())
 }
 
-/// Where a link inside a config folder really leads, when that is outside every root.
-fn resolve_link(link: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<Option<PathBuf>, ToolError> {
-    let canonical = std::fs::canonicalize(link)
-        .map_err(|_| bad(format!("The link {} does not lead to an existing file, so it cannot be protected.", link.display()), "Remove or repair the link."))?;
-    if roots.iter().any(|r| canonical.starts_with(r)) {
-        return Ok(None);
+/// Whether the child could replace the link `meta` that sits in `parent`.
+fn link_replaceable(parent: &Path, link: &std::fs::Metadata, host: &Host, roots: &[PathBuf], evidence: &[PathBuf]) -> bool {
+    if evidence.iter().any(|e| parent.starts_with(e)) {
+        return true;
     }
-    let direct = std::fs::read_link(link).map_err(|e| ToolError::io(format!("read link {}", link.display()), e))?;
-    let direct = normalize(&if direct.is_absolute() { direct } else { link.parent().unwrap_or(Path::new("/")).join(direct) });
-    if direct != canonical {
-        return Err(bad(
-            format!("The link {} reaches {} through other links, which the child could repoint.", link.display(), canonical.display()),
-            "Point the link straight at the final file, by its real path.",
-        ));
+    if roots.iter().any(|r| parent.starts_with(r)) {
+        return false;
     }
-    if canonical.parent().is_none() || home.is_some_and(|h| h.starts_with(&canonical)) {
-        return Err(bad(
-            format!("The link {} leads to {}, which holds the home folder, so it cannot be mounted read-only.", link.display(), canonical.display()),
-            "Point the link at a file or folder of its own.",
-        ));
-    }
-    let meta = std::fs::metadata(&canonical).map_err(|e| ToolError::io(format!("inspect {}", canonical.display()), e))?;
-    refuse_hard_link(&canonical, &meta)?;
-    Ok(Some(canonical))
+    std::fs::metadata(parent).map(|dir| can_replace(&dir, link, host.uid)).unwrap_or(true)
+}
+
+/// Whether the user `uid` can remove or rename the link `link` in the folder `dir`.
+#[cfg(unix)]
+fn can_replace(dir: &std::fs::Metadata, link: &std::fs::Metadata, uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let mode = dir.mode();
+    let sticky = mode & 0o1000 != 0;
+    uid == 0 || dir.uid() == uid || mode & 0o020 != 0 || (mode & 0o002 != 0 && (!sticky || link.uid() == uid))
+}
+
+#[cfg(not(unix))]
+fn can_replace(_dir: &std::fs::Metadata, _link: &std::fs::Metadata, _uid: u32) -> bool {
+    true
+}
+
+/// Whether the user `uid` can create files in the folder `dir`.
+#[cfg(unix)]
+fn dir_writable(dir: &std::fs::Metadata, uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    uid == 0 || dir.uid() == uid || dir.mode() & 0o022 != 0
+}
+
+#[cfg(not(unix))]
+fn dir_writable(_dir: &std::fs::Metadata, _uid: u32) -> bool {
+    true
+}
+
+/// The user this process runs as (0, which counts as able to write anywhere, when unknown).
+#[cfg(unix)]
+fn current_uid() -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(0)
+}
+
+#[cfg(not(unix))]
+fn current_uid() -> u32 {
+    0
 }
 
 /// The same inode answers writes through any mount, so a file with a second name cannot be
@@ -435,19 +652,58 @@ fn mount_table() -> Result<Vec<Mount>, ToolError> {
     Ok(parse_mounts(&table))
 }
 
-/// Sockets and folders of services that start processes outside the sandbox, as they exist now.
-fn masks(runtime: Option<&Path>) -> Vec<(PathBuf, bool)> {
-    let mut candidates: Vec<PathBuf> =
-        ["/run/docker.sock", "/run/podman", "/run/containerd", "/run/dbus/system_bus_socket"].iter().map(PathBuf::from).collect();
-    if let Some(rt) = runtime {
-        candidates.extend(["bus", "systemd", "dbus-1", "podman", "docker.sock"].iter().map(|n| rt.join(n)));
+/// Every path a unix socket is bound to, from the kernel's table. Abstract sockets have no path
+/// and cannot be hidden from a child that shares the network (see the module doc).
+fn socket_paths() -> Result<Vec<PathBuf>, ToolError> {
+    if !cfg!(target_os = "linux") {
+        return Ok(Vec::new());
     }
-    let mut out: Vec<(PathBuf, bool)> = Vec::new();
-    for c in candidates {
-        let Ok(real) = std::fs::canonicalize(&c) else { continue };
-        let is_dir = real.is_dir();
-        if !out.iter().any(|(p, _)| *p == real) {
-            out.push((real, is_dir));
+    let table = std::fs::read_to_string("/proc/net/unix")
+        .map_err(|_| unavailable("the list of sockets cannot be read, so the services of this machine cannot be hidden."))?;
+    Ok(parse_sockets(&table))
+}
+
+fn parse_sockets(table: &str) -> Vec<PathBuf> {
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            // Num RefCount Protocol Flags Type St Inode Path: the inode is padded, so count words.
+            let mut rest = line;
+            for _ in 0..7 {
+                rest = rest.trim_start().split_once(char::is_whitespace)?.1;
+            }
+            let path = rest.trim_start();
+            path.starts_with('/').then(|| PathBuf::from(path))
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn is_socket(path: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket())
+}
+
+#[cfg(not(unix))]
+fn is_socket(_path: &Path) -> bool {
+    false
+}
+
+/// The sockets of the host's services (a container engine, the session bus, an agent), each as
+/// it is reachable now, with its other mounts. A connection works through a read-only mount, so
+/// the shield replaces each one with an empty file.
+fn masks(host: &Host) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for socket in &host.sockets {
+        let Ok(real) = std::fs::canonicalize(socket) else { continue };
+        if !is_socket(&real) {
+            continue;
+        }
+        for path in std::iter::once(real.clone()).chain(aliases(&host.mounts, &real)) {
+            if is_socket(&path) && !out.contains(&path) {
+                out.push(path);
+            }
         }
     }
     out
@@ -491,15 +747,92 @@ fn probe(bwrap: &Path) -> Result<(), ToolError> {
 mod tests {
     use super::*;
 
-    fn shield(dirs: &[&Path]) -> ConfigShield {
+    fn owned(dirs: &[&Path]) -> Vec<PathBuf> {
+        dirs.iter().map(|d| d.to_path_buf()).collect()
+    }
+
+    /// What a host that has no extra mounts and no service sockets looks like.
+    fn host_with(mounts: Vec<Mount>, sockets: Vec<PathBuf>) -> Host {
+        Host { mounts, sockets, exe_dir: None, uid: current_uid() }
+    }
+
+    fn shield_on(dirs: &[&Path], host: Host) -> Result<ConfigShield, ToolError> {
         // The argument list does not need a working bwrap, only the folders.
-        let dirs: Vec<PathBuf> = dirs.iter().map(|d| d.to_path_buf()).collect();
-        ConfigShield::build(&dirs, PathBuf::from("bwrap")).expect("shield")
+        ConfigShield::build_with(&owned(dirs), PathBuf::from("bwrap"), host)
+    }
+
+    fn shield(dirs: &[&Path]) -> ConfigShield {
+        shield_on(dirs, host_with(Vec::new(), Vec::new())).expect("shield")
     }
 
     fn refused(dirs: &[&Path]) -> ToolError {
-        let dirs: Vec<PathBuf> = dirs.iter().map(|d| d.to_path_buf()).collect();
-        ConfigShield::build(&dirs, PathBuf::from("bwrap")).expect_err("refused")
+        shield_on(dirs, host_with(Vec::new(), Vec::new())).expect_err("refused")
+    }
+
+    #[cfg(unix)]
+    /// The system `bwrap`, or `None` (a skipped test) where it cannot run, unless the run demands it.
+    fn usable_bwrap() -> Option<PathBuf> {
+        match system_bwrap() {
+            Ok(path) => Some(path),
+            Err(e) => {
+                assert!(std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(), "the sandbox is required for this run but unavailable: {}", e.message);
+                eprintln!("skipped: no usable bwrap ({})", e.message);
+                None
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    /// A shield that really mounts: built with the system `bwrap` and tried once.
+    fn real_shield(bwrap: &Path, dirs: &[&Path], host: Host) -> ConfigShield {
+        let shield = ConfigShield::build_with(&owned(dirs), bwrap.to_owned(), host).expect("shield");
+        shield.trial().expect("the mounts can be set up");
+        shield
+    }
+
+    /// Run this test binary's `inner_probe` under `shield` and return what the child saw.
+    #[cfg(unix)]
+    fn probe(shield: &ConfigShield, job: &str) -> String {
+        let exe = std::env::current_exe().expect("exe").into_os_string();
+        let lead: Vec<OsString> = ["--exact", "sandbox::tests::inner_probe", "--nocapture", "--test-threads=1"].map(OsString::from).to_vec();
+        let (program, args) = shield.wrap(&exe, &lead);
+        let out = std::process::Command::new(program)
+            .args(args)
+            .env("CA_SANDBOX_INNER", job)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run under the shield");
+        marker(&out, "the probe")
+    }
+
+    #[cfg(unix)]
+    /// The text after `INNER_RESULT=` in a child's output. A child that never reported fails the
+    /// test, so a skipped inner test cannot pass for a result.
+    fn marker(out: &std::process::Output, who: &str) -> String {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        match stdout.split_once("INNER_RESULT=") {
+            Some((_, rest)) => rest.lines().next().unwrap_or("").trim().to_owned(),
+            None => panic!("{who} reported nothing.\nstdout: {stdout}\nstderr: {}", String::from_utf8_lossy(&out.stderr)),
+        }
+    }
+
+    /// The child half of [`probe`]: does nothing unless `CA_SANDBOX_INNER` names a job.
+    #[cfg(unix)]
+    #[test]
+    fn inner_probe() {
+        let Ok(job) = std::env::var("CA_SANDBOX_INNER") else { return };
+        let result = match job.split_once(':') {
+            Some(("connect", path)) => match std::os::unix::net::UnixStream::connect(path) {
+                Ok(_) => "connected".to_owned(),
+                Err(e) => format!("refused:{:?}", e.kind()),
+            },
+            Some(("write", path)) => match std::fs::write(path, "changed") {
+                Ok(()) => "written".to_owned(),
+                Err(e) => format!("refused:{:?}", e.kind()),
+            },
+            _ => "unknown-job".to_owned(),
+        };
+        println!("INNER_RESULT={result}");
     }
 
     /// A temp folder with a canonical name (a link such as macOS `/var` would hide aliases).
@@ -556,14 +889,21 @@ mod tests {
     fn writable_folder_cannot_hold_the_config() {
         let (_keep, base) = base();
         let config = base.join("cfg");
-        let project = config.join("project");
-        std::fs::create_dir_all(&project).expect("project");
+        let inside = config.join("project");
+        let evidence = config.join("investigations").join("case");
+        let outside = base.join("project");
+        for dir in [&inside, &evidence, &outside] {
+            std::fs::create_dir_all(dir).expect("project");
+        }
         let s = shield(&[&config]);
-        // A project inside the config folder is allowed: the config files are not in it.
-        assert!(s.clone().writable(&project).is_ok());
-        // The folder that holds the config is not.
-        let err = s.writable(&base).expect_err("refused");
-        assert_eq!(err.code, ErrorCode::BadSettings);
+        // A project inside the config folder would let the child rewrite what that folder links
+        // to or what a later run reads, so it is refused.
+        assert_eq!(s.clone().writable(&inside).expect_err("refused").code, ErrorCode::BadSettings);
+        // The folder that holds the config is refused too.
+        assert_eq!(s.clone().writable(&base).expect_err("refused").code, ErrorCode::BadSettings);
+        // Controls: a project elsewhere, and one in the evidence folder, are fine.
+        assert!(s.clone().writable(&outside).is_ok());
+        assert!(s.writable(&evidence).is_ok());
     }
 
     #[test]
@@ -665,7 +1005,7 @@ mod tests {
         std::fs::create_dir_all(&config).expect("cfg");
         std::fs::write(config.join("config.toml"), "x = 1").expect("file");
         // Fine while the file has one name.
-        assert!(ConfigShield::build(std::slice::from_ref(&config), PathBuf::from("bwrap")).is_ok());
+        assert!(shield_on(&[&config], host_with(Vec::new(), Vec::new())).is_ok());
         std::fs::hard_link(config.join("config.toml"), base.join("second-name.toml")).expect("hard link");
         assert_eq!(refused(&[&config]).code, ErrorCode::BadSettings);
     }
@@ -711,14 +1051,254 @@ mod tests {
         assert!(ambient().is_none());
     }
 
+    /// Run `script` under `shield` with `sh -c`; true when it exited with success.
+    #[cfg(unix)]
+    fn run_under(shield: &ConfigShield, script: &str) -> bool {
+        let (program, args) = shield.wrap(&"sh".into(), &["-c".into(), script.into()]);
+        std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output().expect("run under the shield").status.success()
+    }
+
     #[test]
-    fn service_sockets_that_start_processes_are_hidden_when_present() {
+    fn socket_table_lines_give_only_path_sockets() {
+        let table = "Num       RefCount Protocol Flags    Type St Inode Path\n\
+                     0000: 00000002 00000000 00010000 0001 01 11111 /run/user/1000/bus\n\
+                     0000: 00000002 00000000 00010000 0001 01 22222 @/tmp/.X11-unix/X0\n\
+                     0000: 00000003 00000000 00000000 0001 03 33333\n\
+                     0000: 00000002 00000000 00010000 0001 01 44444 /run/my service/sock\n";
+        let paths = parse_sockets(table);
+        assert!(paths.contains(&PathBuf::from("/run/user/1000/bus")), "{paths:?}");
+        assert!(paths.contains(&PathBuf::from("/run/my service/sock")), "{paths:?}");
+        // Abstract names and sockets without a name have no file to hide.
+        assert!(!paths.iter().any(|p| p.to_string_lossy().contains("X11")), "{paths:?}");
+        assert_eq!(paths.len(), 2, "{paths:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bound_socket_is_listed_and_a_missing_one_is_not() {
         let (_keep, base) = base();
-        std::fs::create_dir_all(base.join("systemd")).expect("systemd");
-        std::fs::write(base.join("bus"), "").expect("bus");
-        let masked = masks(Some(&base));
-        assert!(masked.contains(&(base.join("bus"), false)), "{masked:?}");
-        assert!(masked.contains(&(base.join("systemd"), true)), "{masked:?}");
-        assert!(!masked.iter().any(|(p, _)| p == &base.join("podman")), "absent paths are skipped: {masked:?}");
+        let path = base.join("svc.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+        let listed = socket_paths().expect("the socket table");
+        assert!(listed.contains(&path), "a socket that is bound shows in the table");
+        assert!(!listed.contains(&base.join("never-bound.sock")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_real_sockets_are_masked() {
+        let (_keep, base) = base();
+        let socket = base.join("svc.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+        let file = base.join("plain");
+        std::fs::write(&file, "").expect("file");
+        let host = host_with(Vec::new(), vec![socket.clone(), file.clone(), base.join("gone.sock")]);
+        let masked = masks(&host);
+        assert!(masked.contains(&socket), "{masked:?}");
+        assert!(!masked.contains(&file), "a plain file is not a service: {masked:?}");
+        assert!(!masked.contains(&base.join("gone.sock")), "{masked:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_service_socket_cannot_be_reached_from_the_shielded_child() {
+        let Some(bwrap) = usable_bwrap() else { return };
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let socket = base.join("svc.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+        let job = format!("connect:{}", socket.display());
+        // Control: the same shield without the socket on its list lets the child connect, so the
+        // refusal below comes from the mask and not from the sandbox in general.
+        let open = real_shield(&bwrap, &[&cfg], host_with(Vec::new(), Vec::new()));
+        assert_eq!(probe(&open, &job), "connected");
+        let closed = real_shield(&bwrap, &[&cfg], host_with(Vec::new(), vec![socket.clone()]));
+        assert!(args_of(&closed).windows(3).any(|w| w[0] == "--ro-bind" && w[1] == "/dev/null" && Path::new(&w[2]) == socket), "{:?}", args_of(&closed));
+        let result = probe(&closed, &job);
+        assert!(result.starts_with("refused"), "the child reached a host service: {result}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_link_into_a_writable_zone_is_refused() {
+        use std::os::unix::fs::symlink;
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let evidence = cfg.join("investigations");
+        std::fs::create_dir_all(cfg.join("plugins")).expect("plugins");
+        std::fs::create_dir_all(evidence.join("data")).expect("data");
+        std::fs::write(evidence.join("x.toml"), "").expect("x");
+        std::fs::write(cfg.join("real.toml"), "").expect("real");
+        std::fs::write(base.join("store.toml"), "").expect("store");
+        // Controls: a link to another config file and a link to a file elsewhere are covered.
+        symlink(cfg.join("real.toml"), cfg.join("same-root.toml")).expect("link");
+        symlink(base.join("store.toml"), cfg.join("config.toml")).expect("link");
+        let s = shield(&[&cfg]);
+        assert!(s.read_only.contains(&base.join("store.toml")), "{:?}", s.read_only);
+        // A link to a file the child can rewrite hands the config back.
+        std::fs::remove_file(cfg.join("config.toml")).expect("unlink");
+        symlink(evidence.join("x.toml"), cfg.join("config.toml")).expect("link");
+        assert_eq!(refused(&[&cfg]).code, ErrorCode::BadSettings);
+        // So does a link deeper in the folder, to a folder in the evidence zone.
+        std::fs::remove_file(cfg.join("config.toml")).expect("unlink");
+        symlink(evidence.join("data"), cfg.join("plugins").join("p")).expect("link");
+        assert_eq!(refused(&[&cfg]).code, ErrorCode::BadSettings);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_evidence_folder_stays_writable_which_is_why_links_into_it_matter() {
+        let Some(bwrap) = usable_bwrap() else { return };
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let shield = real_shield(&bwrap, &[&cfg], host_with(Vec::new(), Vec::new()));
+        assert_eq!(probe(&shield, &format!("write:{}", cfg.join("investigations").join("x.toml").display())), "written");
+        let blocked = probe(&shield, &format!("write:{}", cfg.join("config.toml").display()));
+        assert!(blocked.starts_with("refused"), "{blocked}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_inside_the_config_folder_is_what_would_hand_it_back() {
+        let Some(bwrap) = usable_bwrap() else { return };
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).expect("project");
+        std::fs::create_dir_all(cfg.join("work")).expect("work");
+        let shield = real_shield(&bwrap, &[&cfg], host_with(Vec::new(), Vec::new())).writable(&project).expect("outside the config folder");
+        assert_eq!(probe(&shield, &format!("write:{}", project.join("file").display())), "written");
+        let blocked = probe(&shield, &format!("write:{}", cfg.join("config.toml").display()));
+        assert!(blocked.starts_with("refused"), "{blocked}");
+        // The folder inside the config folder is refused, not mounted writable.
+        let again = real_shield(&bwrap, &[&cfg], host_with(Vec::new(), Vec::new()));
+        assert_eq!(again.writable(&cfg.join("work")).expect_err("refused").code, ErrorCode::BadSettings);
+        // Control: a shield over another folder leaves this config writable, so the block above is the shield's.
+        let other = base.join("other");
+        let elsewhere = real_shield(&bwrap, &[&other], host_with(Vec::new(), Vec::new()));
+        assert_eq!(probe(&elsewhere, &format!("write:{}", cfg.join("config.toml").display())), "written");
+    }
+
+    /// The child half of `a_second_mount_of_the_config_folder_is_protected_too`: runs inside a
+    /// namespace where the config folder is also mounted at `CA_ALIAS_ALIAS`.
+    #[cfg(unix)]
+    #[test]
+    fn inner_alias() {
+        let (Ok(cfg), Ok(alias)) = (std::env::var("CA_ALIAS_CFG"), std::env::var("CA_ALIAS_ALIAS")) else { return };
+        let cfg = PathBuf::from(cfg);
+        let target = format!("write:{}", Path::new(&alias).join("config.toml").display());
+        let seen = Host { mounts: mount_table().expect("mounts"), sockets: Vec::new(), exe_dir: None, uid: current_uid() };
+        let blind = host_with(Vec::new(), Vec::new());
+        let shielded = ConfigShield::build_with(std::slice::from_ref(&cfg), system_bwrap().unwrap_or_default(), seen).and_then(|s| s.trial().map(|()| s));
+        let control = ConfigShield::build_with(std::slice::from_ref(&cfg), system_bwrap().unwrap_or_default(), blind).and_then(|s| s.trial().map(|()| s));
+        let result = match (shielded, control) {
+            (Ok(a), Ok(b)) => format!("shielded={};control={}", probe(&a, &target), probe(&b, &target)),
+            _ => "nested-unavailable".to_owned(),
+        };
+        println!("INNER_RESULT={result}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_mount_of_the_config_folder_is_protected_too() {
+        let Some(bwrap) = usable_bwrap() else { return };
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let alias = base.join("alias");
+        std::fs::create_dir_all(&cfg).expect("cfg");
+        std::fs::create_dir_all(&alias).expect("alias");
+        std::fs::write(cfg.join("config.toml"), "original").expect("config");
+        let exe = std::env::current_exe().expect("exe");
+        let out = std::process::Command::new(&bwrap)
+            .args(["--dev-bind", "/", "/", "--bind"])
+            .arg(&cfg)
+            .arg(&alias)
+            .args(["--die-with-parent", "--"])
+            .arg(exe)
+            .args(["--exact", "sandbox::tests::inner_alias", "--nocapture", "--test-threads=1"])
+            .env("CA_ALIAS_CFG", &cfg)
+            .env("CA_ALIAS_ALIAS", &alias)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run the namespace");
+        let result = marker(&out, "the alias namespace");
+        if result == "nested-unavailable" {
+            assert!(std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(), "nested sandboxes are required for this run");
+            eprintln!("skipped: nested bwrap unavailable");
+            return;
+        }
+        let (shielded, control) = result.split_once(";control=").expect("both results");
+        // The same files through the second name stay read-only, and without the alias list they would not.
+        assert!(shielded.starts_with("shielded=refused"), "{result}");
+        assert_eq!(control, "written", "{result}");
+        assert_eq!(std::fs::read_to_string(cfg.join("config.toml")).unwrap_or_default(), "changed", "the control write went through");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_name_that_goes_through_a_replaceable_link_is_refused() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (_keep, base) = base();
+        let real = base.join("real").join("cfg");
+        let name = base.join("name");
+        std::fs::create_dir_all(&real).expect("real");
+        symlink(&real, &name).expect("link");
+        let err = shield_on(&[&name], host_with(Vec::new(), Vec::new())).expect_err("the link can be repointed");
+        assert_eq!(err.code, ErrorCode::BadSettings);
+        // Controls: the real path has no link in it, and a link in a folder another user owns cannot be replaced by this user.
+        assert!(shield_on(&[&real], host_with(Vec::new(), Vec::new())).is_ok());
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let other = Host { uid: current_uid().wrapping_add(1), ..host_with(Vec::new(), Vec::new()) };
+        assert!(shield_on(&[&name], other).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_name_can_be_repointed_from_inside_the_shield() {
+        let Some(bwrap) = usable_bwrap() else { return };
+        let (_keep, base) = base();
+        let real = base.join("real").join("cfg");
+        let evil = base.join("evil");
+        let name = base.join("name");
+        std::fs::create_dir_all(&real).expect("real");
+        std::fs::create_dir_all(&evil).expect("evil");
+        std::os::unix::fs::symlink(&real, &name).expect("link");
+        let shield = real_shield(&bwrap, &[&real], host_with(Vec::new(), Vec::new()));
+        assert!(run_under(&shield, &format!("ln -sfn '{}' '{}'", evil.display(), name.display())));
+        // Nothing in the shield stops that, which is why a config folder reached by such a name is refused.
+        assert_eq!(std::fs::read_link(&name).expect("link"), evil);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_program_folder_is_read_only_when_the_child_could_write_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(bwrap) = usable_bwrap() else { return };
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let bin = base.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let host = Host { exe_dir: Some(bin.clone()), ..host_with(Vec::new(), Vec::new()) };
+        let shield = real_shield(&bwrap, &[&cfg], host);
+        assert!(position(&args_of(&shield), "--ro-bind", &bin).is_some(), "{:?}", args_of(&shield));
+        let blocked = probe(&shield, &format!("write:{}", bin.join("portable.txt").display()));
+        assert!(blocked.starts_with("refused"), "{blocked}");
+        // Control: a program folder this user cannot write is left alone.
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o555)).expect("mode");
+        let strict = Host { exe_dir: Some(bin.clone()), uid: current_uid().wrapping_add(1), ..host_with(Vec::new(), Vec::new()) };
+        let left = shield_on(&[&cfg], strict).expect("shield");
+        assert!(position(&args_of(&left), "--ro-bind", &bin).is_none(), "{:?}", args_of(&left));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shield_over_the_real_host_works_and_keeps_the_config_read_only() {
+        let Some(_bwrap) = usable_bwrap() else { return };
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let shield = ConfigShield::new(std::slice::from_ref(&cfg)).expect("a shield over the real mounts and sockets");
+        assert!(!shield.protected().is_empty());
+        assert!(!run_under(&shield, &format!("echo x > '{}'", cfg.join("config.toml").display())));
+        assert!(run_under(&shield, &format!("echo x > '{}'", cfg.join("investigations").join("ok.txt").display())));
     }
 }
