@@ -88,6 +88,7 @@ pub fn ask(
     ws: &Workspace,
     question: &str,
     cancel: &CancelToken,
+    shield: Result<Option<craft_anything_platform::ConfigShield>, ToolError>,
 ) -> Result<Answered, ToolError> {
     let question = question.trim();
     if question.is_empty() || question.len() > MAX_QUESTION {
@@ -107,6 +108,7 @@ pub fn ask(
             resume,
             key: crate::cli_agents::acp::key_for(&hub.keys, &entry.config.model, &entry.config.name, entry.config.kind),
             preamble: Some(PREAMBLE.into()),
+            shield: shield.clone(),
             ..CliSpec::new(entry.config.clone(), entry.options.clone(), false, Some(ws.root.clone()))
         };
         crate::cli_agents::conversation(spec)
@@ -128,6 +130,7 @@ pub fn ask(
                 logs: logs.clone(),
                 resume: session,
                 preamble: Some(PREAMBLE.into()),
+                shield: shield.clone(),
                 ..CliSpec::new(entry.config.clone(), entry.options.clone(), false, Some(ws.root.clone()))
             };
             (crate::cli_agents::conversation(spec), from, builder_session)
@@ -448,7 +451,7 @@ mod tests {
             ws.manifest.agent_session_by = Some("claude-code".into());
             ws.manifest.agent_session_deep = Some(true);
             ws.save().unwrap();
-            let answered = ask(&hub, &settings, Some(d.path().join("logs")), &ws, "What is it?", &CancelToken::default());
+            let answered = ask(&hub, &settings, Some(d.path().join("logs")), &ws, "What is it?", &CancelToken::default(), Ok(None));
             let argv = std::fs::read_to_string(d.path().join("argv")).unwrap_or_default();
             let spawned = !argv.is_empty();
             (answered.map(|a| (a, argv)), spawned)

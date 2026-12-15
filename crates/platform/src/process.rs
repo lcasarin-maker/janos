@@ -88,6 +88,7 @@ pub struct Process {
     remediation: Option<String>,
     hands_off: bool,
     behind: bool,
+    shield: Option<crate::sandbox::ConfigShield>,
 }
 
 impl std::fmt::Debug for Process {
@@ -161,7 +162,15 @@ impl Process {
             remediation: None,
             hands_off: false,
             behind: false,
+            shield: None,
         }
+    }
+
+    /// Start the program inside a sandbox that keeps the operator's config folder read-only.
+    /// There is no fallback: if the sandbox can't start, the run fails and nothing executes.
+    pub fn shielded(mut self, shield: crate::sandbox::ConfigShield) -> Self {
+        self.shield = Some(shield);
+        self
     }
 
     pub fn arg(mut self, a: impl AsRef<OsStr>) -> Self {
@@ -327,6 +336,10 @@ impl Process {
         // What's left of the limit to enforce; messages still name the limit as configured.
         let budget = if self.behind { self.wall.saturating_sub(warmup.elapsed()) } else { self.wall };
         let (program, lead) = crate::which::launch_target(&self.program);
+        let (program, lead) = match &self.shield {
+            Some(shield) => shield.wrap(&program, &lead),
+            None => (program, lead),
+        };
         let mut wrap = CommandWrap::with_new(&program, |cmd| {
             cmd.args(&lead).args(&self.args);
             if self.env_clear {

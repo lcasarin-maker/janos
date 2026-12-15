@@ -924,9 +924,12 @@ pub(crate) fn agent_spec_for(
     entry: &crate::BackendEntry,
     opts: &RunOptions,
 ) -> Result<CliSpec, ToolError> {
-    let (deep, config_dir, targets, extra_mcp) = {
+    let (deep, config_dir, targets, extra_mcp, shield) = {
         let session = engine.session();
-        (!session.clean_room(), session.config_dir(), session.shared_targets(), session.settings.extra_mcp.clone())
+        // Kept as a result: a run over SSH needs no shield here, and a local one reports the
+        // refusal before its process starts.
+        let shield = session.builder_shield(&[ws.root.as_path()]);
+        (!session.clean_room(), session.config_dir(), session.shared_targets(), session.settings.extra_mcp.clone(), shield)
     };
     refuse_deep_session_reuse_in_clean_room(ws, &entry.config.model, &entry.options.args, deep)?;
     Ok(CliSpec {
@@ -945,6 +948,7 @@ pub(crate) fn agent_spec_for(
         ),
         adapters: opts.adapters.clone(),
         extra_mcp,
+        shield,
         ..CliSpec::new(entry.config.clone(), entry.options.clone(), opts.beginner, Some(ws.root.clone()))
     })
 }

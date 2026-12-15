@@ -46,7 +46,7 @@ pub mod workspace;
 
 pub use craft_anything_evidence as evidence;
 pub use registry::Registry;
-pub use session::Session;
+pub use session::{Session, ShieldMode};
 pub use settings::{Mode, Settings};
 pub use target::{Target, TargetKind};
 pub use tool::{AGENT_ENV, Caller, CancelToken, CliRunMode, Ctx, Effects, Progress, Requires, ToolOutput, ToolSpec, Toolset, agent_env_value, cli_run_mode};

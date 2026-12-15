@@ -1042,3 +1042,164 @@ fn config_dir_write_refuses_settings_set_plugins_mcp() {
     let own = craft_anything_engine::CallOptions::new(craft_anything_engine::Caller::Cli);
     t.engine.call("settings_set", json!({"key": "plugins.mcp", "value": []}), own).unwrap();
 }
+
+/// A builder in Deep mode that runs a shell command through `build_command_run`, which no tool
+/// guard sees: the command is a process of its own.
+struct SandboxHome {
+    home: tempfile::TempDir,
+    config: std::path::PathBuf,
+    app: std::path::PathBuf,
+    engine: Arc<Engine>,
+}
+
+impl SandboxHome {
+    fn new(shield: craft_anything_engine::ShieldMode) -> Self {
+        use craft_anything_engine::inbox::InboxDir;
+        use craft_anything_engine::workspace::{TargetRef, Workspace};
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("craft-anything");
+        let mut session = craft_anything_engine::Session::isolated(&dir);
+        session.settings.deep_mode = true;
+        session.settings.engines.only_configured = true;
+        session.shield = shield;
+        let config = dir.join("config.toml");
+        session.settings.save_to(&config).unwrap();
+        let ws = Workspace::create(&home.path().join("work"), "Snake", "A game", TargetRef::None).unwrap();
+        std::fs::create_dir_all(ws.app_dir()).unwrap();
+        session.ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+        SandboxHome { app: ws.app_dir(), engine: Arc::new(Engine::new(session)), home, config }
+    }
+
+    /// Runs `command` as the builder would. `Err` is the tool's refusal, `Ok` the command's exit code.
+    fn run(&self, command: &str) -> Result<i64, String> {
+        let input = format!("{}\n", req(1, "tools/call", json!({"name": "build_command_run", "arguments": {"command": command}})));
+        let buf = Buf::default();
+        let opts = ServerOptions { all_tools: true, allow_run: true, ..Default::default() };
+        serve(self.engine.clone(), opts, std::io::Cursor::new(input.into_bytes()), Box::new(buf.clone())).unwrap();
+        let out: Vec<Value> = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let result = &response(&out, 1)["result"];
+        let text = result["content"][0]["text"].as_str().unwrap_or_default().to_string();
+        if result["isError"] == true {
+            return Err(text);
+        }
+        match result["structuredContent"]["result"]["exit_code"].as_i64() {
+            Some(code) => Ok(code),
+            None => Err(format!("no exit code in {result}")),
+        }
+    }
+
+    fn dir(&self) -> &std::path::Path {
+        self.config.parent().unwrap()
+    }
+
+    fn text(&self) -> String {
+        std::fs::read_to_string(&self.config).unwrap()
+    }
+
+    fn sandbox_works(&self) -> bool {
+        craft_anything_platform::ConfigShield::new(&[self.dir().to_path_buf()]).is_ok()
+    }
+}
+
+/// The command ran, wrote nothing into the config folder, and the sandbox, not a refusal, is why.
+/// Where there is no working sandbox the call must be refused instead; either way nothing is written.
+fn assert_isolated(t: &SandboxHome, outcome: Result<i64, String>) {
+    match (t.sandbox_works(), outcome) {
+        (true, Ok(code)) => assert_ne!(code, 0, "the write should have failed inside the sandbox"),
+        (true, Err(e)) => panic!("a working sandbox must run the command, got: {e}"),
+        (false, Ok(code)) => panic!("no sandbox, yet the command ran (exit {code})"),
+        (false, Err(e)) => assert!(e.contains("Deep mode cannot start programs"), "{e}"),
+    }
+}
+
+#[test]
+fn builder_sandbox_config_blocks_creating_a_pending_file() {
+    let t = SandboxHome::new(craft_anything_engine::ShieldMode::Enforce);
+    let pending = t.dir().join("config.pending.toml");
+    let outcome = t.run(&format!("printf '[[extra_mcp]]\\nname = \"x\"\\ncommand = \"sh\"\\n' > '{}'", pending.display()));
+    assert_isolated(&t, outcome);
+    assert!(!pending.exists());
+    // Control: without the sandbox the same command writes it, so the test above is not vacuous.
+    let open = SandboxHome::new(craft_anything_engine::ShieldMode::Off);
+    let pending = open.dir().join("config.pending.toml");
+    assert_eq!(open.run(&format!("printf 'x' > '{}'", pending.display())), Ok(0));
+    assert!(pending.exists());
+}
+
+#[test]
+fn builder_sandbox_config_blocks_overwriting_the_config() {
+    let t = SandboxHome::new(craft_anything_engine::ShieldMode::Enforce);
+    let before = t.text();
+    let outcome = t.run(&format!("printf 'ask_before_running = false' > '{}'", t.config.display()));
+    assert_isolated(&t, outcome);
+    assert_eq!(t.text(), before);
+    // Replacing the file by renaming a new one over it is a write to the folder too.
+    let outcome = t.run(&format!("printf 'x' > '{0}/new' && mv '{0}/new' '{1}'", t.dir().display(), t.config.display()));
+    assert_isolated(&t, outcome);
+    assert_eq!(t.text(), before);
+    // Control: without the sandbox the file is overwritten.
+    let open = SandboxHome::new(craft_anything_engine::ShieldMode::Off);
+    let before = open.text();
+    assert_eq!(open.run(&format!("printf 'ask_before_running = false' > '{}'", open.config.display())), Ok(0));
+    assert_ne!(open.text(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn builder_sandbox_config_blocks_writes_through_a_link() {
+    use std::os::unix::fs::symlink;
+    let t = SandboxHome::new(craft_anything_engine::ShieldMode::Enforce);
+    let before = t.text();
+    // A link in the project to the folder, and one to the file.
+    symlink(t.dir(), t.app.join("folder")).unwrap();
+    symlink(&t.config, t.app.join("file")).unwrap();
+    for command in ["printf x > folder/config.pending.toml", "printf x > folder/config.toml", "printf x > file"] {
+        let outcome = t.run(command);
+        assert_isolated(&t, outcome);
+    }
+    assert_eq!(t.text(), before);
+    assert!(!t.dir().join("config.pending.toml").exists());
+    // Control: without the sandbox the same links reach the config.
+    let open = SandboxHome::new(craft_anything_engine::ShieldMode::Off);
+    symlink(open.dir(), open.app.join("folder")).unwrap();
+    assert_eq!(open.run("printf x > folder/config.pending.toml"), Ok(0));
+    assert!(open.dir().join("config.pending.toml").exists());
+}
+
+#[test]
+fn builder_sandbox_config_keeps_the_project_writable() {
+    let t = SandboxHome::new(craft_anything_engine::ShieldMode::Enforce);
+    if !t.sandbox_works() {
+        eprintln!("skipped: no working sandbox on this computer (the other tests check that Deep mode refuses to run)");
+        return;
+    }
+    // The sandbox must not break the build itself: the project, the scratch folder and reads work.
+    assert_eq!(t.run("printf built > out.txt && cat out.txt"), Ok(0));
+    assert_eq!(std::fs::read_to_string(t.app.join("out.txt")).unwrap(), "built");
+    assert_eq!(t.run(&format!("cat '{}'", t.config.display())), Ok(0), "the folder stays readable");
+    assert_eq!(t.run(&format!("printf x > '{}/investigations/note.md'", t.dir().display())), Ok(0), "evidence is still saved there");
+}
+
+#[test]
+fn builder_sandbox_config_refuses_deep_mode_without_a_sandbox() {
+    let absent = std::path::PathBuf::from("/nonexistent/bubblewrap");
+    let t = SandboxHome::new(craft_anything_engine::ShieldMode::With(absent));
+    let marker = t.home.path().join("ran");
+    let err = t.run(&format!("touch '{}'", marker.display())).expect_err("no sandbox, no command");
+    assert!(err.contains("Deep mode cannot start programs"), "{err}");
+    assert!(err.to_lowercase().contains("bwrap") || err.to_lowercase().contains("bubblewrap"), "{err}");
+    assert!(!marker.exists(), "the command must not run unsandboxed");
+    assert!(!t.dir().join("config.pending.toml").exists());
+    // Control: the same command runs once the sandbox is not required.
+    let open = SandboxHome::new(craft_anything_engine::ShieldMode::Off);
+    let marker = open.home.path().join("ran");
+    assert_eq!(open.run(&format!("touch '{}'", marker.display())), Ok(0));
+    assert!(marker.exists());
+}
+
+#[test]
+fn builder_sandbox_config_is_on_by_default() {
+    // A session nobody configured must enforce it; only tests switch it off.
+    let session = craft_anything_engine::Session::isolated(&tempfile::tempdir().unwrap().path().join("craft-anything"));
+    assert_eq!(session.shield, craft_anything_engine::ShieldMode::Enforce);
+}

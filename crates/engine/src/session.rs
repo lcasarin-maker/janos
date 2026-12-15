@@ -108,6 +108,49 @@ pub struct Session {
     /// reads this process's environment. Tests give one ([`crate::testing::session`]) so they
     /// don't depend on this computer's Cargo home or `CARGO_TARGET_DIR`.
     pub cargo_env: Option<crate::outputs::CargoEnv>,
+    /// How programs the builder starts are kept away from the config folder in Deep mode
+    /// ([`Session::builder_shield`]). The default always shields; only tests change it.
+    pub shield: ShieldMode,
+}
+
+/// Whether programs started for the builder in Deep mode run inside the sandbox that keeps the
+/// operator's config folder read-only ([`craft_anything_platform::ConfigShield`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum ShieldMode {
+    /// Use the system's `bwrap`; refuse to start anything when it can't be used.
+    #[default]
+    Enforce,
+    /// Use this `bwrap` instead of the system's: for tests of a missing or broken sandbox.
+    With(std::path::PathBuf),
+    /// No sandbox. For tests that run on machines without user namespaces; the app never sets it.
+    Off,
+}
+
+impl Session {
+    /// The sandbox for a program the builder starts, or `None` in Clean room (the builder runs
+    /// nothing outside the engine's own tools there, and Deep mode is where its commands can
+    /// reach the config folder). Fails, and so refuses the program, when the sandbox can't start:
+    /// there is no unsandboxed fallback. `writable` are folders the program may change even when
+    /// they sit inside the config folder (the workspace it builds in).
+    pub fn builder_shield(&self, writable: &[&std::path::Path]) -> Result<Option<craft_anything_platform::ConfigShield>, craft_anything_evidence::ToolError> {
+        use craft_anything_platform::ConfigShield;
+        if self.clean_room() || self.shield == ShieldMode::Off {
+            return Ok(None);
+        }
+        let mut dirs = vec![self.config_dir()];
+        let usual = crate::settings::config_dir();
+        if !dirs.contains(&usual) {
+            dirs.push(usual);
+        }
+        let mut shield = match &self.shield {
+            ShieldMode::With(bwrap) => ConfigShield::with_bwrap(&dirs, bwrap)?,
+            _ => ConfigShield::new(&dirs)?,
+        };
+        for path in writable {
+            shield = shield.writable(path)?;
+        }
+        Ok(Some(shield))
+    }
 }
 
 impl Session {
@@ -139,7 +182,8 @@ impl Session {
     /// settings, plugins and asset providers, nothing open, and this session's mode, kept for the
     /// whole run.
     pub fn for_a_run(&self) -> Session {
-        let mut run = Session { config_dir: self.config_dir.clone(), deep_for_run: Some(!self.clean_room()), ..Default::default() };
+        let mut run =
+            Session { config_dir: self.config_dir.clone(), deep_for_run: Some(!self.clean_room()), shield: self.shield.clone(), ..Default::default() };
         run.follow(self);
         run
     }

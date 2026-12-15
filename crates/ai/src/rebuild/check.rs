@@ -16,8 +16,12 @@ fn run_in(app: &Path, prog: &Path, args: &[String], minutes: u64, stop: &CheckSt
     // zero deadline is seen and count as passed.
     stop.check()?;
     let s = stop.clone();
+    let mut process = craft_anything_platform::Process::new(prog);
+    if let Some(shield) = stop.shield() {
+        process = process.shielded(shield.clone());
+    }
     env.iter()
-        .fold(craft_anything_platform::Process::new(prog), |p, (k, v)| p.env(k, v))
+        .fold(process, |p, (k, v)| p.env(k, v))
         .args(args)
         .cwd(app)
         .timeout(timeout)

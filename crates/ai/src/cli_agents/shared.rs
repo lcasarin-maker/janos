@@ -147,6 +147,7 @@ fn prepare(engine: &Engine, keys: &crate::KeyStore, entry: &BackendEntry, beginn
     let mut spec = CliSpec::new(entry.config.clone(), entry.options.clone(), beginner, Some(project));
     spec.targets = targets;
     spec.deep = !session.clean_room();
+    spec.shield = session.builder_shield(&spec.project.iter().map(|p| p.as_path()).collect::<Vec<_>>());
     spec.logs = Some(crate::failure_log::dir_in(&session.config_dir()));
     spec.key = acp::key_for(keys, &spec.config.model, &spec.config.name, spec.config.kind);
     spec.cost_totals = Some(crate::cli_agents::claude_cost::path_in(&session.config_dir()));

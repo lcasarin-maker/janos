@@ -976,6 +976,11 @@ pub struct CliSpec {
     pub cost_totals: Option<PathBuf>,
     /// Additional MCP servers configured on the project, passed alongside `craft-anything`.
     pub extra_mcp: Vec<ExtraMcpServer>,
+    /// What keeps the agent's own process, and everything it starts, from writing the operator's
+    /// config folder ([`craft_anything_engine::Session::builder_shield`]). `Ok(None)` is no
+    /// shield (Clean room, or a test session); an error is a refusal, reported before any
+    /// process starts.
+    pub shield: Result<Option<craft_anything_platform::ConfigShield>, craft_anything_evidence::ToolError>,
 }
 
 /// What a building run needs besides the working folder.
@@ -1029,7 +1034,14 @@ impl CliSpec {
             question: false,
             key: None,
             extra_mcp: Vec::new(),
+            shield: Ok(None),
         }
+    }
+
+    /// Run the agent under `shield`, or refuse to run it at all when the shield could not be made.
+    pub fn with_shield(mut self, shield: Result<Option<craft_anything_platform::ConfigShield>, craft_anything_evidence::ToolError>) -> Self {
+        self.shield = shield;
+        self
     }
 }
 
@@ -1098,6 +1110,7 @@ fn acp_for(spec: &CliSpec) -> Option<AcpConversation> {
             .with_preamble(preamble)
             .with_logs(spec.logs.clone())
             .with_auth(auth)
+            .with_shield(spec.shield.clone())
             .with_deep(spec.deep),
     )
 }
@@ -1313,6 +1326,14 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
         }
     };
     let remote = spec.config.ssh_host.clone().filter(|h| !h.trim().is_empty());
+    // A shield that could not be made is refused before anything starts: the agent never runs
+    // here without the protection it was asked to run under.
+    if remote.is_none()
+        && let Err(e) = &spec.shield
+    {
+        let _ = tx.send(AgentEvent::Error { message: e.message.clone(), remediation: e.remediation.clone(), log: None });
+        return nothing_done(&name);
+    }
     // A folder chosen for it is on the computer it runs on: on another one, it's set below.
     let mut adapter = match remote {
         None => spec.adapters.for_backend(&agent, &spec.options),
@@ -1504,6 +1525,11 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
         .args(&argv)
         .timeout(Duration::from_secs(spec.options.timeout_secs.unwrap_or(turn)))
         .idle_timeout(Duration::from_secs(quiet));
+    if remote.is_none()
+        && let Ok(Some(shield)) = &spec.shield
+    {
+        proc = proc.shielded(shield.clone());
+    }
     for (k, v) in &env {
         proc = proc.env(k, v.as_str());
     }

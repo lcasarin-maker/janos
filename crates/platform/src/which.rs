@@ -48,7 +48,7 @@ const USUAL_HOME_DIRS: &[&str] = &[];
 const USUAL_DIRS: &[&str] = &[r"C:\Program Files\WinGet\Links", r"C:\Program Files\nodejs"];
 #[cfg(not(any(unix, windows)))]
 const USUAL_DIRS: &[&str] = &[];
-const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+pub(crate) const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
 /// `PATH` plus the usual folders for command-line programs, after it so the person's own order
 /// wins. An app opened from the Dock or a desktop launcher gets the system's short `PATH`, not the

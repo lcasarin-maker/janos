@@ -716,6 +716,9 @@ pub struct AcpConversation {
     validation_error: Option<craft_anything_evidence::ToolError>,
     /// An access mode this agent cannot hold. Cleared for model-list discovery, which sends no prompt.
     access_error: Option<craft_anything_evidence::ToolError>,
+    /// Keeps the agent and what it starts from writing the operator's config folder. A refusal
+    /// stops the conversation before a process starts.
+    shield: Result<Option<craft_anything_platform::ConfigShield>, craft_anything_evidence::ToolError>,
     /// Copied onto the core when the process starts, and applied before the session is ready.
     session_config: Vec<(String, String)>,
     /// The backend's stored key and its `authMethods` id, for an agent that asks the host to
@@ -790,6 +793,12 @@ impl AcpConversation {
     /// through the usual events without launching a process or changing the person's settings.
     pub fn with_validation(mut self, result: Result<(), craft_anything_evidence::ToolError>) -> Self {
         self.validation_error = result.err();
+        self
+    }
+
+    /// Run the agent under `shield`, or refuse to start it when the shield could not be made.
+    pub fn with_shield(mut self, shield: Result<Option<craft_anything_platform::ConfigShield>, craft_anything_evidence::ToolError>) -> Self {
+        self.shield = shield;
         self
     }
 
@@ -870,6 +879,7 @@ impl AcpConversation {
             question: false,
             validation_error: None,
             access_error: None,
+            shield: Ok(None),
             session_config: Vec::new(),
             auth: None,
             deep: false,
@@ -891,6 +901,7 @@ impl AcpConversation {
         if let Some(error) = self.validation_error.clone().or_else(|| self.access_error.clone()) {
             return Err(error);
         }
+        let shield = self.shield.clone()?;
         let name = display_for(&self.agent);
         let resume = self.lock().as_ref().and_then(|s| s.core.session_id()).or_else(|| self.resume.clone());
         let mut core = AcpCore::new(&self.backend, &self.agent, &name, self.cwd.clone(), self.mcp.clone(), resume).with_auth(self.auth.clone());
@@ -905,9 +916,11 @@ impl AcpConversation {
         let (shared, tx, busy) = (self.shared.clone(), self.tx.clone(), self.busy.clone());
         let shared_err = self.shared.clone();
         let tx_err = tx.clone();
-        let mut proc = self
-            .adapter
-            .process(&self.program)
+        let mut proc = self.adapter.process(&self.program);
+        if let Some(shield) = shield {
+            proc = proc.shielded(shield);
+        }
+        let mut proc = proc
             .args(&self.args)
             .cwd(&self.cwd)
             // Our own CLI, started from inside the agent, calls tools as an agent (not the person),
