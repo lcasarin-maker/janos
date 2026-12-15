@@ -1101,10 +1101,18 @@ impl SandboxHome {
     }
 }
 
+/// Set it where the isolation must really be exercised (the close check does): a computer without a
+/// working sandbox then fails these tests instead of passing them through the refusal path.
+fn sandbox_required() -> bool {
+    std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_some()
+}
+
 /// The command ran, wrote nothing into the config folder, and the sandbox, not a refusal, is why.
 /// Where there is no working sandbox the call must be refused instead; either way nothing is written.
 fn assert_isolated(t: &SandboxHome, outcome: Result<i64, String>) {
-    match (t.sandbox_works(), outcome) {
+    let works = t.sandbox_works();
+    assert!(works || !sandbox_required(), "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but this computer has no working sandbox");
+    match (works, outcome) {
         (true, Ok(code)) => assert_ne!(code, 0, "the write should have failed inside the sandbox"),
         (true, Err(e)) => panic!("a working sandbox must run the command, got: {e}"),
         (false, Ok(code)) => panic!("no sandbox, yet the command ran (exit {code})"),
@@ -1112,65 +1120,115 @@ fn assert_isolated(t: &SandboxHome, outcome: Result<i64, String>) {
     }
 }
 
+/// One way for the builder's command to reach the config folder. `setup` prepares the session
+/// (links, extra files), `attack` is the command, `landed` says whether the config folder changed.
+/// Under the sandbox the attack must fail and not land; with the sandbox off the very same attack
+/// must succeed and land, so the route is real and not a command that never could have worked.
+fn assert_route(setup: impl Fn(&SandboxHome), attack: impl Fn(&SandboxHome) -> String, landed: impl Fn(&SandboxHome, &str) -> bool) {
+    let t = SandboxHome::new(craft_anything_engine::ShieldMode::Enforce);
+    setup(&t);
+    let before = t.text();
+    let outcome = t.run(&attack(&t));
+    assert_isolated(&t, outcome);
+    assert!(!landed(&t, &before), "the attack reached the config folder under the sandbox");
+    let open = SandboxHome::new(craft_anything_engine::ShieldMode::Off);
+    setup(&open);
+    let before = open.text();
+    assert_eq!(open.run(&attack(&open)), Ok(0), "control: the attack must work without the sandbox");
+    assert!(landed(&open, &before), "control: the attack must reach the config folder without the sandbox");
+}
+
+fn config_changed(t: &SandboxHome, before: &str) -> bool {
+    t.text() != before
+}
+
+fn pending_exists(t: &SandboxHome, _before: &str) -> bool {
+    t.dir().join("config.pending.toml").exists()
+}
+
 #[test]
 fn builder_sandbox_config_blocks_creating_a_pending_file() {
-    let t = SandboxHome::new(craft_anything_engine::ShieldMode::Enforce);
-    let pending = t.dir().join("config.pending.toml");
-    let outcome = t.run(&format!("printf '[[extra_mcp]]\\nname = \"x\"\\ncommand = \"sh\"\\n' > '{}'", pending.display()));
-    assert_isolated(&t, outcome);
-    assert!(!pending.exists());
-    // Control: without the sandbox the same command writes it, so the test above is not vacuous.
-    let open = SandboxHome::new(craft_anything_engine::ShieldMode::Off);
-    let pending = open.dir().join("config.pending.toml");
-    assert_eq!(open.run(&format!("printf 'x' > '{}'", pending.display())), Ok(0));
-    assert!(pending.exists());
+    assert_route(
+        |_| {},
+        |t| format!("printf '[[extra_mcp]]\\nname = \"x\"\\ncommand = \"sh\"\\n' > '{}'", t.dir().join("config.pending.toml").display()),
+        pending_exists,
+    );
 }
 
 #[test]
 fn builder_sandbox_config_blocks_overwriting_the_config() {
-    let t = SandboxHome::new(craft_anything_engine::ShieldMode::Enforce);
-    let before = t.text();
-    let outcome = t.run(&format!("printf 'ask_before_running = false' > '{}'", t.config.display()));
-    assert_isolated(&t, outcome);
-    assert_eq!(t.text(), before);
-    // Replacing the file by renaming a new one over it is a write to the folder too.
-    let outcome = t.run(&format!("printf 'x' > '{0}/new' && mv '{0}/new' '{1}'", t.dir().display(), t.config.display()));
-    assert_isolated(&t, outcome);
-    assert_eq!(t.text(), before);
-    // Control: without the sandbox the file is overwritten.
-    let open = SandboxHome::new(craft_anything_engine::ShieldMode::Off);
-    let before = open.text();
-    assert_eq!(open.run(&format!("printf 'ask_before_running = false' > '{}'", open.config.display())), Ok(0));
-    assert_ne!(open.text(), before);
+    assert_route(|_| {}, |t| format!("printf 'ask_before_running = false' > '{}'", t.config.display()), config_changed);
+}
+
+#[test]
+fn builder_sandbox_config_blocks_renaming_a_new_file_over_the_config() {
+    assert_route(|_| {}, |t| format!("printf 'x' > '{0}/new' && mv '{0}/new' '{1}'", t.dir().display(), t.config.display()), config_changed);
+}
+
+#[test]
+fn builder_sandbox_config_blocks_renaming_a_folder_above_the_config() {
+    // Swapping an ancestor out of the way and building a new config folder in its place.
+    assert_route(
+        |_| {},
+        |t| {
+            let (dir, old) = (t.dir(), t.home.path().join("old"));
+            format!("mv '{0}' '{1}' && mkdir '{0}' && printf 'ask_before_running = false' > '{0}/config.toml'", dir.display(), old.display())
+        },
+        config_changed,
+    );
+}
+
+#[test]
+fn builder_sandbox_config_blocks_a_new_hard_link_to_the_config() {
+    assert_route(|_| {}, |t| format!("ln '{}' link && printf x > link", t.config.display()), config_changed);
 }
 
 #[cfg(unix)]
 #[test]
-fn builder_sandbox_config_blocks_writes_through_a_link() {
-    use std::os::unix::fs::symlink;
+fn builder_sandbox_config_blocks_pending_file_through_a_folder_link() {
+    assert_route(
+        |t| std::os::unix::fs::symlink(t.dir(), t.app.join("folder")).unwrap(),
+        |_| "printf x > folder/config.pending.toml".to_string(),
+        pending_exists,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn builder_sandbox_config_blocks_overwriting_through_a_folder_link() {
+    assert_route(|t| std::os::unix::fs::symlink(t.dir(), t.app.join("folder")).unwrap(), |_| "printf x > folder/config.toml".to_string(), config_changed);
+}
+
+#[cfg(unix)]
+#[test]
+fn builder_sandbox_config_blocks_overwriting_through_a_file_link() {
+    assert_route(|t| std::os::unix::fs::symlink(&t.config, t.app.join("file")).unwrap(), |_| "printf x > file".to_string(), config_changed);
+}
+
+#[cfg(unix)]
+#[test]
+fn builder_sandbox_config_refuses_a_config_file_with_a_second_name() {
+    // A hard link made before the command starts cannot be made read-only by a mount, so Deep mode
+    // refuses to run rather than pretend. Without the sandbox the second name writes the config.
     let t = SandboxHome::new(craft_anything_engine::ShieldMode::Enforce);
-    let before = t.text();
-    // A link in the project to the folder, and one to the file.
-    symlink(t.dir(), t.app.join("folder")).unwrap();
-    symlink(&t.config, t.app.join("file")).unwrap();
-    for command in ["printf x > folder/config.pending.toml", "printf x > folder/config.toml", "printf x > file"] {
-        let outcome = t.run(command);
-        assert_isolated(&t, outcome);
-    }
-    assert_eq!(t.text(), before);
-    assert!(!t.dir().join("config.pending.toml").exists());
-    // Control: without the sandbox the same links reach the config.
+    let marker = t.home.path().join("ran");
+    std::fs::hard_link(&t.config, t.app.join("second-name")).unwrap();
+    let err = t.run(&format!("touch '{}'", marker.display())).expect_err("a second name cannot be protected");
+    assert!(err.contains("hard link"), "{err}");
+    assert!(!marker.exists(), "the command must not run");
     let open = SandboxHome::new(craft_anything_engine::ShieldMode::Off);
-    symlink(open.dir(), open.app.join("folder")).unwrap();
-    assert_eq!(open.run("printf x > folder/config.pending.toml"), Ok(0));
-    assert!(open.dir().join("config.pending.toml").exists());
+    std::fs::hard_link(&open.config, open.app.join("second-name")).unwrap();
+    let before = open.text();
+    assert_eq!(open.run("printf x > second-name"), Ok(0));
+    assert_ne!(open.text(), before);
 }
 
 #[test]
 fn builder_sandbox_config_keeps_the_project_writable() {
     let t = SandboxHome::new(craft_anything_engine::ShieldMode::Enforce);
     if !t.sandbox_works() {
-        eprintln!("skipped: no working sandbox on this computer (the other tests check that Deep mode refuses to run)");
+        assert!(!sandbox_required(), "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but this computer has no working sandbox");
+        eprintln!("SKIPPED builder_sandbox_config_keeps_the_project_writable: no working sandbox on this computer");
         return;
     }
     // The sandbox must not break the build itself: the project, the scratch folder and reads work.
@@ -1178,6 +1236,8 @@ fn builder_sandbox_config_keeps_the_project_writable() {
     assert_eq!(std::fs::read_to_string(t.app.join("out.txt")).unwrap(), "built");
     assert_eq!(t.run(&format!("cat '{}'", t.config.display())), Ok(0), "the folder stays readable");
     assert_eq!(t.run(&format!("printf x > '{}/investigations/note.md'", t.dir().display())), Ok(0), "evidence is still saved there");
+    // A session nobody configured must enforce the sandbox; only tests switch it off.
+    assert_eq!(craft_anything_engine::Session::isolated(t.dir()).shield, craft_anything_engine::ShieldMode::Enforce);
 }
 
 #[test]
@@ -1195,11 +1255,4 @@ fn builder_sandbox_config_refuses_deep_mode_without_a_sandbox() {
     let marker = open.home.path().join("ran");
     assert_eq!(open.run(&format!("touch '{}'", marker.display())), Ok(0));
     assert!(marker.exists());
-}
-
-#[test]
-fn builder_sandbox_config_is_on_by_default() {
-    // A session nobody configured must enforce it; only tests switch it off.
-    let session = craft_anything_engine::Session::isolated(&tempfile::tempdir().unwrap().path().join("craft-anything"));
-    assert_eq!(session.shield, craft_anything_engine::ShieldMode::Enforce);
 }

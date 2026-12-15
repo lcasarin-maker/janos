@@ -336,7 +336,8 @@ impl Process {
         // What's left of the limit to enforce; messages still name the limit as configured.
         let budget = if self.behind { self.wall.saturating_sub(warmup.elapsed()) } else { self.wall };
         let (program, lead) = crate::which::launch_target(&self.program);
-        let (program, lead) = match &self.shield {
+        // The shield set on this process wins; otherwise the one the calling thread runs under.
+        let (program, lead) = match self.shield.clone().or_else(crate::sandbox::ambient) {
             Some(shield) => shield.wrap(&program, &lead),
             None => (program, lead),
         };

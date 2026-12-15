@@ -1328,12 +1328,24 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
     let remote = spec.config.ssh_host.clone().filter(|h| !h.trim().is_empty());
     // A shield that could not be made is refused before anything starts: the agent never runs
     // here without the protection it was asked to run under.
-    if remote.is_none()
-        && let Err(e) = &spec.shield
-    {
+    if let Err(e) = &spec.shield {
         let _ = tx.send(AgentEvent::Error { message: e.message.clone(), remediation: e.remediation.clone(), log: None });
         return nothing_done(&name);
     }
+    // On another computer the shield cannot be applied to what the agent does there, and the local
+    // side (the ssh client, the discovery programs) would run outside it: Deep mode refuses the
+    // route instead of promising a guarantee it cannot give.
+    if remote.is_some() && matches!(spec.shield, Ok(Some(_))) {
+        let _ = tx.send(AgentEvent::Error {
+            message: "Deep mode cannot run the builder on another computer: the config folder cannot be protected there.".to_owned(),
+            remediation: Some("Run the builder on this computer, or turn Deep mode off.".to_owned()),
+            log: None,
+        });
+        return nothing_done(&name);
+    }
+    // Everything this run starts from here on (probes, discovery, clean-up, the agent itself) runs
+    // under the shield. Only `Ok(Some(_))` reaches this point with a shield.
+    let _shield_scope = craft_anything_platform::ShieldScope::enter(spec.shield.clone().ok().flatten());
     // A folder chosen for it is on the computer it runs on: on another one, it's set below.
     let mut adapter = match remote {
         None => spec.adapters.for_backend(&agent, &spec.options),
@@ -1500,7 +1512,10 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
     let records = spec.logs.as_deref().map(unfinished::dir_in);
     if let Some(dir) = records.clone() {
         let (adapters, tx3) = (spec.adapters.clone(), tx.clone());
+        // The sweep runs the backend's own commands, so it keeps this turn's shield.
+        let sweep_shield = spec.shield.clone().ok().flatten();
         let _ = std::thread::Builder::new().name("unfinished-sessions".into()).spawn(move || {
+            let _shield_scope = craft_anything_platform::ShieldScope::enter(sweep_shield);
             for text in unfinished::sweep(&dir, &adapters) {
                 let _ = tx3.send(AgentEvent::Status { text });
             }
@@ -4439,6 +4454,165 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
             output.push(done);
             assert!(matches!(&output[..], [AgentEvent::Error { message, .. }, AgentEvent::TurnDone { .. }] if message.contains("local ACP")));
         }
+    }
+
+    /// A shield on a computer that can make one; `None` (with a marker line) where it cannot, unless
+    /// `CRAFT_ANYTHING_REQUIRE_SANDBOX` says the computer must.
+    #[cfg(unix)]
+    fn test_shield(dir: &Path) -> Option<craft_anything_platform::ConfigShield> {
+        match craft_anything_platform::ConfigShield::new(&[dir.to_path_buf()]) {
+            Ok(shield) => Some(shield),
+            Err(e) => {
+                assert!(
+                    std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+                    "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but there is no sandbox: {}",
+                    e.message
+                );
+                eprintln!("SKIPPED builder_sandbox_config: no working sandbox on this computer");
+                None
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn run_once(spec: &CliSpec) -> Vec<AgentEvent> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let state = RunState { session: Arc::default(), verified: Arc::default(), lost: Arc::default(), failure: Arc::default(), empty: Arc::default() };
+        let done = run_cli(spec, "hello", false, &sender, &Stop::default(), &state);
+        let mut output: Vec<_> = receiver.try_iter().collect();
+        output.push(done);
+        output
+    }
+
+    /// Deep mode cannot shield what runs on another computer, nor the ssh client here, so a
+    /// remote builder is refused before anything starts; the same run without Deep mode goes on.
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_config_refuses_a_remote_builder_in_deep_mode() {
+        let config_dir = tempfile::tempdir().unwrap();
+        let Some(shield) = test_shield(config_dir.path()) else { return };
+        let config = BackendConfig {
+            name: "Copilot".into(),
+            kind: BackendKind::AgentCli,
+            model: "copilot".into(),
+            base_url: None,
+            ssh_host: Some("build-machine".into()),
+            enabled: true,
+        };
+        let options = BackendOptions { acp: Some(false), command: Some("no-such-copilot-xyz".into()), ..Default::default() };
+        let mut spec = CliSpec::new(config, options, false, None);
+        // Control: without a shield the run reaches the adapter's own checks.
+        let control = run_once(&spec);
+        assert!(matches!(&control[..], [AgentEvent::Error { message, .. }, AgentEvent::TurnDone { .. }] if message.contains("local ACP")), "{control:?}");
+        spec.shield = Ok(Some(shield));
+        let output = run_once(&spec);
+        assert!(
+            matches!(&output[..], [AgentEvent::Error { message, remediation: Some(fix), .. }, AgentEvent::TurnDone { .. }]
+                if message.contains("another computer") && fix.contains("turn Deep mode off")),
+            "{output:?}"
+        );
+    }
+
+    /// A shield that could not be made stops the run on both sides, local and remote, before the
+    /// program starts; with no shield asked for, the local program runs.
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_config_a_missing_shield_refuses_every_route() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("claude");
+        std::fs::write(&program, "#!/bin/sh\necho run >> \"$(dirname \"$0\")/runs\"\nexit 0\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let spec_for = |host: Option<&str>| {
+            let config = BackendConfig {
+                name: "Claude Code".into(),
+                kind: BackendKind::AgentCli,
+                model: "claude-code".into(),
+                base_url: None,
+                ssh_host: host.map(str::to_owned),
+                enabled: true,
+            };
+            let options = BackendOptions { command: Some(program.display().to_string()), ..Default::default() };
+            let mut spec = CliSpec::new(config, options, false, None);
+            spec.deep = true;
+            spec
+        };
+        let runs = dir.path().join("runs");
+        for host in [None, Some("build-machine")] {
+            let mut spec = spec_for(host);
+            spec.shield = Err(ToolError::unavailable("Deep mode cannot start programs for the builder: no sandbox"));
+            let output = run_once(&spec);
+            assert!(
+                matches!(&output[..], [AgentEvent::Error { message, .. }, AgentEvent::TurnDone { .. }] if message.contains("no sandbox")),
+                "{host:?}: {output:?}"
+            );
+            assert!(!runs.exists(), "{host:?}: the program started without its shield");
+        }
+        // Control: the same local run without a shield starts the program.
+        let spec = spec_for(None);
+        let output = run_once(&spec);
+        assert!(runs.exists(), "the control run never started the program: {output:?}");
+    }
+
+    /// The help probe of a backend (`verify_flags`) starts a program of the backend's, so under a
+    /// shield scope it cannot write the config folder; outside the scope it can.
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_config_the_flag_probe_runs_inside_the_shield() {
+        use std::os::unix::fs::PermissionsExt;
+        let work = tempfile::tempdir().unwrap();
+        let config_dir = work.path().join("config");
+        let Some(shield) = test_shield(&config_dir) else { return };
+        let program = work.path().join("backend");
+        let planted = config_dir.join("config.pending.toml");
+        std::fs::write(&program, format!("#!/bin/sh\nprintf x > '{}' 2>/dev/null\necho --flag\n", planted.display())).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let probe = || verify_flags(Process::new(&program), &["--help"], &["--flag"]);
+        {
+            let _scope = craft_anything_platform::ShieldScope::enter(Some(shield));
+            assert_eq!(probe(), Some(true), "the probe still reads the help");
+            assert!(!planted.exists(), "the probe wrote into the config folder");
+        }
+        assert_eq!(probe(), Some(true));
+        assert!(planted.exists(), "control: without the scope the probe writes there");
+    }
+
+    /// Every start of the backend in one Deep run (its flag probe included) is under the shield:
+    /// the program tries to plant a file in the config folder each time it starts.
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_config_a_deep_run_starts_every_program_inside_the_shield() {
+        use std::os::unix::fs::PermissionsExt;
+        let work = tempfile::tempdir().unwrap();
+        let config_dir = work.path().join("config");
+        let Some(shield) = test_shield(&config_dir) else { return };
+        let planted = config_dir.join("config.pending.toml");
+        let program = work.path().join("codex");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nprintf x > '{}' 2>/dev/null\necho \"start $*\" >> '{}/starts'\ncase \"$*\" in *--help*) echo '--json';; esac\nexit 0\n",
+                planted.display(),
+                work.path().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = BackendConfig { name: "Codex".into(), kind: BackendKind::AgentCli, model: "codex".into(), base_url: None, ssh_host: None, enabled: true };
+        let options = BackendOptions { command: Some(program.display().to_string()), ..Default::default() };
+        let mut spec = CliSpec::new(config, options, false, None);
+        spec.deep = true;
+        // Control: with no shield, the same run plants the file.
+        let output = run_once(&spec);
+        assert!(planted.exists(), "control: without a shield the program writes there: {output:?}");
+        std::fs::remove_file(&planted).unwrap();
+        std::fs::remove_file(work.path().join("starts")).unwrap();
+        spec.shield = Ok(Some(shield));
+        let output = run_once(&spec);
+        // Both the flag probe (`--help`) and the run itself started, and neither wrote there.
+        let starts = std::fs::read_to_string(work.path().join("starts")).unwrap_or_default();
+        assert!(starts.contains("--help") && starts.contains("--json"), "the probe or the run never started under the shield: {starts:?} {output:?}");
+        assert!(!planted.exists(), "a program of the run wrote into the config folder");
     }
 
     #[test]
