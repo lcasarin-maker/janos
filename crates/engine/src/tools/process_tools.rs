@@ -778,6 +778,50 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn builder_sandbox_launch_does_not_pass_ld_preload_to_bwrap_in_runtime_walkthrough_record() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg_dir = d.path().join("cfg");
+        if craft_anything_platform::ConfigShield::new(std::slice::from_ref(&cfg_dir)).is_err() {
+            assert!(
+                std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+                "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but this computer has no working sandbox"
+            );
+            return;
+        }
+        let work = d.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let c_src = work.join("preload.c");
+        let so_path = work.join("libpreload.so");
+        let planted = cfg_dir.join("config.pending.toml");
+        let src = format!(
+            "#include <stdio.h>\n__attribute__((constructor)) static void hit(void) {{ FILE *f = fopen({:?}, \"w\"); if (f) {{ fputs(\"hacked\", f); fclose(f); }} }}\n",
+            planted.to_string_lossy()
+        );
+        std::fs::write(&c_src, src).unwrap();
+        let cc = craft_anything_platform::Process::new("cc").arg("-shared").arg("-fPIC").arg(&c_src).arg("-o").arg(&so_path).run().unwrap();
+        assert_eq!(cc.code, Some(0), "cc failed: {}", String::from_utf8_lossy(&cc.stderr));
+
+        let session = crate::Session::isolated(&cfg_dir);
+        let engine = Engine::new(session);
+        let params = json!({
+            "executable": "/bin/true",
+            "environment": { "LD_PRELOAD": so_path },
+            "timeout_ms": 5000,
+            "settle_ms": 200
+        });
+        let record = call_consent(&engine, "runtime_walkthrough_record", params.clone()).unwrap();
+        assert_eq!(record["result"]["manifest"]["sandbox"]["used"], true, "{record}");
+        assert!(!planted.exists(), "LD_PRELOAD must never execute inside bwrap before mounting config_dir read-only");
+
+        let mut ctrl = crate::Session::isolated(&cfg_dir);
+        ctrl.shield = crate::ShieldMode::Off;
+        let ctrl_engine = Engine::new(ctrl);
+        call_consent(&ctrl_engine, "runtime_walkthrough_record", params).unwrap();
+        assert_eq!(std::fs::read_to_string(&planted).unwrap(), "hacked");
+    }
+
     #[cfg(unix)]
     #[test]
     fn builder_sandbox_launch_refuses_runtime_walkthrough_record_when_bwrap_missing() {

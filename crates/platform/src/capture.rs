@@ -932,6 +932,21 @@ mod unix {
             pty.openpty(size).map_err(|e| to_err("opening a pseudo-terminal", e))?
         };
 
+        let mut pre_args = pre_args;
+        if sandbox.used && !spec.env.is_empty() {
+            // Pass caller-supplied env vars inside the sandbox via `bwrap --setenv` so linker
+            // vars like `LD_PRELOAD` or `LD_AUDIT` never execute inside `bwrap` before it mounts
+            // `config_dir` read-only.
+            let insert_at = pre_args.iter().position(|arg| arg == "--").unwrap_or(pre_args.len());
+            let mut setenv_args = Vec::with_capacity(spec.env.len() * 3);
+            for (k, v) in &spec.env {
+                setenv_args.push(OsString::from("--setenv"));
+                setenv_args.push(OsString::from(k));
+                setenv_args.push(OsString::from(v));
+            }
+            pre_args.splice(insert_at..insert_at, setenv_args);
+        }
+
         let mut cmd = CommandBuilder::new(&program);
         for a in &pre_args {
             cmd.arg(a);
@@ -942,8 +957,10 @@ mod unix {
         if let Some(cwd) = &spec.cwd {
             cmd.cwd(cwd);
         }
-        for (k, v) in &spec.env {
-            cmd.env(k, v);
+        if !sandbox.used {
+            for (k, v) in &spec.env {
+                cmd.env(k, v);
+            }
         }
         cmd.env(RUN_ID_ENV, &run_id);
         cmd.env("TERM", "xterm-256color");
