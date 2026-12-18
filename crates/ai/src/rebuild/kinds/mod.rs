@@ -179,13 +179,23 @@ fn within_limit(until: Option<Instant>, now: Instant) -> Result<(), ToolError> {
 pub struct CheckStop {
     stop: CancelToken,
     until: Option<Instant>,
+    /// Keeps a Deep-mode program run away from the operator's config folder (see
+    /// [`craft_anything_platform::ConfigShield`]); `None` outside Deep mode and in tests.
+    shield: Option<craft_anything_platform::ConfigShield>,
+    /// Why no shield could be made in Deep mode: nothing starts then, [`CheckStop::check`] says why.
+    refused: Option<ToolError>,
 }
 
 impl CheckStop {
     /// A stop that also runs out at `until` (a round's time limit).
     #[cfg(all(test, unix))]
     pub(crate) fn limited(until: Instant) -> CheckStop {
-        CheckStop { stop: CancelToken::default(), until: Some(until) }
+        CheckStop { stop: CancelToken::default(), until: Some(until), ..CheckStop::default() }
+    }
+
+    /// The shield a program started for this check runs under, in Deep mode.
+    pub(crate) fn shield(&self) -> Option<&craft_anything_platform::ConfigShield> {
+        self.shield.as_ref()
     }
 
     /// The person paused or stopped the run.
@@ -210,6 +220,9 @@ impl CheckStop {
 
     /// Refuses, with the reason, when it's time to stop; for steps that can report one.
     pub fn check(&self) -> Result<(), ToolError> {
+        if let Some(e) = &self.refused {
+            return Err(e.clone());
+        }
         self.stop.check()?;
         within_limit(self.until, Instant::now())
     }
@@ -217,7 +230,7 @@ impl CheckStop {
 
 impl From<&CancelToken> for CheckStop {
     fn from(stop: &CancelToken) -> CheckStop {
-        CheckStop { stop: stop.clone(), until: None }
+        CheckStop { stop: stop.clone(), ..CheckStop::default() }
     }
 }
 
@@ -245,7 +258,11 @@ impl CheckCx<'_> {
     /// How this check's own program runs are stopped: the person's pause, and the round's time
     /// limit when it has one (see [`CheckStop`]). The clone is cheap.
     pub fn stop(&self) -> CheckStop {
-        CheckStop { stop: self.worker.stop.clone(), until: self.until }
+        let (shield, refused) = match self.worker.engine.session().builder_shield(&[self.ws.root.as_path()]) {
+            Ok(shield) => (shield, None),
+            Err(e) => (None, Some(e)),
+        };
+        CheckStop { stop: self.worker.stop.clone(), until: self.until, shield, refused }
     }
 
     /// How builds are judged (`[build]` in settings).

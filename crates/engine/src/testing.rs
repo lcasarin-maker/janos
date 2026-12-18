@@ -25,6 +25,7 @@ pub fn session() -> Session {
     s.settings.deep_mode = true;
     s.settings.engines.only_configured = true;
     s.cargo_env = Some(crate::outputs::CargoEnv::default());
+    s.shield = crate::session::ShieldMode::Off;
     s
 }
 

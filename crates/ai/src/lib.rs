@@ -676,6 +676,16 @@ impl AiHub {
         self.settings_path().parent().map(failure_log::dir_in)
     }
 
+    /// Build the config shield for local CLI probes without holding the session lock across I/O.
+    fn builder_shield(&self, writable: &[&Path]) -> Result<Option<craft_anything_platform::ConfigShield>, ToolError> {
+        if let Some(session) = self.engine.try_session() {
+            return session.builder_shield(writable);
+        }
+        let dir = self.settings_path().parent().map(Path::to_path_buf);
+        let session = craft_anything_engine::Session::for_a_run_from(Settings::load_from(&self.settings_path()), dir, None);
+        session.builder_shield(writable)
+    }
+
     /// The current AI configuration. Never blocks on a running tool: if the session is busy the
     /// saved settings file is read instead.
     pub fn config(&self) -> AiConfig {
@@ -719,7 +729,11 @@ impl AiHub {
 
     /// [`Self::detect`], with the parts of the scan that gave no answer.
     pub fn detect_report(&self) -> detect::Detection {
-        let mut report = detect::detect_report();
+        self.detect_report_in(craft_anything_platform::which::search_path())
+    }
+
+    pub(crate) fn detect_report_in(&self, search_path: Option<std::ffi::OsString>) -> detect::Detection {
+        let mut report = detect::detect_report_shielded(self.builder_shield(&[]), search_path);
         report.found = leave_out_set_up(report.found, &self.backends());
         report
     }
@@ -887,6 +901,7 @@ impl AiHub {
                 return Err(ToolError::invalid("An SSH host can't begin with a '-'.")
                     .with_remediation("Enter the computer's name or address as it is in ~/.ssh/config."));
             }
+            let _shield_scope = craft_anything_platform::ShieldScope::enter(self.builder_shield(&[])?);
             let program = crate::cli_agents::program_of(&entry.config, &entry.options)?;
             // A git server alias is never a computer that can run the agent, even when it is
             // typed rather than picked from the detected list.
@@ -988,6 +1003,10 @@ impl AiHub {
     /// For each agent app on this computer whose saved program can't be used (an update moved it,
     /// #721), the program that runs in its place. It looks at the disk and PATH: call it on a worker.
     pub fn replaced_programs(&self) -> std::collections::BTreeMap<String, String> {
+        let Ok(shield) = self.builder_shield(&[]) else {
+            return std::collections::BTreeMap::new();
+        };
+        let _shield_scope = craft_anything_platform::ShieldScope::enter(shield);
         self.config()
             .backends
             .into_iter()
@@ -1115,7 +1134,10 @@ impl AiHub {
         }
         match (e.config.kind, model_in_use(&e.config, Some(&e.options))) {
             (_, None) => Ok(Vec::new()),
-            (BackendKind::AgentCli, Some(_)) => cli_agents::adapter_for(&e.config.model).model_choices(&e.config, &e.options),
+            (BackendKind::AgentCli, Some(_)) => {
+                let _shield_scope = craft_anything_platform::ShieldScope::enter(self.builder_shield(&[])?);
+                cli_agents::adapter_for(&e.config.model).model_choices(&e.config, &e.options)
+            }
             _ => self.list_models(name),
         }
     }
@@ -1134,6 +1156,8 @@ impl AiHub {
 
     /// Model metadata from an agent's own instance; no API-provider catalogue is substituted.
     pub fn agent_models(&self, context: &ModelContext) -> Result<Vec<AgentModel>, ToolError> {
+        let writable: Vec<&Path> = context.directory.iter().map(PathBuf::as_path).collect();
+        let _shield_scope = craft_anything_platform::ShieldScope::enter(self.builder_shield(&writable)?);
         let e = &context.backend;
         cli_agents::adapter_for(&e.config.model).model_catalog(&e.config, &e.options, context.directory.as_deref(), &Stop::default())
     }
@@ -1147,7 +1171,11 @@ impl AiHub {
 
     /// Commit a picker selection only if its captured settings and project are still current.
     pub fn set_agent_selection(&self, context: &ModelContext, model: Option<&str>, thinking: Option<Effort>) -> Result<bool, ToolError> {
-        let options = cli_agents::models::select(context, model, thinking)?;
+        let options = {
+            let writable: Vec<&Path> = context.directory.iter().map(PathBuf::as_path).collect();
+            let _shield_scope = craft_anything_platform::ShieldScope::enter(self.builder_shield(&writable)?);
+            cli_agents::models::select(context, model, thinking)?
+        };
         // Re-read and compare under the same lock as the save. A long catalogue lookup must
         // not overwrite another settings change that finished while it was running.
         let mut session = self.engine.session();
@@ -1161,6 +1189,7 @@ impl AiHub {
         if !model_options::supported(&entry.config) {
             return Err(ToolError::invalid("This backend does not offer CLI model options."));
         }
+        let _shield_scope = craft_anything_platform::ShieldScope::enter(self.builder_shield(&[])?);
         cli_agents::acp_model_tuning(&entry.config, &entry.options, &Stop::default())
     }
 
@@ -1651,6 +1680,7 @@ impl AiHub {
         let name = e.config.name.as_str();
         let start = Instant::now();
         if e.config.kind == BackendKind::AgentCli {
+            let _shield_scope = craft_anything_platform::ShieldScope::enter(self.builder_shield(&[])?);
             let program = cli_agents::program_of(&e.config, &e.options)?;
             // Started as a run starts it, so an agent inside a desktop app (ZCode) runs headless.
             let probe = cli_agents::AgentAdapters::built_in().for_backend(&e.config.model, &e.options);
@@ -1721,19 +1751,40 @@ impl AiHub {
     /// For `doctor`: is each enabled backend reachable? `(name, Ok(latency ms) | Err(reason))`.
     /// Probes run in parallel; the whole check is bounded to about 12 s.
     pub fn check_reachability(&self) -> Vec<(String, Result<u64, String>)> {
+        self.check_reachability_in(None)
+    }
+
+    fn check_reachability_in(&self, search_path: Option<std::ffi::OsString>) -> Vec<(String, Result<u64, String>)> {
         let entries: Vec<BackendEntry> = self.config().enabled().cloned().collect();
+        let shield = entries.iter().any(reach_needs_shield).then(|| self.builder_shield(&[]));
         let (tx, rx) = std::sync::mpsc::channel();
+        let mut results: Vec<Option<Result<u64, String>>> = vec![None; entries.len()];
         for (i, e) in entries.iter().enumerate() {
+            let entry_shield = if reach_needs_shield(e) {
+                match &shield {
+                    Some(Ok(s)) => s.clone(),
+                    Some(Err(err)) => {
+                        if let Some(slot) = results.get_mut(i) {
+                            *slot = Some(Err(err.message.clone()));
+                        }
+                        continue;
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
             let e = e.clone();
             let key = self.keys.resolve(&e.config.name, e.config.kind);
             let tx = tx.clone();
+            let path = search_path.clone();
             let _ = std::thread::Builder::new().name("ai-reach".into()).spawn(move || {
-                let _ = tx.send((i, reach(&e, key)));
+                let _shield_scope = craft_anything_platform::ShieldScope::enter(entry_shield);
+                let _ = tx.send((i, reach(&e, key, path.as_deref())));
             });
         }
         drop(tx);
         let deadline = Instant::now() + Duration::from_secs(12);
-        let mut results: Vec<Option<Result<u64, String>>> = vec![None; entries.len()];
         while results.iter().any(Option::is_none) {
             match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok((i, r)) => {
@@ -1746,6 +1797,10 @@ impl AiHub {
         }
         entries.into_iter().zip(results).map(|(e, r)| (e.config.name, r.unwrap_or_else(|| Err("no answer in time".into())))).collect()
     }
+}
+
+fn reach_needs_shield(e: &BackendEntry) -> bool {
+    e.config.kind == BackendKind::AgentCli || e.config.ssh_host.as_deref().is_some_and(|h| !h.trim().is_empty())
 }
 
 /// The model to use when none is named. One the server has loaded comes first: its `/models` may
@@ -1814,7 +1869,7 @@ fn req_owned(msgs: &[Msg]) -> TurnRequest<'_> {
     }
 }
 
-fn reach(e: &BackendEntry, key: Option<String>) -> Result<u64, String> {
+fn reach(e: &BackendEntry, key: Option<String>, search_path: Option<&std::ffi::OsStr>) -> Result<u64, String> {
     let start = Instant::now();
     let t = Duration::from_secs(8);
     let name = e.config.name.as_str();
@@ -1861,14 +1916,19 @@ fn reach(e: &BackendEntry, key: Option<String>) -> Result<u64, String> {
                 compatible_client(&e.config.name, b, key, &e.config.model, "").named(name).list_models_as(test, t).map(|_| ()).map_err(|x| x.message)
             }
         }
-        BackendKind::AgentCli => match cli_agents::program_of(&e.config, &e.options) {
+        BackendKind::AgentCli => match match search_path {
+            Some(path) => cli_agents::program_in(&e.config, &e.options, Some(path.to_os_string())),
+            None => cli_agents::program_of(&e.config, &e.options),
+        } {
             Err(x) => Err(x.message),
             Ok(program) => {
                 // A saved path that's gone (#721): PATH has nothing to do with it.
                 let by_path = std::path::Path::new(&program).parent().is_some_and(|p| !p.as_os_str().is_empty());
-                craft_anything_platform::which(&program)
-                    .map(|_| ())
-                    .ok_or_else(|| if by_path { format!("there's no program at {program}") } else { format!("{program} isn't on PATH") })
+                let found = match search_path {
+                    Some(path) if !by_path => craft_anything_platform::which::which_in(&program, Some(path.to_os_string())).into_iter().next(),
+                    _ => craft_anything_platform::which(&program),
+                };
+                found.map(|_| ()).ok_or_else(|| if by_path { format!("there's no program at {program}") } else { format!("{program} isn't on PATH") })
             }
         },
     };

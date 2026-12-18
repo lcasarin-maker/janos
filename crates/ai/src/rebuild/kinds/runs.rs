@@ -326,7 +326,12 @@ impl Check for RunsCheck {
     fn run(&self, cx: &mut CheckCx) -> Result<CheckResult, ToolError> {
         let (ws, round) = (cx.ws, cx.round);
         let godot = cx.godot();
-        let Some((program, base)) = craft_anything_engine::outputs::launch_now(&ws.app_dir(), godot.as_deref()) else {
+        let stop = cx.stop();
+        stop.check()?;
+        let Some((program, base)) = ({
+            let _shield_scope = craft_anything_platform::ShieldScope::enter(stop.shield().cloned());
+            craft_anything_engine::outputs::launch_now(&ws.app_dir(), godot.as_deref())
+        }) else {
             return Ok(CheckResult::new(self.id(), round, false, screenshot::NO_PROGRAM));
         };
         let program = craft_anything_engine::outputs::absolute_program(&program);
@@ -446,6 +451,24 @@ mod tests {
             assert!(claims.iter().all(|c| c.passed));
             assert!(detail.contains("numeric stability was not observed"), "{detail}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_runs_check_refuses_when_bwrap_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Tool", "a console tool", TargetRef::None).unwrap();
+        std::fs::create_dir_all(ws.app_dir()).unwrap();
+        std::fs::write(ws.app_dir().join("Cargo.toml"), "[package]\nname = \"tool\"\nversion = \"0.1.0\"\n").unwrap();
+        let capture = ws.capture_dir().join(RUNS_DIR);
+        std::fs::create_dir_all(&capture).unwrap();
+        std::fs::write(capture.join("no-arguments.json"), r#"{"name":"no arguments","arguments":[],"reason":"exited","exit_code":0,"lines":["hello"]}"#)
+            .unwrap();
+
+        let worker = crate::rebuild::tests::check_worker(&ws, false);
+        worker.engine.session().shield = craft_anything_engine::ShieldMode::With(d.path().join("missing-bwrap"));
+        let mut cx = CheckCx { worker: &worker, ws: &ws, round: 1, until: None };
+        assert_eq!(RunsCheck.run(&mut cx).unwrap_err().code, craft_anything_evidence::ErrorCode::FeatureMissing);
     }
 
     #[test]

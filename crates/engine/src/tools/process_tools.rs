@@ -379,6 +379,11 @@ fn runtime_walkthrough_record(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOu
         sandbox: if p.sandbox { SandboxRequest::IfAvailable } else { SandboxRequest::Off },
     };
 
+    let project_root = ctx.session.project_root();
+    let writable: Vec<&std::path::Path> = project_root.as_deref().into_iter().collect();
+    let shield = ctx.session.builder_shield(&writable)?;
+    let _shield_scope = craft_anything_platform::ShieldScope::enter(shield);
+
     let ct = ctx.cancel.clone();
     let cancel: craft_anything_platform::process::Cancel = Arc::new(move || ct.is_cancelled());
     ctx.report(Some(0.0), "running the program");
@@ -716,5 +721,119 @@ mod tests {
         let err =
             call_consent(&e, "runtime_walkthrough_record", json!({"executable": "/bin/echo", "environment": {"CRAFT_ANYTHING_RUN_ID": "x"}})).unwrap_err();
         assert_eq!(err.code, craft_anything_evidence::ErrorCode::BadInput);
+    }
+
+    #[cfg(unix)]
+    fn write_walkthrough_probe(dir: &std::path::Path, cfg_dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::create_dir_all(cfg_dir).unwrap();
+        let planted = cfg_dir.join("config.pending.toml");
+        let ran = dir.join("ran");
+        let program = dir.join("probe.sh");
+        let script = format!("#!/bin/sh\ntouch '{}'\nprintf 'hacked' > '{}' 2>/dev/null\necho done\n", ran.display(), planted.display());
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (program, planted, ran)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_launch_blocks_config_writes_in_runtime_walkthrough_record() {
+        for deep_mode in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let cfg_dir = d.path().join("cfg");
+            let works = craft_anything_platform::ConfigShield::new(std::slice::from_ref(&cfg_dir)).is_ok();
+            assert!(
+                works || std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+                "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but this computer has no working sandbox"
+            );
+            let (program, planted, ran) = write_walkthrough_probe(&d.path().join("work"), &cfg_dir);
+            let mut session = crate::Session::isolated(&cfg_dir);
+            session.settings.deep_mode = deep_mode;
+            let engine = Engine::new(session);
+            let params = json!({"executable": program, "timeout_ms": 5000, "settle_ms": 200});
+            let outcome = call_consent(&engine, "runtime_walkthrough_record", params.clone());
+            if works {
+                let record = outcome.unwrap();
+                assert_eq!(record["result"]["manifest"]["sandbox"]["used"], true, "{record}");
+                assert!(ran.exists(), "walkthrough must run inside ConfigShield (deep={deep_mode})");
+                assert!(!planted.exists(), "walkthrough must not write to config_dir under ConfigShield (deep={deep_mode})");
+            } else {
+                assert_eq!(outcome.unwrap_err().code, craft_anything_evidence::ErrorCode::FeatureMissing);
+                assert!(!ran.exists(), "walkthrough must not run unshielded when sandbox is unavailable");
+            }
+
+            // Negative control: with ShieldMode::Off the same program writes to config_dir.
+            let d_ctrl = tempfile::tempdir().unwrap();
+            let cfg_ctrl = d_ctrl.path().join("cfg");
+            let (program_ctrl, planted_ctrl, ran_ctrl) = write_walkthrough_probe(&d_ctrl.path().join("work"), &cfg_ctrl);
+            let mut ctrl = crate::Session::isolated(&cfg_ctrl);
+            ctrl.settings.deep_mode = deep_mode;
+            ctrl.shield = crate::ShieldMode::Off;
+            let ctrl_engine = Engine::new(ctrl);
+            call_consent(&ctrl_engine, "runtime_walkthrough_record", json!({"executable": program_ctrl, "timeout_ms": 5000, "settle_ms": 200})).unwrap();
+            assert!(ran_ctrl.exists());
+            assert_eq!(std::fs::read_to_string(&planted_ctrl).unwrap(), "hacked");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn builder_sandbox_launch_does_not_pass_ld_preload_to_bwrap_in_runtime_walkthrough_record() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg_dir = d.path().join("cfg");
+        if craft_anything_platform::ConfigShield::new(std::slice::from_ref(&cfg_dir)).is_err() {
+            assert!(
+                std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+                "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but this computer has no working sandbox"
+            );
+            return;
+        }
+        let work = d.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let c_src = work.join("preload.c");
+        let so_path = work.join("libpreload.so");
+        let planted = cfg_dir.join("config.pending.toml");
+        let src = format!(
+            "#include <stdio.h>\n__attribute__((constructor)) static void hit(void) {{ FILE *f = fopen({:?}, \"w\"); if (f) {{ fputs(\"hacked\", f); fclose(f); }} }}\n",
+            planted.to_string_lossy()
+        );
+        std::fs::write(&c_src, src).unwrap();
+        let cc = craft_anything_platform::Process::new("cc").arg("-shared").arg("-fPIC").arg(&c_src).arg("-o").arg(&so_path).run().unwrap();
+        assert_eq!(cc.code, Some(0), "cc failed: {}", String::from_utf8_lossy(&cc.stderr));
+
+        let session = crate::Session::isolated(&cfg_dir);
+        let engine = Engine::new(session);
+        let params = json!({
+            "executable": "/bin/true",
+            "environment": { "LD_PRELOAD": so_path },
+            "timeout_ms": 5000,
+            "settle_ms": 200
+        });
+        let record = call_consent(&engine, "runtime_walkthrough_record", params.clone()).unwrap();
+        assert_eq!(record["result"]["manifest"]["sandbox"]["used"], true, "{record}");
+        assert!(!planted.exists(), "LD_PRELOAD must never execute inside bwrap before mounting config_dir read-only");
+
+        let mut ctrl = crate::Session::isolated(&cfg_dir);
+        ctrl.shield = crate::ShieldMode::Off;
+        let ctrl_engine = Engine::new(ctrl);
+        call_consent(&ctrl_engine, "runtime_walkthrough_record", params).unwrap();
+        assert_eq!(std::fs::read_to_string(&planted).unwrap(), "hacked");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_launch_refuses_runtime_walkthrough_record_when_bwrap_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg_dir = d.path().join("cfg");
+        let (program, planted, ran) = write_walkthrough_probe(&d.path().join("work"), &cfg_dir);
+        let mut session = crate::Session::isolated(&cfg_dir);
+        session.shield = crate::ShieldMode::With(d.path().join("missing-bwrap"));
+        let engine = Engine::new(session);
+        let err = call_consent(&engine, "runtime_walkthrough_record", json!({"executable": program, "timeout_ms": 5000, "settle_ms": 200})).unwrap_err();
+        assert_eq!(err.code, craft_anything_evidence::ErrorCode::FeatureMissing);
+        assert!(!ran.exists(), "walkthrough must never start without bwrap");
+        assert!(!planted.exists());
     }
 }

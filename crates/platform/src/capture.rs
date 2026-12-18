@@ -889,29 +889,38 @@ mod unix {
         let started_at = now_unix_ms();
         let exe_sha = super::hash_file(std::path::Path::new(&spec.executable));
 
-        // Sandbox discovery.
-        let bwrap = crate::which::which("bwrap");
-        let (sandbox, program, pre_args) = match spec.sandbox {
-            SandboxRequest::Off => (
-                Sandbox { available: bwrap.is_some(), used: false, kind: "none", reason: Some("sandbox not requested".into()) },
-                spec.executable.clone(),
-                Vec::new(),
-            ),
-            SandboxRequest::IfAvailable => match &bwrap {
-                Some(path) => {
-                    let args: Vec<OsString> =
-                        ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--die-with-parent", "--unshare-pid", "--"]
-                            .iter()
-                            .map(OsString::from)
-                            .collect();
-                    (Sandbox { available: true, used: true, kind: "bubblewrap", reason: None }, path.clone().into_os_string(), args)
-                }
-                None => (
-                    Sandbox { available: false, used: false, kind: "none", reason: Some("bubblewrap (bwrap) is not installed".into()) },
+        // Ambient ConfigShield takes precedence and uses its verified system bwrap; otherwise only
+        // a trusted system bwrap is ever considered for `SandboxRequest::IfAvailable`.
+        let ambient_shield = crate::sandbox::ambient();
+        let (sandbox, program, pre_args) = if let Some(shield) = ambient_shield {
+            let (resolved, lead) = crate::which::launch_target(&spec.executable);
+            let (wrapped, args) = shield.wrap(&resolved, &lead);
+            (Sandbox { available: true, used: true, kind: "bubblewrap", reason: None }, wrapped, args)
+        } else {
+            let bwrap = crate::sandbox::system_bwrap_path();
+            match spec.sandbox {
+                SandboxRequest::Off => (
+                    Sandbox { available: bwrap.is_some(), used: false, kind: "none", reason: Some("sandbox not requested".into()) },
                     spec.executable.clone(),
                     Vec::new(),
                 ),
-            },
+                SandboxRequest::IfAvailable => match &bwrap {
+                    Some(path) => {
+                        let mut args: Vec<OsString> =
+                            ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--die-with-parent", "--unshare-pid", "--"]
+                                .iter()
+                                .map(OsString::from)
+                                .collect();
+                        args.push(spec.executable.clone());
+                        (Sandbox { available: true, used: true, kind: "bubblewrap", reason: None }, path.clone().into_os_string(), args)
+                    }
+                    None => (
+                        Sandbox { available: false, used: false, kind: "none", reason: Some("bubblewrap (bwrap) is not installed".into()) },
+                        spec.executable.clone(),
+                        Vec::new(),
+                    ),
+                },
+            }
         };
 
         // Snapshot the filesystem before running.
@@ -925,12 +934,24 @@ mod unix {
             pty.openpty(size).map_err(|e| to_err("opening a pseudo-terminal", e))?
         };
 
+        let mut pre_args = pre_args;
+        if sandbox.used && !spec.env.is_empty() {
+            // Pass caller-supplied env vars inside the sandbox via `bwrap --setenv` so linker
+            // vars like `LD_PRELOAD` or `LD_AUDIT` never execute inside `bwrap` before it mounts
+            // `config_dir` read-only.
+            let insert_at = pre_args.iter().position(|arg| arg == "--").unwrap_or(pre_args.len());
+            let mut setenv_args = Vec::with_capacity(spec.env.len() * 3);
+            for (k, v) in &spec.env {
+                setenv_args.push(OsString::from("--setenv"));
+                setenv_args.push(OsString::from(k));
+                setenv_args.push(OsString::from(v));
+            }
+            pre_args.splice(insert_at..insert_at, setenv_args);
+        }
+
         let mut cmd = CommandBuilder::new(&program);
         for a in &pre_args {
             cmd.arg(a);
-        }
-        if !pre_args.is_empty() {
-            cmd.arg(&spec.executable);
         }
         for a in &spec.args {
             cmd.arg(a);
@@ -938,8 +959,10 @@ mod unix {
         if let Some(cwd) = &spec.cwd {
             cmd.cwd(cwd);
         }
-        for (k, v) in &spec.env {
-            cmd.env(k, v);
+        if !sandbox.used {
+            for (k, v) in &spec.env {
+                cmd.env(k, v);
+            }
         }
         cmd.env(RUN_ID_ENV, &run_id);
         cmd.env("TERM", "xterm-256color");

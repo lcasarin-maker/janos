@@ -924,9 +924,12 @@ pub(crate) fn agent_spec_for(
     entry: &crate::BackendEntry,
     opts: &RunOptions,
 ) -> Result<CliSpec, ToolError> {
-    let (deep, config_dir, targets, extra_mcp) = {
+    let (deep, config_dir, targets, extra_mcp, shield) = {
         let session = engine.session();
-        (!session.clean_room(), session.config_dir(), session.shared_targets(), session.settings.extra_mcp.clone())
+        // Kept as a result: a run over SSH needs no shield here, and a local one reports the
+        // refusal before its process starts.
+        let shield = session.builder_shield(&[ws.root.as_path()]);
+        (!session.clean_room(), session.config_dir(), session.shared_targets(), session.settings.extra_mcp.clone(), shield)
     };
     refuse_deep_session_reuse_in_clean_room(ws, &entry.config.model, &entry.options.args, deep)?;
     Ok(CliSpec {
@@ -945,6 +948,7 @@ pub(crate) fn agent_spec_for(
         ),
         adapters: opts.adapters.clone(),
         extra_mcp,
+        shield,
         ..CliSpec::new(entry.config.clone(), entry.options.clone(), opts.beginner, Some(ws.root.clone()))
     })
 }
@@ -980,8 +984,17 @@ impl Worker {
         let remote_host = entry.config.ssh_host.as_deref().map(str::trim).filter(|h| !h.is_empty());
         let remote = remote_host.is_some();
         if api.is_none() {
+            let shield = self.engine.session().builder_shield(&[ws.root.as_path()])?;
+            let _shield_scope = craft_anything_platform::ShieldScope::enter(shield.clone());
             let adapter = opts.adapters.for_backend(&entry.config.model, &entry.options);
             if let Some(host) = remote_host {
+                if shield.is_some() {
+                    return Err(ToolError::new(
+                        ErrorCode::BadSettings,
+                        "Deep mode cannot run the builder on another computer: the config folder cannot be protected there.",
+                    )
+                    .with_remediation("Run the builder on this computer, or turn Deep mode off."));
+                }
                 adapter.check_remote_tool_server(host, &self.stop)?;
                 // The settings check may be slow (one ssh read), so it follows the run's stop.
                 let stop = crate::model::Stop::for_tool(self.stop.clone());

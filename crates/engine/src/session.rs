@@ -108,6 +108,49 @@ pub struct Session {
     /// reads this process's environment. Tests give one ([`crate::testing::session`]) so they
     /// don't depend on this computer's Cargo home or `CARGO_TARGET_DIR`.
     pub cargo_env: Option<crate::outputs::CargoEnv>,
+    /// How programs started for the builder or launched from a session are kept away from the
+    /// config folder ([`Session::builder_shield`]). The default always shields; only tests change it.
+    pub shield: ShieldMode,
+}
+
+/// Whether programs started for the builder or launched from a session run inside the sandbox that
+/// keeps the operator's config folder read-only ([`craft_anything_platform::ConfigShield`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum ShieldMode {
+    /// Use the system's `bwrap`; refuse to start anything when it can't be used.
+    #[default]
+    Enforce,
+    /// Use this `bwrap` instead of the system's: for tests of a missing or broken sandbox.
+    With(std::path::PathBuf),
+    /// No sandbox. For tests that run on machines without user namespaces; the app never sets it.
+    Off,
+}
+
+impl Session {
+    /// The sandbox for a program started for the builder or launched from this session, in both
+    /// Deep mode and Clean room. Fails, and so refuses the program, when the sandbox can't start
+    /// (including on platforms without a sandbox): there is no unsandboxed fallback. `writable` are
+    /// folders the program may change even when they sit inside the config folder (the workspace
+    /// it builds in).
+    pub fn builder_shield(&self, writable: &[&std::path::Path]) -> Result<Option<craft_anything_platform::ConfigShield>, craft_anything_evidence::ToolError> {
+        use craft_anything_platform::ConfigShield;
+        if self.shield == ShieldMode::Off {
+            return Ok(None);
+        }
+        let mut dirs = vec![self.config_dir()];
+        let usual = crate::settings::config_dir();
+        if !dirs.contains(&usual) {
+            dirs.push(usual);
+        }
+        let mut shield = match &self.shield {
+            ShieldMode::With(bwrap) => ConfigShield::with_bwrap(&dirs, bwrap)?,
+            _ => ConfigShield::new(&dirs)?,
+        };
+        for path in writable {
+            shield = shield.writable(path)?;
+        }
+        Ok(Some(shield))
+    }
 }
 
 impl Session {
@@ -139,7 +182,8 @@ impl Session {
     /// settings, plugins and asset providers, nothing open, and this session's mode, kept for the
     /// whole run.
     pub fn for_a_run(&self) -> Session {
-        let mut run = Session { config_dir: self.config_dir.clone(), deep_for_run: Some(!self.clean_room()), ..Default::default() };
+        let mut run =
+            Session { config_dir: self.config_dir.clone(), deep_for_run: Some(!self.clean_room()), shield: self.shield.clone(), ..Default::default() };
         run.follow(self);
         run
     }
@@ -778,5 +822,34 @@ mod tests {
         session.open_project(project).unwrap();
         assert_eq!(session.target(&id_a).unwrap().annotations.names.get(&0x1004).map(String::as_str), Some("edited_in_memory"));
         assert!(!session.target(&id_a).unwrap().annotations.names.contains_key(&0x1000));
+    }
+
+    #[test]
+    fn builder_sandbox_launch_isolated_and_clean_room_require_shield() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("cfg");
+        let mut isolated = Session::isolated(&cfg);
+        assert!(isolated.clean_room());
+        assert_eq!(isolated.shield, ShieldMode::Enforce);
+        let works = craft_anything_platform::ConfigShield::new(std::slice::from_ref(&cfg)).is_ok();
+        assert!(
+            works || std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+            "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but this computer has no working sandbox"
+        );
+        match (works, isolated.builder_shield(&[])) {
+            (true, Ok(Some(_))) => {
+                let inside = cfg.join("work");
+                std::fs::create_dir_all(&inside).unwrap();
+                assert_eq!(isolated.builder_shield(&[inside.as_path()]).unwrap_err().code, ErrorCode::BadSettings);
+            }
+            (true, other) => panic!("expected Ok(Some(shield)) in Clean room on Linux, got {other:?}"),
+            (false, Err(e)) => assert_eq!(e.code, ErrorCode::FeatureMissing),
+            (false, other) => panic!("expected explicit refusal without a sandbox, got {other:?}"),
+        }
+        isolated.shield = ShieldMode::With(dir.path().join("no-such-bwrap"));
+        assert_eq!(isolated.builder_shield(&[]).unwrap_err().code, ErrorCode::FeatureMissing);
+        // Control: only explicit ShieldMode::Off disables the shield.
+        isolated.shield = ShieldMode::Off;
+        assert!(isolated.builder_shield(&[]).unwrap().is_none());
     }
 }

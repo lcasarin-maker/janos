@@ -309,8 +309,17 @@ fn rebuild_question_ask(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, 
     // The session is this call's while it runs: the question gets its settings from here.
     let mut settings = ctx.session.settings.clone();
     settings.deep_mode = !ctx.session.clean_room();
-    let answered =
-        super::question::ask(&AiHub::new(engine), &settings, Some(crate::failure_log::dir_in(&ctx.session.config_dir())), &ws, &p.question, &ctx.cancel)?;
+    // A question's agent may still start programs, so it gets the same config-folder shield.
+    let shield = ctx.session.builder_shield(&[ws.root.as_path()]);
+    let answered = super::question::ask(
+        &AiHub::new(engine),
+        &settings,
+        Some(crate::failure_log::dir_in(&ctx.session.config_dir())),
+        &ws,
+        &p.question,
+        &ctx.cancel,
+        shield,
+    )?;
     let question = p.question.trim();
     let from_session = answered.from == super::question::AnsweredFrom::BuildersSession;
     let asked = AskedQuestion {

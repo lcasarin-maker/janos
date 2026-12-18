@@ -46,7 +46,7 @@ pub mod workspace;
 
 pub use craft_anything_evidence as evidence;
 pub use registry::Registry;
-pub use session::Session;
+pub use session::{Session, ShieldMode};
 pub use settings::{Mode, Settings};
 pub use target::{Target, TargetKind};
 pub use tool::{AGENT_ENV, Caller, CancelToken, CliRunMode, Ctx, Effects, Progress, Requires, ToolOutput, ToolSpec, Toolset, agent_env_value, cli_run_mode};
@@ -449,6 +449,7 @@ impl Engine {
             let mut isolated = Session::isolated(&session.config_dir());
             isolated.settings = session.settings.clone();
             isolated.deep_for_run = session.deep_for_run;
+            isolated.shield = session.shield.clone();
             // The window may stay open while the person opens another project: what it saved
             // belongs to the project it was started from.
             let started_in = session.project.clone();
