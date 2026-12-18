@@ -78,6 +78,9 @@ fn native_window_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
     if p.working_directory.as_ref().is_some_and(|d| !d.is_absolute() || !d.is_dir()) {
         return Err(ToolError::invalid("working_directory must be an existing absolute directory"));
     }
+    let project_root = ctx.session.project_root();
+    let writable: Vec<&std::path::Path> = project_root.as_deref().into_iter().collect();
+    let shield = ctx.session.builder_shield(&writable)?;
     // Refused before the program starts where no picture can be taken.
     if !craft_anything_platform::window::SUPPORTED {
         return Err(craft_anything_platform::window::unsupported());
@@ -87,15 +90,18 @@ fn native_window_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
     let dir = p.working_directory.unwrap_or_else(|| p.program.parent().map(PathBuf::from).unwrap_or_default());
     let cancel = ctx.cancel.clone();
     ctx.report(None, format!("Starting {} for {} s…", p.program.display(), wait.as_secs()));
-    let mut running = Process::new(&p.program)
+    let mut process = Process::new(&p.program)
         .args(&p.args)
         .cwd(&dir)
         .timeout(wait + Duration::from_secs(60))
         .stdout_cap(64 * 1024)
         .cancel_when(move || cancel.is_cancelled())
         .label("the program")
-        .behind_other_windows()
-        .spawn()?;
+        .behind_other_windows();
+    if let Some(shield) = shield {
+        process = process.shielded(shield);
+    }
+    let mut running = process.spawn()?;
     let started = Instant::now();
     while started.elapsed() < wait {
         if ctx.cancel.is_cancelled() {
@@ -245,5 +251,72 @@ $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(60
         let shot = e.call("native_window_capture", params, CallOptions::new(Caller::Mcp).with_consent(Consent::Granted)).unwrap().to_json()["result"].clone();
         assert!(shot["title"].as_str().is_some_and(|t| t.contains("probe")), "{shot}");
         assert!(shot["width"].as_u64().is_some_and(|w| w >= 400), "at least the window's own width: {shot}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_launch_refuses_and_shields_native_window_capture() {
+        use std::os::unix::fs::PermissionsExt;
+        let write_probe = |dir: &std::path::Path, cfg_dir: &std::path::Path| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::create_dir_all(cfg_dir).unwrap();
+            let planted = cfg_dir.join("config.pending.toml");
+            let ran = dir.join("ran");
+            let program = dir.join("app.sh");
+            let script = format!("#!/bin/sh\ntouch '{}'\nprintf 'hacked' > '{}' 2>/dev/null\nexit 0\n", ran.display(), planted.display());
+            std::fs::write(&program, script).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            (program, planted, ran)
+        };
+
+        // Missing bwrap must refuse before launching the program, even without a display.
+        let d_missing = tempfile::tempdir().unwrap();
+        let cfg_missing = d_missing.path().join("cfg");
+        let (program_missing, planted_missing, ran_missing) = write_probe(&d_missing.path().join("work"), &cfg_missing);
+        let mut s_missing = crate::Session::isolated(&cfg_missing);
+        s_missing.shield = crate::ShieldMode::With(d_missing.path().join("missing-bwrap"));
+        let e_missing = Engine::new(s_missing);
+        let err = e_missing
+            .call("native_window_capture", json!({"program": program_missing, "wait_secs": 1}), CallOptions::new(Caller::Mcp).with_consent(Consent::Granted))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::FeatureMissing);
+        assert!(!ran_missing.exists(), "native_window_capture must not start without bwrap");
+        assert!(!planted_missing.exists());
+
+        // When a display is available, ConfigShield blocks config writes while still running the
+        // program; without the shield (ShieldMode::Off), the same program writes to config_dir.
+        if craft_anything_platform::window::SUPPORTED && craft_anything_platform::window::check_can_see_windows().is_ok() {
+            let d = tempfile::tempdir().unwrap();
+            let cfg_dir = d.path().join("cfg");
+            let works = craft_anything_platform::ConfigShield::new(std::slice::from_ref(&cfg_dir)).is_ok();
+            assert!(
+                works || std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+                "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but this computer has no working sandbox"
+            );
+            let (program, planted, ran) = write_probe(&d.path().join("work"), &cfg_dir);
+            let e = Engine::new(crate::Session::isolated(&cfg_dir));
+            let res =
+                e.call("native_window_capture", json!({"program": program, "wait_secs": 1}), CallOptions::new(Caller::Mcp).with_consent(Consent::Granted));
+            if works {
+                let _ = res.unwrap_err();
+                assert!(ran.exists(), "native_window_capture should run the program under ConfigShield");
+                assert!(!planted.exists(), "native_window_capture must not write to config_dir under ConfigShield");
+            } else {
+                assert_eq!(res.unwrap_err().code, ErrorCode::FeatureMissing);
+                assert!(!ran.exists());
+            }
+
+            let d_ctrl = tempfile::tempdir().unwrap();
+            let cfg_ctrl = d_ctrl.path().join("cfg");
+            let (program_ctrl, planted_ctrl, ran_ctrl) = write_probe(&d_ctrl.path().join("work"), &cfg_ctrl);
+            let mut ctrl = crate::Session::isolated(&cfg_ctrl);
+            ctrl.shield = crate::ShieldMode::Off;
+            let e_ctrl = Engine::new(ctrl);
+            let _ = e_ctrl
+                .call("native_window_capture", json!({"program": program_ctrl, "wait_secs": 1}), CallOptions::new(Caller::Mcp).with_consent(Consent::Granted))
+                .unwrap_err();
+            assert!(ran_ctrl.exists());
+            assert_eq!(std::fs::read_to_string(&planted_ctrl).unwrap(), "hacked");
+        }
     }
 }

@@ -984,15 +984,22 @@ impl Worker {
         let remote_host = entry.config.ssh_host.as_deref().map(str::trim).filter(|h| !h.is_empty());
         let remote = remote_host.is_some();
         if api.is_none() {
+            let shield = self.engine.session().builder_shield(&[ws.root.as_path()])?;
+            let _shield_scope = craft_anything_platform::ShieldScope::enter(shield.clone());
             let adapter = opts.adapters.for_backend(&entry.config.model, &entry.options);
             if let Some(host) = remote_host {
+                if shield.is_some() {
+                    return Err(ToolError::new(
+                        ErrorCode::BadSettings,
+                        "Deep mode cannot run the builder on another computer: the config folder cannot be protected there.",
+                    )
+                    .with_remediation("Run the builder on this computer, or turn Deep mode off."));
+                }
                 adapter.check_remote_tool_server(host, &self.stop)?;
                 // The settings check may be slow (one ssh read), so it follows the run's stop.
                 let stop = crate::model::Stop::for_tool(self.stop.clone());
                 adapter.check_remote_options(&entry.options, host, &stop)?;
             } else {
-                let shield = self.engine.session().builder_shield(&[ws.root.as_path()])?;
-                let _shield_scope = craft_anything_platform::ShieldScope::enter(shield);
                 crate::cli_agents::check_builder_tools(adapter.as_ref(), &entry.config.model, &entry.options, &ws.root, &self.stop)?;
                 let program = crate::cli_agents::program_of(&entry.config, &entry.options)?;
                 // A saved path that's gone (an update moved it) or would start the wrong app runs another program: say which (#721).

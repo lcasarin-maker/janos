@@ -5816,3 +5816,46 @@ fn build_detach_and_api_chat_keep_build_investigations_isolated() {
     );
     assert!(journal_text(&ws_b.investigation_dir()).contains("Keep in project B"), "project B chat writes into B's journal");
 }
+
+#[cfg(unix)]
+#[test]
+fn builder_sandbox_worker_run_refuses_remote_before_ssh_checks() {
+    let d = tempfile::tempdir().unwrap();
+    let cfg_dir = d.path().join("cfg");
+    let works = craft_anything_platform::ConfigShield::new(std::slice::from_ref(&cfg_dir)).is_ok();
+    assert!(
+        works || std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+        "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but this computer has no working sandbox"
+    );
+    let mut ws = Workspace::create(&d.path().join("work"), "Remote", "an app", TargetRef::None).unwrap();
+    let mut worker = check_worker(&ws, true);
+    let entry = crate::BackendEntry {
+        config: crate::BackendConfig {
+            name: "Remote".into(),
+            kind: BackendKind::AgentCli,
+            model: "claude-code".into(),
+            base_url: None,
+            ssh_host: Some("no-such-host.invalid".into()),
+            enabled: true,
+        },
+        options: Default::default(),
+    };
+    let opts = RunOptions::default();
+
+    // Missing bwrap must reject before `check_remote_tool_server` runs ssh.
+    worker.engine.session().shield = craft_anything_engine::ShieldMode::With(d.path().join("missing-bwrap"));
+    let err_missing = worker.run(&mut ws, entry.clone(), None, None, super::KeptHistory::default(), &opts).unwrap_err();
+    assert_eq!(err_missing.code, ErrorCode::FeatureMissing);
+
+    // Active shield must reject a remote builder before `check_remote_tool_server` runs ssh.
+    if works {
+        worker.engine.session().shield = craft_anything_engine::ShieldMode::Enforce;
+        let mut session = craft_anything_engine::Session::isolated(&cfg_dir);
+        session.settings.deep_mode = true;
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut shielded_worker = Worker { engine: Arc::new(Engine::new(session)), tx, ..worker };
+        let err_remote = shielded_worker.run(&mut ws, entry, None, None, super::KeptHistory::default(), &opts).unwrap_err();
+        assert_eq!(err_remote.code, ErrorCode::BadSettings);
+        assert!(err_remote.message.contains("another computer"), "{}", err_remote.message);
+    }
+}

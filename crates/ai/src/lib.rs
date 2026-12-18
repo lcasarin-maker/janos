@@ -729,7 +729,11 @@ impl AiHub {
 
     /// [`Self::detect`], with the parts of the scan that gave no answer.
     pub fn detect_report(&self) -> detect::Detection {
-        let mut report = detect::detect_report();
+        self.detect_report_in(craft_anything_platform::which::search_path())
+    }
+
+    pub(crate) fn detect_report_in(&self, search_path: Option<std::ffi::OsString>) -> detect::Detection {
+        let mut report = detect::detect_report_shielded(self.builder_shield(&[]), search_path);
         report.found = leave_out_set_up(report.found, &self.backends());
         report
     }
@@ -1747,19 +1751,40 @@ impl AiHub {
     /// For `doctor`: is each enabled backend reachable? `(name, Ok(latency ms) | Err(reason))`.
     /// Probes run in parallel; the whole check is bounded to about 12 s.
     pub fn check_reachability(&self) -> Vec<(String, Result<u64, String>)> {
+        self.check_reachability_in(None)
+    }
+
+    fn check_reachability_in(&self, search_path: Option<std::ffi::OsString>) -> Vec<(String, Result<u64, String>)> {
         let entries: Vec<BackendEntry> = self.config().enabled().cloned().collect();
+        let shield = entries.iter().any(reach_needs_shield).then(|| self.builder_shield(&[]));
         let (tx, rx) = std::sync::mpsc::channel();
+        let mut results: Vec<Option<Result<u64, String>>> = vec![None; entries.len()];
         for (i, e) in entries.iter().enumerate() {
+            let entry_shield = if reach_needs_shield(e) {
+                match &shield {
+                    Some(Ok(s)) => s.clone(),
+                    Some(Err(err)) => {
+                        if let Some(slot) = results.get_mut(i) {
+                            *slot = Some(Err(err.message.clone()));
+                        }
+                        continue;
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
             let e = e.clone();
             let key = self.keys.resolve(&e.config.name, e.config.kind);
             let tx = tx.clone();
+            let path = search_path.clone();
             let _ = std::thread::Builder::new().name("ai-reach".into()).spawn(move || {
-                let _ = tx.send((i, reach(&e, key)));
+                let _shield_scope = craft_anything_platform::ShieldScope::enter(entry_shield);
+                let _ = tx.send((i, reach(&e, key, path.as_deref())));
             });
         }
         drop(tx);
         let deadline = Instant::now() + Duration::from_secs(12);
-        let mut results: Vec<Option<Result<u64, String>>> = vec![None; entries.len()];
         while results.iter().any(Option::is_none) {
             match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok((i, r)) => {
@@ -1772,6 +1797,10 @@ impl AiHub {
         }
         entries.into_iter().zip(results).map(|(e, r)| (e.config.name, r.unwrap_or_else(|| Err("no answer in time".into())))).collect()
     }
+}
+
+fn reach_needs_shield(e: &BackendEntry) -> bool {
+    e.config.kind == BackendKind::AgentCli || e.config.ssh_host.as_deref().is_some_and(|h| !h.trim().is_empty())
 }
 
 /// The model to use when none is named. One the server has loaded comes first: its `/models` may
@@ -1840,7 +1869,7 @@ fn req_owned(msgs: &[Msg]) -> TurnRequest<'_> {
     }
 }
 
-fn reach(e: &BackendEntry, key: Option<String>) -> Result<u64, String> {
+fn reach(e: &BackendEntry, key: Option<String>, search_path: Option<&std::ffi::OsStr>) -> Result<u64, String> {
     let start = Instant::now();
     let t = Duration::from_secs(8);
     let name = e.config.name.as_str();
@@ -1887,14 +1916,19 @@ fn reach(e: &BackendEntry, key: Option<String>) -> Result<u64, String> {
                 compatible_client(&e.config.name, b, key, &e.config.model, "").named(name).list_models_as(test, t).map(|_| ()).map_err(|x| x.message)
             }
         }
-        BackendKind::AgentCli => match cli_agents::program_of(&e.config, &e.options) {
+        BackendKind::AgentCli => match match search_path {
+            Some(path) => cli_agents::program_in(&e.config, &e.options, Some(path.to_os_string())),
+            None => cli_agents::program_of(&e.config, &e.options),
+        } {
             Err(x) => Err(x.message),
             Ok(program) => {
                 // A saved path that's gone (#721): PATH has nothing to do with it.
                 let by_path = std::path::Path::new(&program).parent().is_some_and(|p| !p.as_os_str().is_empty());
-                craft_anything_platform::which(&program)
-                    .map(|_| ())
-                    .ok_or_else(|| if by_path { format!("there's no program at {program}") } else { format!("{program} isn't on PATH") })
+                let found = match search_path {
+                    Some(path) if !by_path => craft_anything_platform::which::which_in(&program, Some(path.to_os_string())).into_iter().next(),
+                    _ => craft_anything_platform::which(&program),
+                };
+                found.map(|_| ()).ok_or_else(|| if by_path { format!("there's no program at {program}") } else { format!("{program} isn't on PATH") })
             }
         },
     };

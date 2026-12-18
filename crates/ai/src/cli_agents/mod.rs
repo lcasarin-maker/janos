@@ -85,7 +85,7 @@ pub fn replaced_program(options: &BackendOptions, program: &str) -> Option<Strin
 }
 
 /// Resolve saved commands locally through the shared lookup, but leave SSH commands untouched.
-fn program_in(config: &BackendConfig, options: &BackendOptions, search: Option<std::ffi::OsString>) -> Result<String, ToolError> {
+pub(crate) fn program_in(config: &BackendConfig, options: &BackendOptions, search: Option<std::ffi::OsString>) -> Result<String, ToolError> {
     program_in_with_desktop(config, options, search, desktop_candidate)
 }
 

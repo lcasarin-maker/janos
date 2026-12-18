@@ -887,29 +887,38 @@ mod unix {
         let started_at = now_unix_ms();
         let exe_sha = super::hash_file(std::path::Path::new(&spec.executable));
 
-        // Sandbox discovery.
-        let bwrap = crate::which::which("bwrap");
-        let (sandbox, program, pre_args) = match spec.sandbox {
-            SandboxRequest::Off => (
-                Sandbox { available: bwrap.is_some(), used: false, kind: "none", reason: Some("sandbox not requested".into()) },
-                spec.executable.clone(),
-                Vec::new(),
-            ),
-            SandboxRequest::IfAvailable => match &bwrap {
-                Some(path) => {
-                    let args: Vec<OsString> =
-                        ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--die-with-parent", "--unshare-pid", "--"]
-                            .iter()
-                            .map(OsString::from)
-                            .collect();
-                    (Sandbox { available: true, used: true, kind: "bubblewrap", reason: None }, path.clone().into_os_string(), args)
-                }
-                None => (
-                    Sandbox { available: false, used: false, kind: "none", reason: Some("bubblewrap (bwrap) is not installed".into()) },
+        // Ambient ConfigShield takes precedence and uses its verified system bwrap; otherwise only
+        // a trusted system bwrap is ever considered for `SandboxRequest::IfAvailable`.
+        let ambient_shield = crate::sandbox::ambient();
+        let (sandbox, program, pre_args) = if let Some(shield) = ambient_shield {
+            let (resolved, lead) = crate::which::launch_target(&spec.executable);
+            let (wrapped, args) = shield.wrap(&resolved, &lead);
+            (Sandbox { available: true, used: true, kind: "bubblewrap", reason: None }, wrapped, args)
+        } else {
+            let bwrap = crate::sandbox::system_bwrap_path();
+            match spec.sandbox {
+                SandboxRequest::Off => (
+                    Sandbox { available: bwrap.is_some(), used: false, kind: "none", reason: Some("sandbox not requested".into()) },
                     spec.executable.clone(),
                     Vec::new(),
                 ),
-            },
+                SandboxRequest::IfAvailable => match &bwrap {
+                    Some(path) => {
+                        let mut args: Vec<OsString> =
+                            ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--die-with-parent", "--unshare-pid", "--"]
+                                .iter()
+                                .map(OsString::from)
+                                .collect();
+                        args.push(spec.executable.clone());
+                        (Sandbox { available: true, used: true, kind: "bubblewrap", reason: None }, path.clone().into_os_string(), args)
+                    }
+                    None => (
+                        Sandbox { available: false, used: false, kind: "none", reason: Some("bubblewrap (bwrap) is not installed".into()) },
+                        spec.executable.clone(),
+                        Vec::new(),
+                    ),
+                },
+            }
         };
 
         // Snapshot the filesystem before running.
@@ -926,9 +935,6 @@ mod unix {
         let mut cmd = CommandBuilder::new(&program);
         for a in &pre_args {
             cmd.arg(a);
-        }
-        if !pre_args.is_empty() {
-            cmd.arg(&spec.executable);
         }
         for a in &spec.args {
             cmd.arg(a);

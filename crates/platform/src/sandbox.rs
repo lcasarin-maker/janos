@@ -225,7 +225,7 @@ impl ConfigShield {
         // Other mounts of the same files, for the roots and for the link targets alike.
         let known = read_only.clone();
         for path in &known {
-            for alias in aliases(&host.mounts, path) {
+            for alias in aliases_outside(&host.mounts, path, &evidence) {
                 if alias.exists() && !read_only.contains(&alias) {
                     read_only.push(alias);
                 }
@@ -234,7 +234,7 @@ impl ConfigShield {
         // The evidence folder stays writable, so it may not be, or reach, protected files by way
         // of a mount: that would hand the config folder back through it.
         for (root, ev) in roots.iter().zip(&evidence) {
-            if let Some(p) = evidence_overlap(&host.mounts, ev, root, &read_only) {
+            if let Some(p) = evidence_overlap(&host.mounts, ev, root, &read_only, &evidence) {
                 return Err(bad(
                     format!("The evidence folder {} shares files with the protected path {}, so it cannot stay writable.", ev.display(), p.display()),
                     "Do not mount protected files over or inside investigations/, and keep it off a mount of the config folder.",
@@ -684,9 +684,18 @@ fn on_disk<'a>(mounts: &'a [Mount], path: &Path) -> Option<(&'a str, PathBuf)> {
 /// on another disk, and that disk can be mounted elsewhere too: those other mounts are aliases of
 /// `path` as well.
 fn aliases(mounts: &[Mount], path: &Path) -> Vec<PathBuf> {
+    aliases_outside(mounts, path, &[])
+}
+
+/// Like [`aliases`], excluding `writable` subtrees (such as `investigations/`): mounts inside a
+/// writable subtree are not protected sources of `path`, and aliases inside a writable subtree are
+/// not covered by the read-only mount of `path` because [`ConfigShield::wrap`] remounts them
+/// read-write.
+fn aliases_outside(mounts: &[Mount], path: &Path, writable: &[PathBuf]) -> Vec<PathBuf> {
     let Some((dev, disk)) = on_disk(mounts, path) else { return Vec::new() };
+    let in_writable = |p: &Path| writable.iter().any(|w| p.starts_with(w));
     let mut sources: Vec<(&str, PathBuf)> = vec![(dev, disk)];
-    for m in mounts.iter().filter(|m| m.point != path && m.point.starts_with(path)) {
+    for m in mounts.iter().filter(|m| m.point != path && m.point.starts_with(path) && !in_writable(&m.point)) {
         sources.push((m.dev.as_str(), m.root.clone()));
     }
     let mut found: Vec<PathBuf> = Vec::new();
@@ -700,7 +709,8 @@ fn aliases(mounts: &[Mount], path: &Path) -> Vec<PathBuf> {
             } else {
                 continue;
             };
-            if alias != path && !alias.starts_with(path) && !found.contains(&alias) {
+            let covered = alias == path || (alias.starts_with(path) && !in_writable(&alias));
+            if !covered && !found.contains(&alias) {
                 found.push(alias);
             }
         }
@@ -708,11 +718,12 @@ fn aliases(mounts: &[Mount], path: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// A protected path whose files overlap the files seen at the evidence folder `ev`, or at a
-/// mount below it. Those stay writable, and a mount that reaches protected files from inside
-/// them would hand the config back. An evidence folder that is an ordinary child of its config
-/// folder shares its disk location with that folder by design, and is left out of the test.
-fn evidence_overlap<'a>(mounts: &[Mount], ev: &Path, root: &Path, protected: &'a [PathBuf]) -> Option<&'a PathBuf> {
+/// A protected path whose files (including submounts outside `evidence`) overlap the files seen at
+/// the evidence folder `ev`, or at a mount below it. Those stay writable, and a mount that reaches
+/// protected files from inside them would hand the config back. An evidence folder that is an
+/// ordinary child of its config folder shares its disk location with that folder by design, and is
+/// left out of the test.
+fn evidence_overlap<'a>(mounts: &[Mount], ev: &Path, root: &Path, protected: &'a [PathBuf], evidence: &[PathBuf]) -> Option<&'a PathBuf> {
     let mut views: Vec<(&str, PathBuf)> = Vec::new();
     let serving = |p: &Path| mounts.iter().filter(|m| p.starts_with(&m.point)).max_by_key(|m| m.point.components().count()).map(|m| m.point.clone());
     if serving(ev) != serving(root)
@@ -723,9 +734,13 @@ fn evidence_overlap<'a>(mounts: &[Mount], ev: &Path, root: &Path, protected: &'a
     for m in mounts.iter().filter(|m| m.point != ev && m.point.starts_with(ev)) {
         views.push((m.dev.as_str(), m.root.clone()));
     }
+    let in_evidence = |p: &Path| evidence.iter().any(|e| p.starts_with(e));
     protected.iter().find(|p| {
-        let Some((pdev, pdisk)) = on_disk(mounts, p) else { return false };
-        views.iter().any(|(dev, disk)| *dev == pdev && (disk.starts_with(&pdisk) || pdisk.starts_with(disk)))
+        let mut protected_views: Vec<(&str, PathBuf)> = on_disk(mounts, p).into_iter().collect();
+        for m in mounts.iter().filter(|m| m.point.as_path() != p.as_path() && m.point.starts_with(p) && !in_evidence(&m.point)) {
+            protected_views.push((m.dev.as_str(), m.root.clone()));
+        }
+        protected_views.iter().any(|(pdev, pdisk)| views.iter().any(|(dev, disk)| *dev == *pdev && (disk.starts_with(pdisk) || pdisk.starts_with(disk))))
     })
 }
 
@@ -809,6 +824,10 @@ fn unavailable(why: &str) -> ToolError {
 /// Where a system `bwrap` may live. The builder's own PATH is not searched: it can hold folders the
 /// builder writes to, and the program found there would run outside the shield it is meant to build.
 const LAUNCHER_PATHS: [&str; 4] = ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap", "/run/current-system/sw/bin/bwrap"];
+
+pub(crate) fn system_bwrap_path() -> Option<PathBuf> {
+    system_bwrap().ok()
+}
 
 fn system_bwrap() -> Result<PathBuf, ToolError> {
     static FOUND: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
@@ -1289,6 +1308,52 @@ mod tests {
         let other = vec![mount("8:2", root, root), mount("8:2", Path::new("/srv/evidence"), &inner)];
         assert!(shield_on(&[&cfg], host_with(other, Vec::new())).is_ok());
         assert!(shield_on(&[&cfg], host_with(Vec::new(), Vec::new())).is_ok());
+    }
+
+    #[test]
+    fn aliases_outside_keeps_mounts_inside_writable_evidence_folder() {
+        let table = "\
+36 1 8:2 / / rw - ext4 /dev/sda2 rw
+50 36 8:2 /home/u/cfg/sub /home/u/cfg/investigations/leak rw - ext4 /dev/sda2 rw
+51 36 8:5 /data /home/u/cfg/ext rw - ext4 /dev/sda5 rw
+52 36 8:5 /data /home/u/cfg/investigations/ext-leak rw - ext4 /dev/sda5 rw
+53 36 8:2 /home/u/cfg/inner /home/u/cfg/inner rw - ext4 /dev/sda2 rw
+54 36 8:2 /srv/ev /home/u/cfg/investigations/ev rw - ext4 /dev/sda2 rw
+";
+        let mounts = parse_mounts(table.as_bytes());
+        let ev = vec![PathBuf::from("/home/u/cfg/investigations")];
+        let found = aliases_outside(&mounts, Path::new("/home/u/cfg"), &ev);
+        assert!(found.contains(&PathBuf::from("/home/u/cfg/investigations/leak")), "{found:?}");
+        assert!(found.contains(&PathBuf::from("/home/u/cfg/investigations/ext-leak")), "{found:?}");
+        assert!(!found.contains(&PathBuf::from("/home/u/cfg/inner")), "{found:?}");
+        assert!(!found.contains(&PathBuf::from("/srv/ev")), "mounts under investigations/ are not protected sources: {found:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_evidence_folder_that_shares_an_other_disk_submount_with_config_is_refused() {
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let ext = cfg.join("ext");
+        let ev = cfg.join("investigations");
+        let leak = ev.join("leak");
+        let ok = ev.join("ok");
+        for dir in [&ext, &leak, &ok] {
+            std::fs::create_dir_all(dir).expect("dir");
+        }
+        let root = Path::new("/");
+        let data = Path::new("/data");
+        // Another disk mounted inside `cfg` (`cfg/ext`) and again inside `investigations/` (`leak`).
+        let shared = vec![mount("8:2", root, root), mount("8:5", data, &ext), mount("8:5", data, &leak)];
+        let err = shield_on(&[&cfg], host_with(shared, Vec::new())).expect_err("other-disk submount exposed under investigations/");
+        assert_eq!(err.code, ErrorCode::BadSettings);
+        // Same disk mounted directly over `investigations/` itself.
+        let direct = vec![mount("8:2", root, root), mount("8:5", data, &ext), mount("8:5", data, &ev)];
+        let err_direct = shield_on(&[&cfg], host_with(direct, Vec::new())).expect_err("other-disk submount mounted as investigations/");
+        assert_eq!(err_direct.code, ErrorCode::BadSettings);
+        // Negative control: an unrelated disk inside `investigations/` stays writable.
+        let separate = vec![mount("8:2", root, root), mount("8:5", data, &ext), mount("8:7", Path::new("/ev"), &ok)];
+        assert!(shield_on(&[&cfg], host_with(separate, Vec::new())).is_ok());
     }
 
     #[test]

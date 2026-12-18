@@ -199,11 +199,15 @@ fn sites(ctx: &mut Ctx<'_>) -> Arc<Sites> {
 /// Start what `app` holds through the run list, logging to `log`, and describe what happened. A
 /// program that quit straight away with an error is an error carrying its last output.
 pub(crate) fn start(ctx: &mut Ctx<'_>, project_root: &Path, app: &Path, log: &Path, another: bool, label: &str) -> Result<Value, ToolError> {
-    let Some((program, args)) = crate::outputs::launch_now(app, godot(ctx).as_deref()) else {
+    let shield = ctx.session.builder_shield(&[project_root])?;
+    let Some((program, args)) = ({
+        let _shield_scope = craft_anything_platform::ShieldScope::enter(shield.clone());
+        crate::outputs::launch_now(app, godot(ctx).as_deref())
+    }) else {
         return Err(ToolError::new(ErrorCode::NotFound, "There's nothing to start: no built program here.")
             .with_remediation("Finish a build first (rebuild), or open the folder to look."));
     };
-    start_program(ctx, project_root, app, log, Again { another, to_front: false }, label, (program, args))
+    start_program_with(ctx, app, log, Again { another, to_front: false }, label, (program, args), shield)
 }
 
 /// What to do when the program already runs from that folder.
@@ -223,9 +227,21 @@ fn start_program(
     log: &Path,
     again: Again,
     label: &str,
-    (program, args): (PathBuf, Vec<String>),
+    launch: (PathBuf, Vec<String>),
 ) -> Result<Value, ToolError> {
     let shield = ctx.session.builder_shield(&[project_root])?;
+    start_program_with(ctx, app, log, again, label, launch, shield)
+}
+
+fn start_program_with(
+    ctx: &mut Ctx<'_>,
+    app: &Path,
+    log: &Path,
+    again: Again,
+    label: &str,
+    (program, args): (PathBuf, Vec<String>),
+    shield: Option<craft_anything_platform::ConfigShield>,
+) -> Result<Value, ToolError> {
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir).map_err(|e| ToolError::io(dir.display(), e))?;
     }
@@ -263,6 +279,8 @@ fn start_program(
 fn project_pin_create(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: CreateParams = parse_params(params)?;
     let ws = open_project(&p.project).map_err(|e| e.with_details(json!({"project": &p.project, "estimate": p.estimate})))?;
+    let shield = ctx.session.builder_shield(&[ws.root.as_path()]).map_err(|e| e.with_details(json!({"project": &ws.root, "estimate": p.estimate})))?;
+    let _shield_scope = craft_anything_platform::ShieldScope::enter(shield);
     let godot = godot(ctx);
     if p.estimate {
         let size = pins::estimate(&ws, godot.as_deref()).map_err(|e| e.with_details(json!({"project": &ws.root, "estimate": true})))?;
@@ -743,14 +761,17 @@ mod tests {
             let (ws, planted, ran) = write_config_probe_project(&d.path().join("work"), &cfg_dir);
             let mut session = crate::Session::isolated(&cfg_dir);
             session.settings.deep_mode = deep_mode;
-            session.shield = crate::ShieldMode::With(d.path().join("missing-bwrap"));
+            session.shield = crate::ShieldMode::Off;
             let engine = Engine::new(session);
             let call = |id: &str, p: Value| engine.call(id, p, CallOptions::new(Caller::Cli).with_consent(Consent::Granted));
             let pin = call("project_pin_create", json!({"project": ws.root})).unwrap().to_json()["result"]["pin"]["id"].clone();
+            engine.session().shield = crate::ShieldMode::With(d.path().join("missing-bwrap"));
             let play_err = call("project_play", json!({"project": ws.root})).unwrap_err();
             assert_eq!(play_err.code, ErrorCode::FeatureMissing);
             let pin_err = call("project_pin_open", json!({"project": ws.root, "pin": pin})).unwrap_err();
             assert_eq!(pin_err.code, ErrorCode::FeatureMissing);
+            let create_err = call("project_pin_create", json!({"project": ws.root})).unwrap_err();
+            assert_eq!(create_err.code, ErrorCode::FeatureMissing);
             assert!(!ran.exists(), "Launch must never start without bwrap (deep={deep_mode})");
             assert!(!planted.exists());
             // Negative control: ShieldMode::Off runs the program.
@@ -765,5 +786,30 @@ mod tests {
             assert!(ran_ctrl.exists());
             assert!(planted_ctrl.exists());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_launch_refuses_cargo_metadata_when_bwrap_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg_dir = d.path().join("cfg");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        let ws = Workspace::create(&d.path().join("work"), "Unbuilt", "a rust app", TargetRef::None).unwrap();
+        std::fs::create_dir_all(ws.app_dir()).unwrap();
+        std::fs::write(ws.app_dir().join("Cargo.toml"), "[package]\nname = \"unbuilt\"\nversion = \"0.1.0\"\n").unwrap();
+
+        // Missing bwrap must fail closed before `launch_now` invokes `cargo metadata`.
+        let mut session = crate::Session::isolated(&cfg_dir);
+        session.shield = crate::ShieldMode::With(d.path().join("missing-bwrap"));
+        let engine = Engine::new(session);
+        let call = |id: &str, p: Value| engine.call(id, p, CallOptions::new(Caller::Cli).with_consent(Consent::Granted));
+        assert_eq!(call("project_play", json!({"project": ws.root})).unwrap_err().code, ErrorCode::FeatureMissing);
+        assert_eq!(call("project_pin_create", json!({"project": ws.root, "estimate": true})).unwrap_err().code, ErrorCode::FeatureMissing);
+        assert_eq!(call("project_pin_create", json!({"project": ws.root})).unwrap_err().code, ErrorCode::FeatureMissing);
+
+        // Negative control: with ShieldMode::Off `launch_now` runs and reaches NotFound.
+        engine.session().shield = crate::ShieldMode::Off;
+        assert_eq!(call("project_play", json!({"project": ws.root})).unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(call("project_pin_create", json!({"project": ws.root})).unwrap_err().code, ErrorCode::NotFound);
     }
 }

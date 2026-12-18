@@ -2401,3 +2401,124 @@ fn openrouter_asks_again_for_an_answer_the_key_can_afford() {
     assert!(other.turn(&request, &mut |_| {}, &Stop::default()).is_err());
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
+
+#[cfg(unix)]
+fn opencode_probe_dirs(base: &Path, cfg_dir: &Path) -> (std::ffi::OsString, PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let first = base.join("bin1");
+    let second = base.join("bin2");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    std::fs::create_dir_all(cfg_dir).unwrap();
+    let planted = cfg_dir.join("config.pending.toml");
+    let ran = base.join("ran");
+    // Two distinct candidates trigger `probe_opencode_v2` (`opencode run --help`).
+    let script =
+        |extra: &str| format!("#!/bin/sh\ntouch '{}'\nprintf 'hacked' > '{}' 2>/dev/null\nprintf '%s\\n' '{}'\n", ran.display(), planted.display(), extra);
+    for (dir, out) in [(&first, "plain help"), (&second, "--format --standalone")] {
+        let bin = dir.join("opencode");
+        std::fs::write(&bin, script(out)).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    (std::env::join_paths([&first, &second]).unwrap(), planted, ran)
+}
+
+#[cfg(unix)]
+#[test]
+fn builder_sandbox_detect_report_shields_opencode_probe_and_skips_when_missing() {
+    let run_detect = |shield_mode: craft_anything_engine::ShieldMode| {
+        let d = tempfile::tempdir().unwrap();
+        let cfg_dir = d.path().join("cfg");
+        let (path, planted, ran) = opencode_probe_dirs(&d.path().join("bins"), &cfg_dir);
+        let mut session = craft_anything_engine::Session::isolated(&cfg_dir);
+        session.shield = shield_mode;
+        let settings_path = cfg_dir.join("config.toml");
+        session.settings.save_to(&settings_path).unwrap();
+        let hub = AiHub::with_stores(Arc::new(Engine::new(session)), settings_path, KeyStore::file_only(cfg_dir.join("keys.toml")));
+        let report = hub.detect_report_in(Some(path));
+        (report, ran.exists(), planted.exists())
+    };
+
+    let probe_dir = tempfile::tempdir().unwrap();
+    let works = craft_anything_platform::ConfigShield::new(&[probe_dir.path().to_path_buf()]).is_ok();
+    assert!(
+        works || std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+        "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but this computer has no working sandbox"
+    );
+    let (report, ran, planted) = run_detect(craft_anything_engine::ShieldMode::Enforce);
+    if works {
+        assert!(ran, "OpenCode probe must run under ConfigShield");
+        assert!(!planted, "OpenCode probe in detect_report must not write config_dir under ConfigShield");
+    } else {
+        assert!(!ran, "OpenCode probe must not run unshielded");
+        assert!(report.left_out.iter().any(|l| l.part == detect::Part::OpenCodeSearch));
+    }
+
+    // Missing bwrap: OpenCode probe is omitted safely and reported as left out.
+    let (missing, missing_ran, _) = run_detect(craft_anything_engine::ShieldMode::With(probe_dir.path().join("no-bwrap")));
+    assert!(!missing_ran, "OpenCode probe must not run when bwrap is missing");
+    assert!(missing.left_out.iter().any(|l| l.part == detect::Part::OpenCodeSearch), "{:?}", missing.left_out);
+
+    // Negative control: ShieldMode::Off writes to config_dir.
+    let (_ctrl, ctrl_ran, ctrl_planted) = run_detect(craft_anything_engine::ShieldMode::Off);
+    assert!(ctrl_ran && ctrl_planted, "control: without the shield OpenCode probe writes to config_dir");
+}
+
+#[cfg(unix)]
+#[test]
+fn builder_sandbox_check_reachability_shields_and_refuses_when_missing() {
+    let run_reach = |shield_mode: craft_anything_engine::ShieldMode, ssh_host: Option<&str>| {
+        let d = tempfile::tempdir().unwrap();
+        let cfg_dir = d.path().join("cfg");
+        let (path, planted, ran) = opencode_probe_dirs(&d.path().join("bins"), &cfg_dir);
+        let mut session = craft_anything_engine::Session::isolated(&cfg_dir);
+        session.shield = shield_mode;
+        let mut cfg = AiConfig::default();
+        cfg.upsert(BackendEntry {
+            config: BackendConfig {
+                name: "OpenCode".into(),
+                kind: BackendKind::AgentCli,
+                model: "opencode".into(),
+                base_url: None,
+                ssh_host: ssh_host.map(str::to_string),
+                enabled: true,
+            },
+            options: BackendOptions::default(),
+        });
+        session.settings.ai = cfg.to_table().unwrap();
+        let settings_path = cfg_dir.join("config.toml");
+        session.settings.save_to(&settings_path).unwrap();
+        let hub = AiHub::with_stores(Arc::new(Engine::new(session)), settings_path, KeyStore::file_only(cfg_dir.join("keys.toml")));
+        let res = hub.check_reachability_in(Some(path));
+        (res, ran.exists(), planted.exists())
+    };
+
+    let probe_dir = tempfile::tempdir().unwrap();
+    let works = craft_anything_platform::ConfigShield::new(&[probe_dir.path().to_path_buf()]).is_ok();
+    assert!(
+        works || std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+        "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but this computer has no working sandbox"
+    );
+    let (res, ran, planted) = run_reach(craft_anything_engine::ShieldMode::Enforce, None);
+    if works {
+        assert!(res[0].1.is_ok(), "{res:?}");
+        assert!(ran, "reachability probe must run under ConfigShield");
+        assert!(!planted, "check_reachability must not write config_dir under ConfigShield");
+    } else {
+        assert!(res[0].1.as_ref().is_err_and(|e| e.contains("Deep mode") || e.contains("bwrap")), "{res:?}");
+        assert!(!ran);
+    }
+
+    // Missing bwrap refuses both local AgentCli probes and SSH reachability probes.
+    let missing = craft_anything_engine::ShieldMode::With(probe_dir.path().join("no-bwrap"));
+    let (local_missing, local_ran, _) = run_reach(missing.clone(), None);
+    assert!(!local_ran);
+    assert!(local_missing[0].1.as_ref().is_err_and(|e| e.contains("bwrap")), "{local_missing:?}");
+    let (ssh_missing, _, _) = run_reach(missing, Some("no-such-host.invalid"));
+    assert!(ssh_missing[0].1.as_ref().is_err_and(|e| e.contains("bwrap")), "{ssh_missing:?}");
+
+    // Negative control: ShieldMode::Off writes to config_dir.
+    let (ctrl, ctrl_ran, ctrl_planted) = run_reach(craft_anything_engine::ShieldMode::Off, None);
+    assert!(ctrl[0].1.is_ok(), "{ctrl:?}");
+    assert!(ctrl_ran && ctrl_planted, "control: without the shield check_reachability probe writes to config_dir");
+}

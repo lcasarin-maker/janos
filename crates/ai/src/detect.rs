@@ -166,7 +166,11 @@ pub fn agent_clis() -> Vec<Detected> {
 /// Detect agent CLIs matching `include`; an optional `probe_timeout` bounds multi-candidate
 /// OpenCode version probes during discovery so one slow probe fits inside [`TOTAL`].
 fn detect_agent_clis(include: impl Fn(&str) -> bool, probe_timeout: Option<Duration>) -> Vec<Detected> {
-    let mut lookup = craft_anything_platform::which::Lookup::new(craft_anything_platform::which::search_path());
+    detect_agent_clis_in(include, probe_timeout, craft_anything_platform::which::search_path())
+}
+
+fn detect_agent_clis_in(include: impl Fn(&str) -> bool, probe_timeout: Option<Duration>, search_path: Option<std::ffi::OsString>) -> Vec<Detected> {
+    let mut lookup = craft_anything_platform::which::Lookup::new(search_path);
     let probe_budget = probe_timeout.unwrap_or(crate::cli_agents::OPENCODE_PROBE_BUDGET);
     crate::cli_agents::KNOWN
         .iter()
@@ -475,6 +479,15 @@ pub fn detect_all() -> Vec<Detected> {
 
 /// [`detect_all`], with the parts it left out. Each of those is also named in the log.
 pub fn detect_report() -> Detection {
+    detect_report_shielded(Ok(None), craft_anything_platform::which::search_path())
+}
+
+/// [`detect_report`] with the caller's config shield for the OpenCode version-probe thread.
+/// When the shield could not be built (`Err`), OpenCode probing is skipped and reported in `left_out`.
+pub(crate) fn detect_report_shielded(
+    shield: Result<Option<craft_anything_platform::ConfigShield>, craft_anything_evidence::ToolError>,
+    search_path: Option<std::ffi::OsString>,
+) -> Detection {
     let start = Instant::now();
     let (tx, rx) = mpsc::channel::<PartAnswer>();
     let mut waiting: Vec<(usize, Part)> = Vec::new();
@@ -492,8 +505,21 @@ pub fn detect_report() -> Detection {
     }
     // Keep pure filesystem CLI lookups separate from OpenCode's version probe (#1111) so a slow
     // OpenCode probe can never starve the rest of the CLI list.
-    spawn(5, Part::AgentSearch, Box::new(|| detect_agent_clis(|id| id != "opencode", None)));
-    spawn(6, Part::OpenCodeSearch, Box::new(|| detect_agent_clis(|id| id == "opencode", Some(Duration::from_millis(900)))));
+    let agent_path = search_path.clone();
+    spawn(5, Part::AgentSearch, Box::new(move || detect_agent_clis_in(|id| id != "opencode", None, agent_path)));
+    match shield {
+        Ok(shield) => {
+            spawn(
+                6,
+                Part::OpenCodeSearch,
+                Box::new(move || {
+                    let _shield_scope = craft_anything_platform::ShieldScope::enter(shield);
+                    detect_agent_clis_in(|id| id == "opencode", Some(Duration::from_millis(900)), search_path)
+                }),
+            );
+        }
+        Err(_) => left_out.push(LeftOut { part: Part::OpenCodeSearch, why: Why::NotStarted }),
+    }
     drop(tx);
     let mut parts: Vec<(usize, Vec<Detected>)> = vec![(0, env_keys(|v| std::env::var(v).ok()))];
     let (answers, late) = gather(&rx, waiting, start, TOTAL);
