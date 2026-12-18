@@ -12,7 +12,8 @@
 //! policy enables loopback overrides).
 
 use craft_anything_evidence::ToolError;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::ffi::{OsStr, OsString};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -538,28 +539,214 @@ fn write_http_response(stream: &mut std::os::unix::net::UnixStream, bytes: &[u8]
 }
 
 #[cfg(unix)]
-fn relay_bidirectional(client: std::os::unix::net::UnixStream, upstream: TcpStream) {
-    use std::net::Shutdown;
+trait BidirectionalStream: std::io::Read + std::io::Write + Send + 'static {
+    fn try_clone_stream(&self) -> std::io::Result<Self>
+    where
+        Self: Sized;
+    fn shutdown_write(&self);
+}
 
+#[cfg(unix)]
+impl BidirectionalStream for TcpStream {
+    fn try_clone_stream(&self) -> std::io::Result<Self> {
+        self.try_clone()
+    }
+
+    fn shutdown_write(&self) {
+        let _ = self.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+#[cfg(unix)]
+impl BidirectionalStream for std::os::unix::net::UnixStream {
+    fn try_clone_stream(&self) -> std::io::Result<Self> {
+        self.try_clone()
+    }
+
+    fn shutdown_write(&self) {
+        let _ = self.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+#[cfg(unix)]
+fn copy_bidirectional<A: BidirectionalStream, B: BidirectionalStream>(a: A, b: B, thread_name: &str) {
+    let (Ok(mut a_r), Ok(mut b_w)) = (a.try_clone_stream(), b.try_clone_stream()) else {
+        return;
+    };
+    let (mut a_w, mut b_r) = (a, b);
+
+    let forward = std::thread::Builder::new().name(thread_name.into()).spawn(move || {
+        let _ = std::io::copy(&mut a_r, &mut b_w);
+        b_w.shutdown_write();
+    });
+    let _ = std::io::copy(&mut b_r, &mut a_w);
+    a_w.shutdown_write();
+    if let Ok(handle) = forward {
+        let _ = handle.join();
+    }
+}
+
+#[cfg(unix)]
+fn relay_bidirectional(client: std::os::unix::net::UnixStream, upstream: TcpStream) {
     let _ = client.set_read_timeout(None);
     let _ = client.set_write_timeout(None);
     let _ = upstream.set_read_timeout(None);
     let _ = upstream.set_write_timeout(None);
     let _ = upstream.set_nodelay(true);
+    copy_bidirectional(client, upstream, "relay-c2u");
+}
 
-    let (Ok(mut client_r), Ok(mut upstream_w)) = (client.try_clone(), upstream.try_clone()) else {
-        return;
-    };
-    let (mut client_w, mut upstream_r) = (client, upstream);
+/// Resolve the relay Unix socket path from [`PROXY_SOCKET_ENV`], falling back to
+/// [`SANDBOX_SOCKET_PATH`].
+pub fn proxy_socket_from_env() -> PathBuf {
+    std::env::var_os(PROXY_SOCKET_ENV).filter(|v| !v.is_empty()).map_or_else(|| PathBuf::from(SANDBOX_SOCKET_PATH), PathBuf::from)
+}
 
-    let c2u = std::thread::Builder::new().name("relay-c2u".into()).spawn(move || {
-        let _ = std::io::copy(&mut client_r, &mut upstream_w);
-        let _ = upstream_w.shutdown(Shutdown::Write);
-    });
-    let _ = std::io::copy(&mut upstream_r, &mut client_w);
-    let _ = client_w.shutdown(Shutdown::Write);
-    if let Ok(handle) = c2u {
-        let _ = handle.join();
+/// In-sandbox TCP loopback listener that bridges `127.0.0.1:<port>` HTTP/CONNECT proxy traffic to
+/// the host relay's mounted Unix domain socket.
+#[derive(Debug)]
+pub struct LoopbackProxy {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    accept_thread: Option<JoinHandle<()>>,
+}
+
+impl LoopbackProxy {
+    /// Start listening on `127.0.0.1:0` and forwarding every connection to `socket_path`.
+    #[cfg(unix)]
+    pub fn start(socket_path: &Path) -> Result<Self, ToolError> {
+        let listener =
+            TcpListener::bind("127.0.0.1:0").map_err(|e| relay_unavailable(&format!("the in-sandbox loopback proxy could not bind 127.0.0.1:0: {e}")))?;
+        let addr = listener.local_addr().map_err(|e| relay_unavailable(&format!("the in-sandbox loopback proxy address could not be read: {e}")))?;
+        listener.set_nonblocking(true).map_err(|e| relay_unavailable(&format!("the in-sandbox loopback proxy listener could not be configured: {e}")))?;
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(AtomicUsize::new(0));
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+        let thread_stop = stop.clone();
+        let socket_path = socket_path.to_path_buf();
+
+        let accept_thread = std::thread::Builder::new()
+            .name("sandbox-loopback-proxy".into())
+            .spawn(move || {
+                let _ = ready_tx.send(());
+                loopback_accept_loop(&listener, &socket_path, &thread_stop, &active);
+            })
+            .map_err(|e| relay_unavailable(&format!("the in-sandbox loopback proxy thread could not start: {e}")))?;
+
+        if ready_rx.recv_timeout(Duration::from_secs(2)).is_err() {
+            stop.store(true, Ordering::SeqCst);
+            let _ = accept_thread.join();
+            return Err(relay_unavailable("the in-sandbox loopback proxy thread did not become ready in time."));
+        }
+
+        Ok(LoopbackProxy { addr, stop, accept_thread: Some(accept_thread) })
+    }
+
+    #[cfg(not(unix))]
+    pub fn start(_socket_path: &Path) -> Result<Self, ToolError> {
+        Err(relay_unavailable(&format!("{} has no Unix-socket network relay.", std::env::consts::OS)))
+    }
+
+    /// Loopback TCP address (`127.0.0.1:<port>`) bound inside the current network namespace.
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Proxy URL (`http://127.0.0.1:<port>`) suitable for `HTTPS_PROXY` and `HTTP_PROXY`.
+    pub fn proxy_url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// Stop the loopback proxy listener thread.
+    pub fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.accept_thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for LoopbackProxy {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(unix)]
+fn loopback_accept_loop(listener: &TcpListener, socket_path: &Path, stop: &AtomicBool, active: &Arc<AtomicUsize>) {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                if active.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    let _ = stream.set_write_timeout(Some(REQUEST_READ_TIMEOUT));
+                    let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    continue;
+                }
+                active.fetch_add(1, Ordering::SeqCst);
+                let conn = OpenConnection(active.clone());
+                let sock = socket_path.to_path_buf();
+                let spawned = std::thread::Builder::new().name("sandbox-loopback-conn".into()).spawn(move || {
+                    let _conn = conn;
+                    if stream.set_nonblocking(false).is_err() {
+                        return;
+                    }
+                    let _ = stream.set_nodelay(true);
+                    match UnixStream::connect(&sock) {
+                        Ok(unix) => {
+                            let _ = stream.set_read_timeout(None);
+                            let _ = stream.set_write_timeout(None);
+                            let _ = unix.set_read_timeout(None);
+                            let _ = unix.set_write_timeout(None);
+                            copy_bidirectional(stream, unix, "bridge-t2u");
+                        }
+                        Err(_) => {
+                            let _ = stream.set_write_timeout(Some(REQUEST_READ_TIMEOUT));
+                            let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        }
+                    }
+                });
+                if spawned.is_err() {
+                    // `conn` drops on this branch if spawn fails, decrementing `active`.
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(ACCEPT_POLL_INTERVAL),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => std::thread::sleep(ACCEPT_POLL_INTERVAL),
+        }
+    }
+}
+
+/// Start [`LoopbackProxy`] against `socket_path` and run `program` with `HTTPS_PROXY`,
+/// `HTTP_PROXY`, `https_proxy` and `http_proxy` set to the ephemeral `http://127.0.0.1:<port>`
+/// bridge. Returns the child's exit code.
+pub fn exec_through_loopback_proxy(socket_path: &Path, program: &OsStr, args: &[OsString]) -> Result<i32, ToolError> {
+    let proxy = LoopbackProxy::start(socket_path)?;
+    let url = proxy.proxy_url();
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args)
+        .env("HTTPS_PROXY", &url)
+        .env("HTTP_PROXY", &url)
+        .env("https_proxy", &url)
+        .env("http_proxy", &url)
+        .env_remove("ALL_PROXY")
+        .env_remove("all_proxy")
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit());
+    let status = cmd.status().map_err(|e| ToolError::io(format!("run {}", program.to_string_lossy()), e))?;
+    drop(proxy);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        Ok(status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(status.code().unwrap_or(1))
     }
 }
 
@@ -730,5 +917,90 @@ mod tests {
         let err = NetworkRelay::start_in(&missing, RelayPolicy::default_for_deep()).expect_err("must fail closed");
         assert_eq!(err.code, ErrorCode::FeatureMissing);
         assert!(err.message.contains("Deep mode") && err.message.contains("relay"), "{}", err.message);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn loopback_proxy_bridges_connect_and_http_to_relay_and_enforces_allowlist() {
+        use std::io::{Read, Write};
+
+        let allowed_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind allowed");
+        let allowed_addr = allowed_listener.local_addr().expect("allowed addr");
+        let allowed_port = allowed_addr.port();
+        let blocked_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind blocked");
+        let blocked_addr = blocked_listener.local_addr().expect("blocked addr");
+        let blocked_port = blocked_addr.port();
+        allowed_listener.set_nonblocking(true).expect("nb");
+        blocked_listener.set_nonblocking(true).expect("nb");
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let blocked_hits = Arc::new(AtomicUsize::new(0));
+        let (s1, s2, bh) = (stop.clone(), stop.clone(), blocked_hits.clone());
+
+        let t1 = std::thread::spawn(move || {
+            while !s1.load(Ordering::SeqCst) {
+                match allowed_listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        let mut buf = Vec::new();
+                        let _ = s.read_to_end(&mut buf);
+                        let _ = s.write_all(b"OK:");
+                        let _ = s.write_all(&buf);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
+                    Err(_) => break,
+                }
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            while !s2.load(Ordering::SeqCst) {
+                match blocked_listener.accept() {
+                    Ok(_) => {
+                        bh.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let policy = RelayPolicy::allow_only(&["allowed.example.test"], &[allowed_port])
+            .with_override("allowed.example.test", allowed_port, allowed_addr)
+            .with_override("blocked.example.test", blocked_port, blocked_addr)
+            .with_loopback(true);
+        let relay = NetworkRelay::start(policy).expect("relay");
+        let bridge = LoopbackProxy::start(relay.socket_path()).expect("loopback bridge");
+        assert!(bridge.proxy_url().starts_with("http://127.0.0.1:"));
+
+        // Positive control: CONNECT through loopback bridge reaches allowed host.
+        let mut s = TcpStream::connect(bridge.addr()).expect("connect loopback");
+        s.write_all(format!("CONNECT allowed.example.test:{allowed_port} HTTP/1.1\r\nHost: allowed.example.test:{allowed_port}\r\n\r\n").as_bytes())
+            .expect("write connect");
+        let mut head = Vec::new();
+        let mut b = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") && head.len() < 4096 {
+            assert_eq!(s.read(&mut b).expect("read head"), 1);
+            head.push(b[0]);
+        }
+        assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200"), "{}", String::from_utf8_lossy(&head));
+        s.write_all(b"HELLO").expect("write body");
+        s.shutdown(std::net::Shutdown::Write).expect("shutdown write");
+        let mut reply = String::new();
+        s.read_to_string(&mut reply).expect("read reply");
+        assert_eq!(reply, "OK:HELLO");
+
+        // Negative control: unlisted host is rejected 403 and never reaches blocked listener.
+        let mut s_bad = TcpStream::connect(bridge.addr()).expect("connect loopback");
+        s_bad
+            .write_all(format!("CONNECT blocked.example.test:{blocked_port} HTTP/1.1\r\nHost: blocked.example.test:{blocked_port}\r\n\r\n").as_bytes())
+            .expect("write blocked connect");
+        let mut bad_reply = String::new();
+        s_bad.read_to_string(&mut bad_reply).expect("read 403");
+        assert!(bad_reply.starts_with("HTTP/1.1 403"), "{bad_reply}");
+        assert_eq!(blocked_hits.load(Ordering::SeqCst), 0);
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = t1.join();
+        let _ = t2.join();
     }
 }

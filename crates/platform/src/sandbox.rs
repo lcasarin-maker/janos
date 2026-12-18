@@ -164,6 +164,8 @@ pub struct ConfigShield {
     masked: Vec<PathBuf>,
     /// Host-side allowlisted HTTP relay reached through a Unix socket mounted into the sandbox.
     relay: Option<Arc<NetworkRelay>>,
+    /// In-sandbox helper (`<cli> sandbox-proxy --`) exposing `HTTPS_PROXY` on `127.0.0.1:<port>`.
+    proxy_helper: Option<(PathBuf, Vec<OsString>)>,
 }
 
 impl ConfigShield {
@@ -297,7 +299,8 @@ impl ConfigShield {
         let pins = pins_for(&read_only);
         let hidden_runtime = hidden_runtime_dirs(&host, &read_only, &evidence, home.as_deref());
         let masked = masks(&host);
-        Ok(ConfigShield { bwrap, roots, read_only, pins, evidence, writable: Vec::new(), hidden_runtime, masked, relay })
+        let proxy_helper = default_proxy_helper();
+        Ok(ConfigShield { bwrap, roots, read_only, pins, evidence, writable: Vec::new(), hidden_runtime, masked, relay, proxy_helper })
     }
 
     /// Keep `path` writable (the project the builder works on). Refused when it is, or holds, a
@@ -344,6 +347,31 @@ impl ConfigShield {
     /// Path inside the sandbox where the relay's Unix socket is mounted.
     pub fn relay_socket_in_sandbox(&self) -> &'static Path {
         Path::new(SANDBOX_SOCKET_PATH)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn relay_socket_path(&self) -> Option<&Path> {
+        self.relay.as_deref().map(NetworkRelay::socket_path)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_proxy_helper(mut self, program: PathBuf, lead: Vec<OsString>) -> Self {
+        self.proxy_helper = Some((program, lead));
+        self
+    }
+
+    /// The program and leading arguments that start `program` under the shield, wrapping through
+    /// the in-sandbox `HTTPS_PROXY` loopback bridge when the CLI helper is available.
+    pub(crate) fn wrap_command(&self, program: &OsString, lead: &[OsString]) -> (OsString, Vec<OsString>) {
+        if let Some((helper, helper_lead)) = &self.proxy_helper {
+            let mut combined = Vec::with_capacity(helper_lead.len() + 1 + lead.len());
+            combined.extend(helper_lead.iter().cloned());
+            combined.push(program.clone());
+            combined.extend(lead.iter().cloned());
+            self.wrap(&helper.clone().into_os_string(), &combined)
+        } else {
+            self.wrap(program, lead)
+        }
     }
 
     /// The program and leading arguments that start `program` under the shield. The caller's own
@@ -424,6 +452,38 @@ impl ConfigShield {
 
 fn start_relay_for_platform(policy: RelayPolicy) -> Result<Option<Arc<NetworkRelay>>, ToolError> {
     if cfg!(target_os = "linux") { Ok(Some(Arc::new(NetworkRelay::start(policy)?))) } else { Ok(None) }
+}
+
+fn default_proxy_helper() -> Option<(PathBuf, Vec<OsString>)> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let cli = crate::which::self_cli_path()?;
+    supports_sandbox_proxy(&cli).then(|| (cli, vec!["sandbox-proxy".into(), "--".into()]))
+}
+
+fn supports_sandbox_proxy(cli: &Path) -> bool {
+    type CachedHelper = (PathBuf, Option<std::time::SystemTime>, bool);
+    static CACHE: crate::sync::Mutex<Option<CachedHelper>> = crate::sync::Mutex::new(None);
+    let mtime = std::fs::metadata(cli).and_then(|m| m.modified()).ok();
+    if let Ok(guard) = CACHE.lock()
+        && let Some((cached_path, cached_mtime, supported)) = guard.as_ref()
+        && cached_path == cli
+        && *cached_mtime == mtime
+    {
+        return *supported;
+    }
+    let supported = std::process::Command::new(cli)
+        .args(["sandbox-proxy", "--help"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((cli.to_path_buf(), mtime, supported));
+    }
+    supported
 }
 
 const TMP_SOCKET_SUBDIRS: [&str; 4] = ["/tmp/.X11-unix", "/tmp/.ICE-unix", "/tmp/.XIM-unix", "/tmp/.font-unix"];
@@ -1161,23 +1221,17 @@ mod tests {
                 }
             }
             Some(("relay-connect", rest)) => inner_relay_connect(rest),
+            Some(("loopback-connect", rest)) => inner_loopback_connect(rest),
+            Some(("loopback-http", rest)) => inner_loopback_http(rest),
             Some(("wait-connect", rest)) => inner_wait_connect(rest),
+            Some(("wait-relay-connect", rest)) => inner_wait_relay_connect(rest),
             _ => "unknown-job".to_owned(),
         };
         println!("INNER_RESULT={result}");
     }
 
     #[cfg(unix)]
-    fn inner_relay_connect(rest: &str) -> String {
-        use std::io::{Read, Write};
-        let Some((target, payload)) = rest.split_once('|') else { return "bad-job".to_owned() };
-        let Ok(sock_path) = std::env::var(PROXY_SOCKET_ENV) else { return "missing-proxy-env".to_owned() };
-        let mut stream = match std::os::unix::net::UnixStream::connect(&sock_path) {
-            Ok(s) => s,
-            Err(e) => return format!("relay-connect-err:{:?}", e.kind()),
-        };
-        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
-        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(3)));
+    fn exchange_connect<S: std::io::Read + std::io::Write>(stream: &mut S, target: &str, payload: &str, shutdown_write: impl FnOnce(&mut S)) -> String {
         let req = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n");
         if stream.write_all(req.as_bytes()).is_err() {
             return "relay-write-err".to_owned();
@@ -1199,10 +1253,68 @@ mod tests {
         if stream.write_all(payload.as_bytes()).is_err() {
             return "tunnel-write-err".to_owned();
         }
-        let _ = stream.shutdown(std::net::Shutdown::Write);
+        shutdown_write(stream);
         let mut reply = String::new();
         let _ = stream.read_to_string(&mut reply);
         format!("ok:{reply}")
+    }
+
+    #[cfg(unix)]
+    fn inner_relay_connect(rest: &str) -> String {
+        let Some((target, payload)) = rest.split_once('|') else { return "bad-job".to_owned() };
+        let Ok(sock_path) = std::env::var(PROXY_SOCKET_ENV) else { return "missing-proxy-env".to_owned() };
+        let mut stream = match std::os::unix::net::UnixStream::connect(&sock_path) {
+            Ok(s) => s,
+            Err(e) => return format!("relay-connect-err:{:?}", e.kind()),
+        };
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(3)));
+        exchange_connect(&mut stream, target, payload, |s| {
+            let _ = s.shutdown(std::net::Shutdown::Write);
+        })
+    }
+
+    #[cfg(unix)]
+    fn inner_loopback_connect(rest: &str) -> String {
+        let Some((target, payload)) = rest.split_once('|') else { return "bad-job".to_owned() };
+        let Ok(sock_path) = std::env::var(PROXY_SOCKET_ENV) else { return "missing-proxy-env".to_owned() };
+        let bridge = match relay::LoopbackProxy::start(Path::new(&sock_path)) {
+            Ok(b) => b,
+            Err(e) => return format!("bridge-start-err:{}", e.message),
+        };
+        let mut stream = match std::net::TcpStream::connect_timeout(&bridge.addr(), std::time::Duration::from_secs(2)) {
+            Ok(s) => s,
+            Err(e) => return format!("loopback-connect-err:{:?}", e.kind()),
+        };
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(3)));
+        exchange_connect(&mut stream, target, payload, |s| {
+            let _ = s.shutdown(std::net::Shutdown::Write);
+        })
+    }
+
+    #[cfg(unix)]
+    fn inner_loopback_http(rest: &str) -> String {
+        use std::io::{Read, Write};
+        let Some((target, path)) = rest.split_once('|') else { return "bad-job".to_owned() };
+        let Ok(sock_path) = std::env::var(PROXY_SOCKET_ENV) else { return "missing-proxy-env".to_owned() };
+        let bridge = match relay::LoopbackProxy::start(Path::new(&sock_path)) {
+            Ok(b) => b,
+            Err(e) => return format!("bridge-start-err:{}", e.message),
+        };
+        let mut stream = match std::net::TcpStream::connect_timeout(&bridge.addr(), std::time::Duration::from_secs(2)) {
+            Ok(s) => s,
+            Err(e) => return format!("loopback-connect-err:{:?}", e.kind()),
+        };
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(3)));
+        let req = format!("GET http://{target}{path} HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n");
+        if stream.write_all(req.as_bytes()).is_err() {
+            return "http-write-err".to_owned();
+        }
+        let mut reply = String::new();
+        let _ = stream.read_to_string(&mut reply);
+        reply.replace("\r\n", "|")
     }
 
     #[cfg(unix)]
@@ -1225,6 +1337,25 @@ mod tests {
             Ok(_) => "connected".to_owned(),
             Err(e) => format!("refused:{:?}", e.kind()),
         }
+    }
+
+    #[cfg(unix)]
+    fn inner_wait_relay_connect(rest: &str) -> String {
+        let mut parts = rest.splitn(4, '|');
+        let (Some(ready_file), Some(go_file), Some(target), Some(payload)) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+            return "bad-job".to_owned();
+        };
+        if std::fs::write(ready_file, "ready").is_err() {
+            return "ready-write-failed".to_owned();
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !Path::new(go_file).exists() {
+            if std::time::Instant::now() >= deadline {
+                return "timed-out-waiting".to_owned();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        inner_relay_connect(&format!("{target}|{payload}"))
     }
 
     /// A temp folder with a canonical name (a link such as macOS `/var` would hide aliases).
@@ -2102,9 +2233,22 @@ mod tests {
                     Ok((mut s, _)) => {
                         let _ = s.set_nonblocking(false);
                         let mut buf = Vec::new();
-                        let _ = s.read_to_end(&mut buf);
-                        let _ = s.write_all(b"ALLOWED:");
-                        let _ = s.write_all(&buf);
+                        let mut chunk = [0u8; 256];
+                        while let Ok(n) = s.read(&mut chunk) {
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                            if buf.starts_with(b"GET ") && buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nHTTP_OK");
+                                buf.clear();
+                                break;
+                            }
+                        }
+                        if !buf.is_empty() {
+                            let _ = s.write_all(b"ALLOWED:");
+                            let _ = s.write_all(&buf);
+                        }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(5)),
                     Err(_) => break,
@@ -2238,5 +2382,116 @@ mod tests {
         assert_eq!(gone_trial.code, ErrorCode::FeatureMissing);
         assert!(!run_under(&shield, &format!("touch '{}'", marker_file.display())), "child must not run once relay socket is gone");
         assert!(!marker_file.exists(), "marker must never be created once relay socket is gone");
+    }
+
+    /// Positive and negative controls for the in-sandbox loopback-to-Unix `HTTPS_PROXY` bridge
+    /// inside `--unshare-net`: allowlisted hosts tunnel through `127.0.0.1:<port>` ->
+    /// `CRAFT_ANYTHING_PROXY_SOCKET`, unlisted hosts are rejected `403`, and direct TCP to the host
+    /// loopback fails inside `--unshare-net`.
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_network_loopback_proxy_enforces_allowlist() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Some(bwrap) = usable_bwrap() else { return };
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+
+        let allowed_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind allowed");
+        let allowed_addr = allowed_listener.local_addr().expect("allowed addr");
+        let allowed_port = allowed_addr.port();
+        let blocked_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind blocked");
+        let blocked_addr = blocked_listener.local_addr().expect("blocked addr");
+        let blocked_port = blocked_addr.port();
+        allowed_listener.set_nonblocking(true).expect("nb");
+        blocked_listener.set_nonblocking(true).expect("nb");
+
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let blocked_hits = Arc::new(AtomicUsize::new(0));
+        let (s1, s2, bh) = (stop.clone(), stop.clone(), blocked_hits.clone());
+
+        let t1 = std::thread::spawn(move || {
+            while !s1.load(Ordering::SeqCst) {
+                match allowed_listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        let mut buf = Vec::new();
+                        let mut chunk = [0u8; 256];
+                        while let Ok(n) = s.read(&mut chunk) {
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                            if buf.starts_with(b"GET ") && buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nHTTP_OK");
+                                buf.clear();
+                                break;
+                            }
+                        }
+                        if !buf.is_empty() {
+                            let _ = s.write_all(b"ALLOWED:");
+                            let _ = s.write_all(&buf);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(5)),
+                    Err(_) => break,
+                }
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            while !s2.load(Ordering::SeqCst) {
+                match blocked_listener.accept() {
+                    Ok(_) => {
+                        bh.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(5)),
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let policy = RelayPolicy::allow_only(&["allowed.example.test"], &[allowed_port])
+            .with_override("allowed.example.test", allowed_port, allowed_addr)
+            .with_override("blocked.example.test", blocked_port, blocked_addr)
+            .with_loopback(true);
+        let shield = ConfigShield::build_with_policy(std::slice::from_ref(&cfg), bwrap, host_with(Vec::new(), Vec::new()), policy).expect("shield");
+        shield.trial().expect("the mounts can be set up");
+
+        // Direct TCP to the host listener must fail inside `--unshare-net`.
+        let direct_res = probe(&shield, &format!("connect-tcp:{allowed_addr}"));
+        assert!(direct_res.starts_with("refused"), "direct host loopback succeeded inside --unshare-net: {direct_res}");
+
+        // Positive controls: CONNECT and absolute-URI HTTP through the loopback bridge reach the allowed host.
+        let connect_ok = probe(&shield, &format!("loopback-connect:allowed.example.test:{allowed_port}|PING"));
+        assert_eq!(connect_ok, "ok:ALLOWED:PING");
+        let http_ok = probe(&shield, &format!("loopback-http:allowed.example.test:{allowed_port}|/ping"));
+        assert!(http_ok.starts_with("HTTP/1.1 200 OK|") && http_ok.ends_with("|HTTP_OK"), "{http_ok}");
+
+        // Negative control: unlisted host through the loopback bridge is rejected 403.
+        let bad_host = probe(&shield, &format!("loopback-connect:blocked.example.test:{blocked_port}|SECRET"));
+        assert!(bad_host.starts_with("status:HTTP/1.1 403"), "unlisted host must be refused: {bad_host}");
+        assert_eq!(blocked_hits.load(Ordering::SeqCst), 0, "blocked upstream must never receive a connection");
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = t1.join();
+        let _ = t2.join();
+    }
+
+    #[test]
+    fn builder_sandbox_network_wrap_command_prepends_proxy_helper_when_configured() {
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let mut s = shield(&[&cfg]);
+        s.proxy_helper = None;
+        let plain = s.wrap_command(&"claude".into(), &["-p".into()]);
+        assert!(plain.1.ends_with(&["--".into(), "claude".into(), "-p".into()]), "{:?}", plain.1);
+
+        let wrapped = s.with_proxy_helper(PathBuf::from("/opt/ca/craft-anything-cli"), vec!["sandbox-proxy".into(), "--".into()]);
+        let with_proxy = wrapped.wrap_command(&"claude".into(), &["-p".into()]);
+        assert!(
+            with_proxy.1.ends_with(&["--".into(), "/opt/ca/craft-anything-cli".into(), "sandbox-proxy".into(), "--".into(), "claude".into(), "-p".into(),]),
+            "{:?}",
+            with_proxy.1
+        );
     }
 }
