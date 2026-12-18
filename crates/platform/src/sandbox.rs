@@ -314,7 +314,7 @@ impl ConfigShield {
                 "Keep projects outside the config folder.",
             ));
         }
-        if let Some(rt) = self.hidden_runtime.iter().find(|h| *h == &real || h.starts_with(&real)) {
+        if let Some(rt) = self.hidden_runtime.iter().find(|h| *h == &real || h.starts_with(&real) || real.starts_with(h)) {
             return Err(bad(
                 format!("The writable folder {} is, or holds, the hidden runtime folder {}.", real.display(), rt.display()),
                 "Keep projects outside system runtime and socket folders.",
@@ -399,7 +399,7 @@ impl ConfigShield {
             args.extend(["--setenv".into(), PROXY_SOCKET_ENV.into(), sandbox_sock.into()]);
         }
         for p in &self.pins {
-            if self.hidden_runtime.iter().any(|h| p == h || h.starts_with(p)) {
+            if self.hidden_runtime.iter().any(|h| p == h || h.starts_with(p) || p.starts_with(h)) {
                 continue;
             }
             args.extend(["--bind".into(), p.into(), p.into()]);
@@ -2493,5 +2493,26 @@ mod tests {
             "{:?}",
             with_proxy.1
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn builder_sandbox_network_refuses_writable_and_skips_pins_inside_hidden_runtime() {
+        let (_keep, base) = base();
+        let runtime = base.join("runtime");
+        let inside_rt = runtime.join("sub/work");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&inside_rt).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let mut s = shield(&[&outside]);
+        s.hidden_runtime = vec![runtime.clone()];
+        s.pins.push(inside_rt.clone());
+        let err = s.clone().writable(&inside_rt).unwrap_err();
+        assert_eq!(err.code, ErrorCode::BadSettings);
+
+        let (_prog, args) = s.wrap(&"true".into(), &[]);
+        let bind_targets: Vec<&OsString> = args.windows(2).filter_map(|w| if w[0] == "--bind" { Some(&w[1]) } else { None }).collect();
+        assert!(!bind_targets.iter().any(|t| Path::new(t).starts_with(&runtime)), "pin inside hidden_runtime pierced tmpfs: {bind_targets:?}");
     }
 }
