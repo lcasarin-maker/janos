@@ -76,6 +76,7 @@ fn show(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     if !supported(&entry.config) {
         return Err(ToolError::invalid("This backend does not offer CLI model options."));
     }
+    let _shield_scope = craft_anything_platform::ShieldScope::enter(ctx.session.builder_shield(&[])?);
     let stop = crate::model::Stop::for_tool(ctx.cancel.clone());
     let tuning = crate::cli_agents::acp_model_tuning(&entry.config, &entry.options, &stop)?;
     Ok(ToolOutput::Value(

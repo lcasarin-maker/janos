@@ -991,6 +991,8 @@ impl Worker {
                 let stop = crate::model::Stop::for_tool(self.stop.clone());
                 adapter.check_remote_options(&entry.options, host, &stop)?;
             } else {
+                let shield = self.engine.session().builder_shield(&[ws.root.as_path()])?;
+                let _shield_scope = craft_anything_platform::ShieldScope::enter(shield);
                 crate::cli_agents::check_builder_tools(adapter.as_ref(), &entry.config.model, &entry.options, &ws.root, &self.stop)?;
                 let program = crate::cli_agents::program_of(&entry.config, &entry.options)?;
                 // A saved path that's gone (an update moved it) or would start the wrong app runs another program: say which (#721).

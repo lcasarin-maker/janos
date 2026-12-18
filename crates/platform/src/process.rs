@@ -335,12 +335,7 @@ impl Process {
         };
         // What's left of the limit to enforce; messages still name the limit as configured.
         let budget = if self.behind { self.wall.saturating_sub(warmup.elapsed()) } else { self.wall };
-        let (program, lead) = crate::which::launch_target(&self.program);
-        // The shield set on this process wins; otherwise the one the calling thread runs under.
-        let (program, lead) = match self.shield.clone().or_else(crate::sandbox::ambient) {
-            Some(shield) => shield.wrap(&program, &lead),
-            None => (program, lead),
-        };
+        let (program, lead) = wrap_with_shield(&self.program, self.shield.as_ref());
         let mut wrap = CommandWrap::with_new(&program, |cmd| {
             cmd.args(&lead).args(&self.args);
             if self.env_clear {
@@ -1074,11 +1069,28 @@ pub struct Launch {
     log: Option<PathBuf>,
     label: Option<String>,
     remediation: Option<String>,
+    shield: Option<crate::sandbox::ConfigShield>,
 }
 
 impl Launch {
     pub fn new(program: impl AsRef<OsStr>) -> Self {
-        Launch { program: program.as_ref().to_owned(), args: Vec::new(), cwd: None, hide_console: false, log: None, label: None, remediation: None }
+        Launch {
+            program: program.as_ref().to_owned(),
+            args: Vec::new(),
+            cwd: None,
+            hide_console: false,
+            log: None,
+            label: None,
+            remediation: None,
+            shield: None,
+        }
+    }
+
+    /// Start the program inside a sandbox that keeps the operator's config folder read-only.
+    /// There is no fallback: if the sandbox can't start, the launch fails and nothing executes.
+    pub fn shielded(mut self, shield: crate::sandbox::ConfigShield) -> Self {
+        self.shield = Some(shield);
+        self
     }
 
     pub fn arg(mut self, a: impl AsRef<OsStr>) -> Self {
@@ -1150,8 +1162,9 @@ impl Launch {
     /// it. Dropping the handle leaves the program running.
     pub fn start_watched(self) -> Result<Launched, ToolError> {
         let name = self.display();
-        let mut cmd = std::process::Command::new(&self.program);
-        cmd.args(&self.args).stdin(Stdio::null());
+        let (program, lead) = wrap_with_shield(&self.program, self.shield.as_ref());
+        let mut cmd = std::process::Command::new(&program);
+        cmd.args(&lead).args(&self.args).stdin(Stdio::null());
         use_search_path(&mut cmd);
         match &self.log {
             Some(path) => {
@@ -1345,6 +1358,15 @@ impl Launched {
             log::warn!("program {}: still there {} s after it was stopped; not waiting for it", self.pid, REAP_GRACE.as_secs());
         }
         ended
+    }
+}
+
+/// Resolve `program` and wrap it in `shield` (or the thread's ambient shield scope) when set.
+fn wrap_with_shield(program: &OsStr, shield: Option<&crate::sandbox::ConfigShield>) -> (OsString, Vec<OsString>) {
+    let (program, lead) = crate::which::launch_target(program);
+    match shield.cloned().or_else(crate::sandbox::ambient) {
+        Some(shield) => shield.wrap(&program, &lead),
+        None => (program, lead),
     }
 }
 

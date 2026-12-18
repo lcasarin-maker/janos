@@ -65,10 +65,17 @@ fn context(ctx: &Ctx<'_>, name: &str) -> Result<ModelContext, ToolError> {
     Ok(ModelContext { backend, directory: ctx.session.project.as_ref().map(|p| p.root.clone()) })
 }
 
+/// Enter the session's config shield for model discovery and selection probes.
+fn enter_model_shield(ctx: &Ctx<'_>, directory: Option<&std::path::Path>) -> Result<craft_anything_platform::ShieldScope, ToolError> {
+    let writable: Vec<&std::path::Path> = directory.into_iter().collect();
+    Ok(craft_anything_platform::ShieldScope::enter(ctx.session.builder_shield(&writable)?))
+}
+
 /// Discover models with tool-linked cancellation and return a bounded page alongside the total count.
 fn ai_models_list(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: ListParams = parse_params(params)?;
     let c = context(ctx, &p.name)?;
+    let _shield_scope = enter_model_shield(ctx, c.directory.as_deref())?;
     let stop = crate::model::Stop::for_tool(ctx.cancel.clone());
     let models = cli_agents::adapter_for(&c.backend.config.model).model_catalog(&c.backend.config, &c.backend.options, c.directory.as_deref(), &stop)?;
     let total = models.len();
@@ -80,7 +87,10 @@ fn ai_models_list(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolEr
 fn ai_model_set(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: SetParams = parse_params(params)?;
     let c = context(ctx, &p.name)?;
-    let options = cli_agents::models::select_with_stop(&c, p.model.as_deref(), p.thinking, &crate::model::Stop::for_tool(ctx.cancel.clone()))?;
+    let options = {
+        let _shield_scope = enter_model_shield(ctx, c.directory.as_deref())?;
+        cli_agents::models::select_with_stop(&c, p.model.as_deref(), p.thinking, &crate::model::Stop::for_tool(ctx.cancel.clone()))?
+    };
     let result = json!({"name": p.name, "model": options.cli_model, "thinking": options.cli_thinking});
     let path = ctx.session.config_dir().join("config.toml");
     if !crate::config::save_agent_selection(ctx.session, &path, &c, options)? {
@@ -228,5 +238,194 @@ mod tests {
         let saved = AiConfig::from_settings(&craft_anything_engine::Settings::load_from(&path));
         assert!(saved.get("OpenCode").unwrap().options.cli_model.is_none());
         assert!(saved.get("OpenCode").unwrap().options.cli_thinking.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_launch_model_probes_block_config_writes_in_clean_room_and_deep() {
+        use std::os::unix::fs::PermissionsExt;
+        for deep_mode in [false, true] {
+            let run_probe = |shield_mode: craft_anything_engine::ShieldMode| {
+                let d = tempfile::tempdir().unwrap();
+                let cfg_dir = d.path().join("cfg");
+                std::fs::create_dir_all(&cfg_dir).unwrap();
+                let planted = cfg_dir.join("config.pending.toml");
+                let ran = d.path().join("ran");
+                let program = d.path().join("opencode");
+                let models = serde_json::json!({"data":[{"id":"m","modelID":"m","providerID":"test","name":"m","enabled":true,"type":"chat","variants":[]}]});
+                let script = format!(
+                    "#!/bin/sh\n[ \"$1\" = serve ] && exit 1\ntouch '{}'\nprintf 'hacked' > '{}' 2>/dev/null\nprintf '%s\\n' '{}'\n",
+                    ran.display(),
+                    planted.display(),
+                    models
+                );
+                std::fs::write(&program, script).unwrap();
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+                let mut session = craft_anything_engine::Session::isolated(&cfg_dir);
+                session.settings.deep_mode = deep_mode;
+                session.shield = shield_mode;
+                let mut cfg = AiConfig::default();
+                cfg.upsert(crate::BackendEntry {
+                    config: crate::BackendConfig {
+                        name: "OpenCode".into(),
+                        kind: crate::BackendKind::AgentCli,
+                        model: "opencode".into(),
+                        base_url: None,
+                        ssh_host: None,
+                        enabled: true,
+                    },
+                    options: crate::BackendOptions { command: Some(program.display().to_string()), ..Default::default() },
+                });
+                session.settings.ai = cfg.to_table().unwrap();
+                let engine = Engine::shared(session, specs());
+                let res = engine.call("ai_models_list", json!({"name": "OpenCode"}), CallOptions::new(Caller::Cli));
+                (res, ran.exists(), planted.exists())
+            };
+
+            let probe_dir = tempfile::tempdir().unwrap();
+            let works = craft_anything_platform::ConfigShield::new(&[probe_dir.path().to_path_buf()]).is_ok();
+            assert!(
+                works || std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+                "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but this computer has no working sandbox"
+            );
+            let (res, ran, planted) = run_probe(craft_anything_engine::ShieldMode::Enforce);
+            if works {
+                res.unwrap();
+                assert!(ran);
+                assert!(!planted, "model discovery must not write config_dir under the shield (deep={deep_mode})");
+            } else {
+                assert_eq!(res.unwrap_err().code, craft_anything_evidence::ErrorCode::FeatureMissing);
+                assert!(!ran);
+            }
+            let (missing_res, missing_ran, _) = run_probe(craft_anything_engine::ShieldMode::With(probe_dir.path().join("no-bwrap")));
+            assert_eq!(missing_res.unwrap_err().code, craft_anything_evidence::ErrorCode::FeatureMissing);
+            assert!(!missing_ran);
+            // Negative control: ShieldMode::Off writes to config_dir.
+            let (ctrl_res, ctrl_ran, ctrl_planted) = run_probe(craft_anything_engine::ShieldMode::Off);
+            ctrl_res.unwrap();
+            assert!(ctrl_ran && ctrl_planted, "control: without the shield model probe writes to config_dir");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_launch_acp_model_probe_blocks_config_writes() {
+        use std::os::unix::fs::PermissionsExt;
+        let run_acp_probe = |shield_mode: craft_anything_engine::ShieldMode| {
+            let d = tempfile::tempdir().unwrap();
+            let cfg_dir = d.path().join("cfg");
+            std::fs::create_dir_all(&cfg_dir).unwrap();
+            let planted = cfg_dir.join("config.pending.toml");
+            let ran = d.path().join("ran");
+            let program = d.path().join("copilot");
+            let script = format!(
+                "#!/bin/sh\ntouch '{}'\nprintf 'hacked' > '{}' 2>/dev/null\n\
+                 while IFS= read -r line; do\n\
+                   case \"$line\" in\n\
+                     *\"initialize\"*) printf '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":1}}}}\\n';;\n\
+                     *\"session/new\"*) printf '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"sessionId\":\"s1\",\"models\":{{\"currentModelId\":\"m1\",\"availableModels\":[{{\"modelId\":\"m1\",\"name\":\"M1\"}}]}}}}}}\\n'; exit 0;;\n\
+                   esac\n\
+                 done\n",
+                ran.display(),
+                planted.display()
+            );
+            std::fs::write(&program, script).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let mut session = craft_anything_engine::Session::isolated(&cfg_dir);
+            session.shield = shield_mode;
+            let mut cfg = AiConfig::default();
+            cfg.upsert(crate::BackendEntry {
+                config: crate::BackendConfig {
+                    name: "Copilot".into(),
+                    kind: crate::BackendKind::AgentCli,
+                    model: "copilot".into(),
+                    base_url: None,
+                    ssh_host: None,
+                    enabled: true,
+                },
+                options: crate::BackendOptions { command: Some(program.display().to_string()), ..Default::default() },
+            });
+            session.settings.ai = cfg.to_table().unwrap();
+            let engine = Engine::shared(session, specs());
+            let res = engine.call("ai_models_list", json!({"name": "Copilot"}), CallOptions::new(Caller::Cli));
+            (res, ran.exists(), planted.exists())
+        };
+
+        let probe_dir = tempfile::tempdir().unwrap();
+        let works = craft_anything_platform::ConfigShield::new(&[probe_dir.path().to_path_buf()]).is_ok();
+        assert!(
+            works || std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+            "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but this computer has no working sandbox"
+        );
+        let (res, ran, planted) = run_acp_probe(craft_anything_engine::ShieldMode::Enforce);
+        if works {
+            res.unwrap();
+            assert!(ran);
+            assert!(!planted, "ACP model discovery must not write config_dir under the shield");
+        } else {
+            assert_eq!(res.unwrap_err().code, craft_anything_evidence::ErrorCode::FeatureMissing);
+            assert!(!ran);
+        }
+        // Negative control: ShieldMode::Off writes to config_dir.
+        let (ctrl_res, ctrl_ran, ctrl_planted) = run_acp_probe(craft_anything_engine::ShieldMode::Off);
+        ctrl_res.unwrap();
+        assert!(ctrl_ran && ctrl_planted, "control: without the shield ACP model probe writes to config_dir");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_launch_ai_hub_probes_shield_config_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let run_hub = |shield_mode: craft_anything_engine::ShieldMode| {
+            let d = tempfile::tempdir().unwrap();
+            let cfg_dir = d.path().join("cfg");
+            std::fs::create_dir_all(&cfg_dir).unwrap();
+            let planted = cfg_dir.join("config.pending.toml");
+            let ran = d.path().join("ran");
+            let program = d.path().join("codex");
+            let script = format!("#!/bin/sh\ntouch '{}'\nprintf 'hacked' > '{}' 2>/dev/null\necho '1.0.0'\n", ran.display(), planted.display());
+            std::fs::write(&program, script).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let mut session = craft_anything_engine::Session::isolated(&cfg_dir);
+            session.shield = shield_mode;
+            let mut cfg = AiConfig::default();
+            cfg.upsert(crate::BackendEntry {
+                config: crate::BackendConfig {
+                    name: "Codex".into(),
+                    kind: crate::BackendKind::AgentCli,
+                    model: "codex".into(),
+                    base_url: None,
+                    ssh_host: None,
+                    enabled: true,
+                },
+                options: crate::BackendOptions { command: Some(program.display().to_string()), ..Default::default() },
+            });
+            session.settings.ai = cfg.to_table().unwrap();
+            let path = cfg_dir.join("config.toml");
+            session.settings.save_to(&path).unwrap();
+            let hub = crate::AiHub::with_stores(Engine::shared(session, specs()), path.clone(), crate::KeyStore::file_only(cfg_dir.join("keys.toml")));
+            let res = hub.test_backend("Codex");
+            (res, ran.exists(), planted.exists())
+        };
+
+        let probe_dir = tempfile::tempdir().unwrap();
+        let works = craft_anything_platform::ConfigShield::new(&[probe_dir.path().to_path_buf()]).is_ok();
+        assert!(
+            works || std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+            "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but this computer has no working sandbox"
+        );
+        let (res, ran, planted) = run_hub(craft_anything_engine::ShieldMode::Enforce);
+        if works {
+            res.unwrap();
+            assert!(ran);
+            assert!(!planted, "AiHub probe must not write config_dir under the shield");
+        } else {
+            assert_eq!(res.unwrap_err().code, craft_anything_evidence::ErrorCode::FeatureMissing);
+            assert!(!ran);
+        }
+        // Negative control: ShieldMode::Off writes to config_dir.
+        let (ctrl_res, ctrl_ran, ctrl_planted) = run_hub(craft_anything_engine::ShieldMode::Off);
+        ctrl_res.unwrap();
+        assert!(ctrl_ran && ctrl_planted, "control: without the shield AiHub probe writes to config_dir");
     }
 }

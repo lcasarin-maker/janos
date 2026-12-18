@@ -1078,6 +1078,23 @@ fn acp_for(spec: &CliSpec) -> Option<AcpConversation> {
     }
     let local = spec.config.ssh_host.as_deref().is_none_or(|h| h.trim().is_empty());
     let acp_args = selected_acp_args(adapter.as_ref(), &agent, &spec.options).filter(|_| local)?;
+    // Check and enter the shield before `program_of` so even an OpenCode version probe cannot run unshielded.
+    if let Err(e) = &spec.shield {
+        return Some(
+            AcpConversation::new(
+                &spec.config.name,
+                &agent,
+                String::new(),
+                Vec::new(),
+                std::env::temp_dir(),
+                McpCommand::local_or_remote(false, None, None),
+                None,
+            )
+            .with_adapter(adapter)
+            .with_shield(Err(e.clone())),
+        );
+    }
+    let _shield_scope = spec.shield.as_ref().ok().and_then(|s| s.as_ref()).cloned().map(|s| craft_anything_platform::ShieldScope::enter(Some(s)));
     // No program to start: the plain run reports why.
     let program = program_of(&spec.config, &spec.options).ok()?;
     // Same modes as the plain runner, including Clean room chat (no builder, not deep).
@@ -1318,13 +1335,6 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
     let RunState { session, verified, lost, failure, empty } = state;
     let name = spec.config.name.clone();
     let agent = spec.config.model.clone();
-    let program = match program_of(&spec.config, &spec.options) {
-        Ok(program) => program,
-        Err(e) => {
-            let _ = tx.send(AgentEvent::Error { message: e.message, remediation: e.remediation, log: None });
-            return nothing_done(&name);
-        }
-    };
     let remote = spec.config.ssh_host.clone().filter(|h| !h.trim().is_empty());
     // A shield that could not be made is refused before anything starts: the agent never runs
     // here without the protection it was asked to run under.
@@ -1343,9 +1353,16 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
         });
         return nothing_done(&name);
     }
-    // Everything this run starts from here on (probes, discovery, clean-up, the agent itself) runs
-    // under the shield. Only `Ok(Some(_))` reaches this point with a shield.
-    let _shield_scope = craft_anything_platform::ShieldScope::enter(spec.shield.clone().ok().flatten());
+    // Everything this run starts from here on (program probes, discovery, clean-up, the agent itself)
+    // runs under the shield. Do not clobber an outer ambient scope when `spec.shield` is `Ok(None)`.
+    let _shield_scope = spec.shield.as_ref().ok().and_then(|s| s.as_ref()).cloned().map(|s| craft_anything_platform::ShieldScope::enter(Some(s)));
+    let program = match program_of(&spec.config, &spec.options) {
+        Ok(program) => program,
+        Err(e) => {
+            let _ = tx.send(AgentEvent::Error { message: e.message, remediation: e.remediation, log: None });
+            return nothing_done(&name);
+        }
+    };
     // A folder chosen for it is on the computer it runs on: on another one, it's set below.
     let mut adapter = match remote {
         None => spec.adapters.for_backend(&agent, &spec.options),
@@ -4613,6 +4630,26 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
         let starts = std::fs::read_to_string(work.path().join("starts")).unwrap_or_default();
         assert!(starts.contains("--help") && starts.contains("--json"), "the probe or the run never started under the shield: {starts:?} {output:?}");
         assert!(!planted.exists(), "a program of the run wrote into the config folder");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_launch_acp_for_refuses_missing_shield() {
+        use std::os::unix::fs::PermissionsExt;
+        let work = tempfile::tempdir().unwrap();
+        let ran = work.path().join("ran");
+        let program = work.path().join("copilot");
+        std::fs::write(&program, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config =
+            BackendConfig { name: "Copilot".into(), kind: BackendKind::AgentCli, model: "copilot".into(), base_url: None, ssh_host: None, enabled: true };
+        let options = BackendOptions { command: Some(program.display().to_string()), ..Default::default() };
+        let mut spec = CliSpec::new(config, options, false, None);
+        spec.shield = Err(ToolError::unavailable("Deep mode cannot start programs for the builder: no sandbox"));
+        let conv = acp_for(&spec).expect("returns conversation to carry refusal");
+        let err = conv.model_choices(Duration::from_secs(2)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::FeatureMissing);
+        assert!(!ran.exists(), "ACP probe must not start when shield failed");
     }
 
     #[test]

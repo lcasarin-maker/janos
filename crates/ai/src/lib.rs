@@ -676,6 +676,16 @@ impl AiHub {
         self.settings_path().parent().map(failure_log::dir_in)
     }
 
+    /// Build the config shield for local CLI probes without holding the session lock across I/O.
+    fn builder_shield(&self, writable: &[&Path]) -> Result<Option<craft_anything_platform::ConfigShield>, ToolError> {
+        if let Some(session) = self.engine.try_session() {
+            return session.builder_shield(writable);
+        }
+        let dir = self.settings_path().parent().map(Path::to_path_buf);
+        let session = craft_anything_engine::Session::for_a_run_from(Settings::load_from(&self.settings_path()), dir, None);
+        session.builder_shield(writable)
+    }
+
     /// The current AI configuration. Never blocks on a running tool: if the session is busy the
     /// saved settings file is read instead.
     pub fn config(&self) -> AiConfig {
@@ -887,6 +897,7 @@ impl AiHub {
                 return Err(ToolError::invalid("An SSH host can't begin with a '-'.")
                     .with_remediation("Enter the computer's name or address as it is in ~/.ssh/config."));
             }
+            let _shield_scope = craft_anything_platform::ShieldScope::enter(self.builder_shield(&[])?);
             let program = crate::cli_agents::program_of(&entry.config, &entry.options)?;
             // A git server alias is never a computer that can run the agent, even when it is
             // typed rather than picked from the detected list.
@@ -988,6 +999,10 @@ impl AiHub {
     /// For each agent app on this computer whose saved program can't be used (an update moved it,
     /// #721), the program that runs in its place. It looks at the disk and PATH: call it on a worker.
     pub fn replaced_programs(&self) -> std::collections::BTreeMap<String, String> {
+        let Ok(shield) = self.builder_shield(&[]) else {
+            return std::collections::BTreeMap::new();
+        };
+        let _shield_scope = craft_anything_platform::ShieldScope::enter(shield);
         self.config()
             .backends
             .into_iter()
@@ -1115,7 +1130,10 @@ impl AiHub {
         }
         match (e.config.kind, model_in_use(&e.config, Some(&e.options))) {
             (_, None) => Ok(Vec::new()),
-            (BackendKind::AgentCli, Some(_)) => cli_agents::adapter_for(&e.config.model).model_choices(&e.config, &e.options),
+            (BackendKind::AgentCli, Some(_)) => {
+                let _shield_scope = craft_anything_platform::ShieldScope::enter(self.builder_shield(&[])?);
+                cli_agents::adapter_for(&e.config.model).model_choices(&e.config, &e.options)
+            }
             _ => self.list_models(name),
         }
     }
@@ -1134,6 +1152,8 @@ impl AiHub {
 
     /// Model metadata from an agent's own instance; no API-provider catalogue is substituted.
     pub fn agent_models(&self, context: &ModelContext) -> Result<Vec<AgentModel>, ToolError> {
+        let writable: Vec<&Path> = context.directory.iter().map(PathBuf::as_path).collect();
+        let _shield_scope = craft_anything_platform::ShieldScope::enter(self.builder_shield(&writable)?);
         let e = &context.backend;
         cli_agents::adapter_for(&e.config.model).model_catalog(&e.config, &e.options, context.directory.as_deref(), &Stop::default())
     }
@@ -1147,7 +1167,11 @@ impl AiHub {
 
     /// Commit a picker selection only if its captured settings and project are still current.
     pub fn set_agent_selection(&self, context: &ModelContext, model: Option<&str>, thinking: Option<Effort>) -> Result<bool, ToolError> {
-        let options = cli_agents::models::select(context, model, thinking)?;
+        let options = {
+            let writable: Vec<&Path> = context.directory.iter().map(PathBuf::as_path).collect();
+            let _shield_scope = craft_anything_platform::ShieldScope::enter(self.builder_shield(&writable)?);
+            cli_agents::models::select(context, model, thinking)?
+        };
         // Re-read and compare under the same lock as the save. A long catalogue lookup must
         // not overwrite another settings change that finished while it was running.
         let mut session = self.engine.session();
@@ -1161,6 +1185,7 @@ impl AiHub {
         if !model_options::supported(&entry.config) {
             return Err(ToolError::invalid("This backend does not offer CLI model options."));
         }
+        let _shield_scope = craft_anything_platform::ShieldScope::enter(self.builder_shield(&[])?);
         cli_agents::acp_model_tuning(&entry.config, &entry.options, &Stop::default())
     }
 
@@ -1651,6 +1676,7 @@ impl AiHub {
         let name = e.config.name.as_str();
         let start = Instant::now();
         if e.config.kind == BackendKind::AgentCli {
+            let _shield_scope = craft_anything_platform::ShieldScope::enter(self.builder_shield(&[])?);
             let program = cli_agents::program_of(&e.config, &e.options)?;
             // Started as a run starts it, so an agent inside a desktop app (ZCode) runs headless.
             let probe = cli_agents::AgentAdapters::built_in().for_backend(&e.config.model, &e.options);

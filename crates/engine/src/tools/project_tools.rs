@@ -755,7 +755,7 @@ fn project_play(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErro
     if crate::outputs::site_dir(&app).is_some() {
         return Err(ToolError::new(ErrorCode::NotSupported, "This project made a website.").with_remediation("Use project_preview to see it."));
     }
-    let out = super::pin_tools::start(ctx, &app, &crate::pins::play_log(&ws), p.another, "the finished project")?;
+    let out = super::pin_tools::start(ctx, &ws.root, &app, &crate::pins::play_log(&ws), p.another, "the finished project")?;
     Ok(ToolOutput::Value(out))
 }
 

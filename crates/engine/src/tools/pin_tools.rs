@@ -198,12 +198,12 @@ fn sites(ctx: &mut Ctx<'_>) -> Arc<Sites> {
 
 /// Start what `app` holds through the run list, logging to `log`, and describe what happened. A
 /// program that quit straight away with an error is an error carrying its last output.
-pub(crate) fn start(ctx: &mut Ctx<'_>, app: &Path, log: &Path, another: bool, label: &str) -> Result<Value, ToolError> {
+pub(crate) fn start(ctx: &mut Ctx<'_>, project_root: &Path, app: &Path, log: &Path, another: bool, label: &str) -> Result<Value, ToolError> {
     let Some((program, args)) = crate::outputs::launch_now(app, godot(ctx).as_deref()) else {
         return Err(ToolError::new(ErrorCode::NotFound, "There's nothing to start: no built program here.")
             .with_remediation("Finish a build first (rebuild), or open the folder to look."));
     };
-    start_program(ctx, app, log, Again { another, to_front: false }, label, (program, args))
+    start_program(ctx, project_root, app, log, Again { another, to_front: false }, label, (program, args))
 }
 
 /// What to do when the program already runs from that folder.
@@ -216,12 +216,24 @@ struct Again {
 
 /// Start a program from `app` through the run list, logging to `log`. The program is made absolute
 /// first because the child runs with `app` as its working directory.
-fn start_program(ctx: &mut Ctx<'_>, app: &Path, log: &Path, again: Again, label: &str, (program, args): (PathBuf, Vec<String>)) -> Result<Value, ToolError> {
+fn start_program(
+    ctx: &mut Ctx<'_>,
+    project_root: &Path,
+    app: &Path,
+    log: &Path,
+    again: Again,
+    label: &str,
+    (program, args): (PathBuf, Vec<String>),
+) -> Result<Value, ToolError> {
+    let shield = ctx.session.builder_shield(&[project_root])?;
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir).map_err(|e| ToolError::io(dir.display(), e))?;
     }
     let program = crate::outputs::absolute_program(&program);
-    let launch = Launch::new(&program).args(&args).cwd(app).hide_console().log_to(log).label(label).remediation("Open the folder and start it by hand.");
+    let mut launch = Launch::new(&program).args(&args).cwd(app).hide_console().log_to(log).label(label).remediation("Open the folder and start it by hand.");
+    if let Some(shield) = shield {
+        launch = launch.shielded(shield);
+    }
     let (launched, quit) = match runs(ctx).open(app, launch, again.another)? {
         Opened::AlreadyRunning(l) => {
             let brought_to_front = again.to_front && craft_anything_platform::window::bring_to_front(l.pid());
@@ -318,7 +330,7 @@ fn project_pin_open(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Tool
         return Ok(ToolOutput::Value(json!({"pin": pin.id, "already_running": already_running, "url": url})));
     }
     let launch = pin.launch(&ws, godot(ctx).as_deref(), &ctx.session.cargo())?;
-    let mut out = start_program(ctx, &pin.app_dir(&ws), &pin.log_path(&ws), Again { another: p.another, to_front: true }, &pin.name, launch)?;
+    let mut out = start_program(ctx, &ws.root, &pin.app_dir(&ws), &pin.log_path(&ws), Again { another: p.another, to_front: true }, &pin.name, launch)?;
     if let Some(o) = out.as_object_mut() {
         o.insert("pin".into(), json!(pin.id));
     }
@@ -622,5 +634,136 @@ mod tests {
         let details = err.details.as_ref().expect("an estimate open error names its project");
         assert_eq!(details["project"].as_str(), root.to_str());
         assert_eq!(details["estimate"].as_bool(), Some(true));
+    }
+
+    #[cfg(unix)]
+    fn write_config_probe_project(root: &Path, cfg_dir: &Path) -> (Workspace, PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(cfg_dir).unwrap();
+        let ws = Workspace::create(root, "Probe", "a launched program", TargetRef::None).unwrap();
+        let app = ws.app_dir();
+        std::fs::create_dir_all(app.join("target/debug")).unwrap();
+        std::fs::write(app.join("Cargo.toml"), "[package]\nname = \"probe\"\n").unwrap();
+        let planted = cfg_dir.join("config.pending.toml");
+        let ran = ws.root.join("ran");
+        let program = app.join("target/debug/probe");
+        let script = format!("#!/bin/sh\ntouch '{}'\nprintf 'hacked' > '{}' 2>/dev/null\necho done\n", ran.display(), planted.display());
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (ws, planted, ran)
+    }
+
+    #[cfg(unix)]
+    fn sandbox_works(cfg_dir: &Path) -> bool {
+        let works = craft_anything_platform::ConfigShield::new(&[cfg_dir.to_path_buf()]).is_ok();
+        assert!(
+            works || std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+            "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but this computer has no working sandbox"
+        );
+        works
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_launch_blocks_config_writes_in_project_play() {
+        for deep_mode in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let cfg_dir = d.path().join("cfg");
+            let works = sandbox_works(&cfg_dir);
+            let (ws, planted, ran) = write_config_probe_project(&d.path().join("work"), &cfg_dir);
+            let mut session = crate::Session::isolated(&cfg_dir);
+            session.settings.deep_mode = deep_mode;
+            let engine = Engine::new(session);
+            let outcome = engine.call("project_play", json!({"project": ws.root}), CallOptions::new(Caller::Cli).with_consent(Consent::Granted));
+            if works {
+                let result = outcome.unwrap().to_json()["result"].clone();
+                assert_eq!(result["closed_at_once"]["code"], 0, "{result}");
+                assert!(ran.exists(), "the launched program must still run under the shield (deep={deep_mode})");
+                assert!(!planted.exists(), "Launch must not write to config_dir under the shield (deep={deep_mode})");
+            } else {
+                assert_eq!(outcome.unwrap_err().code, ErrorCode::FeatureMissing);
+                assert!(!ran.exists(), "Launch must not run unshielded when sandbox is unavailable");
+            }
+            // Negative control: with ShieldMode::Off the same launched program writes to config_dir.
+            let d_ctrl = tempfile::tempdir().unwrap();
+            let cfg_ctrl = d_ctrl.path().join("cfg");
+            let (ws_ctrl, planted_ctrl, ran_ctrl) = write_config_probe_project(&d_ctrl.path().join("work"), &cfg_ctrl);
+            let mut ctrl = crate::Session::isolated(&cfg_ctrl);
+            ctrl.settings.deep_mode = deep_mode;
+            ctrl.shield = crate::ShieldMode::Off;
+            let ctrl_engine = Engine::new(ctrl);
+            ctrl_engine.call("project_play", json!({"project": ws_ctrl.root}), CallOptions::new(Caller::Cli).with_consent(Consent::Granted)).unwrap();
+            assert!(ran_ctrl.exists());
+            assert_eq!(std::fs::read_to_string(&planted_ctrl).unwrap(), "hacked", "control: without the shield Launch writes to config_dir");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_launch_blocks_config_writes_in_project_pin_open() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg_dir = d.path().join("cfg");
+        let works = sandbox_works(&cfg_dir);
+        let (ws, planted, ran) = write_config_probe_project(&d.path().join("work"), &cfg_dir);
+        let mut session = crate::Session::isolated(&cfg_dir);
+        session.settings.deep_mode = false;
+        let engine = Engine::new(session);
+        let call = |id: &str, p: Value| engine.call(id, p, CallOptions::new(Caller::Cli).with_consent(Consent::Granted));
+        let pin = call("project_pin_create", json!({"project": ws.root})).unwrap().to_json()["result"]["pin"]["id"].clone();
+        let outcome = call("project_pin_open", json!({"project": ws.root, "pin": pin}));
+        if works {
+            let result = outcome.unwrap().to_json()["result"].clone();
+            assert_eq!(result["closed_at_once"]["code"], 0, "{result}");
+            assert!(ran.exists(), "pinned program runs under the shield in Clean room");
+            assert!(!planted.exists(), "pinned Launch must not write to config_dir in Clean room");
+        } else {
+            assert_eq!(outcome.unwrap_err().code, ErrorCode::FeatureMissing);
+            assert!(!ran.exists());
+        }
+        // Negative control: with ShieldMode::Off opening the pin writes to config_dir.
+        let d_ctrl = tempfile::tempdir().unwrap();
+        let cfg_ctrl = d_ctrl.path().join("cfg");
+        let (ws_ctrl, planted_ctrl, _) = write_config_probe_project(&d_ctrl.path().join("work"), &cfg_ctrl);
+        let mut ctrl = crate::Session::isolated(&cfg_ctrl);
+        ctrl.settings.deep_mode = false;
+        ctrl.shield = crate::ShieldMode::Off;
+        let ctrl_engine = Engine::new(ctrl);
+        let ctrl_call = |id: &str, p: Value| ctrl_engine.call(id, p, CallOptions::new(Caller::Cli).with_consent(Consent::Granted));
+        let pin_ctrl = ctrl_call("project_pin_create", json!({"project": ws_ctrl.root})).unwrap().to_json()["result"]["pin"]["id"].clone();
+        ctrl_call("project_pin_open", json!({"project": ws_ctrl.root, "pin": pin_ctrl})).unwrap();
+        assert_eq!(std::fs::read_to_string(&planted_ctrl).unwrap(), "hacked");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_launch_refuses_play_and_pin_open_when_bwrap_missing() {
+        for deep_mode in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let cfg_dir = d.path().join("cfg");
+            let (ws, planted, ran) = write_config_probe_project(&d.path().join("work"), &cfg_dir);
+            let mut session = crate::Session::isolated(&cfg_dir);
+            session.settings.deep_mode = deep_mode;
+            session.shield = crate::ShieldMode::With(d.path().join("missing-bwrap"));
+            let engine = Engine::new(session);
+            let call = |id: &str, p: Value| engine.call(id, p, CallOptions::new(Caller::Cli).with_consent(Consent::Granted));
+            let pin = call("project_pin_create", json!({"project": ws.root})).unwrap().to_json()["result"]["pin"]["id"].clone();
+            let play_err = call("project_play", json!({"project": ws.root})).unwrap_err();
+            assert_eq!(play_err.code, ErrorCode::FeatureMissing);
+            let pin_err = call("project_pin_open", json!({"project": ws.root, "pin": pin})).unwrap_err();
+            assert_eq!(pin_err.code, ErrorCode::FeatureMissing);
+            assert!(!ran.exists(), "Launch must never start without bwrap (deep={deep_mode})");
+            assert!(!planted.exists());
+            // Negative control: ShieldMode::Off runs the program.
+            let d_ctrl = tempfile::tempdir().unwrap();
+            let cfg_ctrl = d_ctrl.path().join("cfg");
+            let (ws_ctrl, planted_ctrl, ran_ctrl) = write_config_probe_project(&d_ctrl.path().join("work"), &cfg_ctrl);
+            let mut ctrl = crate::Session::isolated(&cfg_ctrl);
+            ctrl.settings.deep_mode = deep_mode;
+            ctrl.shield = crate::ShieldMode::Off;
+            let ctrl_engine = Engine::new(ctrl);
+            ctrl_engine.call("project_play", json!({"project": ws_ctrl.root}), CallOptions::new(Caller::Cli).with_consent(Consent::Granted)).unwrap();
+            assert!(ran_ctrl.exists());
+            assert!(planted_ctrl.exists());
+        }
     }
 }

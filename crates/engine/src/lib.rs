@@ -449,6 +449,7 @@ impl Engine {
             let mut isolated = Session::isolated(&session.config_dir());
             isolated.settings = session.settings.clone();
             isolated.deep_for_run = session.deep_for_run;
+            isolated.shield = session.shield.clone();
             // The window may stay open while the person opens another project: what it saved
             // belongs to the project it was started from.
             let started_in = session.project.clone();

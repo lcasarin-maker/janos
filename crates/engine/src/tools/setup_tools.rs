@@ -158,6 +158,20 @@ pub struct AppOpenParams {
     pub app: String,
 }
 
+fn open_engine_app(ctx: &Ctx<'_>, app: &str, path: &std::path::Path) -> Result<(), ToolError> {
+    let shield = ctx.session.builder_shield(&[])?;
+    let mut launch = if path.extension().is_some_and(|e| e == "app") {
+        craft_anything_platform::Launch::new("open").arg(path)
+    } else {
+        craft_anything_platform::Launch::new(path)
+    };
+    if let Some(shield) = shield {
+        launch = launch.shielded(shield);
+    }
+    launch.label(app.to_string()).start()?;
+    Ok(())
+}
+
 fn engines_app_open(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: AppOpenParams = parse_params(params)?;
     let inv = game::inventory(&game::Places::here(ctx.session.settings.engine_store_dir()));
@@ -170,12 +184,7 @@ fn engines_app_open(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Tool
         return Err(ToolError::new(ErrorCode::NotFound, format!("{} isn't installed on this computer.", p.app))
             .with_remediation("Install it first (engines_install unity or unreal)."));
     };
-    let launch = if path.extension().is_some_and(|e| e == "app") {
-        craft_anything_platform::Launch::new("open").arg(&path)
-    } else {
-        craft_anything_platform::Launch::new(&path)
-    };
-    launch.label(p.app.clone()).start()?;
+    open_engine_app(ctx, &p.app, &path)?;
     Ok(ToolOutput::Value(json!({"opened": path.display().to_string()})))
 }
 
@@ -562,6 +571,7 @@ fn engines_install(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolE
                 ctx.report(fraction, format!("{} installer: {} of {} MB", b.name(), mb(got), total.map_or("?".into(), |t| mb(t).to_string())));
             };
             let file = game::download_installer(b, &store.join("installers"), Some(cancel), &progress)?;
+            let _shield_scope = craft_anything_platform::ShieldScope::enter(ctx.session.builder_shield(&[])?);
             game::run_installer(&file)?;
             return Ok(ToolOutput::Value(json!({"installer_opened": file.display().to_string(), "engine": id})));
         }
@@ -880,5 +890,56 @@ mod tests {
         assert_ne!(dir, crate::settings::config_dir(), "never the computer's own folder");
         assert!(e.session().settings.engines.only_configured, "changing a setting keeps the test session from finding this computer's engines");
         assert_eq!(e.session().settings.ghidra_launcher(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_launch_blocks_config_writes_in_engines_app_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let run_app = |shield_mode: crate::ShieldMode| {
+            let d = tempfile::tempdir().unwrap();
+            let cfg_dir = d.path().join("cfg");
+            std::fs::create_dir_all(&cfg_dir).unwrap();
+            let planted = cfg_dir.join("config.pending.toml");
+            let ran = d.path().join("ran");
+            let app = d.path().join("unity_hub");
+            std::fs::write(&app, format!("#!/bin/sh\nprintf 'hacked' > '{}' 2>/dev/null\ntouch '{}'\n", planted.display(), ran.display())).unwrap();
+            std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut session = crate::Session::isolated(&cfg_dir);
+            session.shield = shield_mode;
+            let cancel = crate::CancelToken::default();
+            let ctx = Ctx { tool: "engines_app_open", session: &mut session, cancel, progress: &|_| {}, caller: Caller::Cli };
+            let res = open_engine_app(&ctx, "unity_hub", &app);
+            if res.is_ok() {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !ran.exists() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+            (res, ran.exists(), planted.exists())
+        };
+
+        let d = tempfile::tempdir().unwrap();
+        let works = craft_anything_platform::ConfigShield::new(&[d.path().join("probe")]).is_ok();
+        assert!(
+            works || std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+            "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but this computer has no working sandbox"
+        );
+        let (res, ran, planted) = run_app(crate::ShieldMode::Enforce);
+        if works {
+            res.unwrap();
+            assert!(ran, "app should run under the shield");
+            assert!(!planted, "app must not write config_dir under the shield");
+        } else {
+            assert_eq!(res.unwrap_err().code, ErrorCode::FeatureMissing);
+            assert!(!ran);
+        }
+        let (missing_res, missing_ran, _) = run_app(crate::ShieldMode::With(d.path().join("no-bwrap")));
+        assert_eq!(missing_res.unwrap_err().code, ErrorCode::FeatureMissing);
+        assert!(!missing_ran);
+        // Negative control: ShieldMode::Off writes to config_dir.
+        let (ctrl_res, ctrl_ran, ctrl_planted) = run_app(crate::ShieldMode::Off);
+        ctrl_res.unwrap();
+        assert!(ctrl_ran && ctrl_planted, "control: without the shield app writes to config_dir");
     }
 }
