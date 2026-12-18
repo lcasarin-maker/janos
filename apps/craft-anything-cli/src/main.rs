@@ -16,6 +16,7 @@ use craft_anything_engine::{CallOptions, Caller, CancelToken, Consent, Engine, R
 use craft_anything_evidence::ToolError;
 use output::Format;
 use serde_json::{Value, json};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -118,6 +119,13 @@ pub enum Command {
     /// added while it works (printed as the hook's JSON; nothing when none wait).
     #[command(hide = true)]
     BuilderNotes { dir: PathBuf },
+    /// Internal helper: bridge loopback `HTTPS_PROXY`/`HTTP_PROXY` to `CRAFT_ANYTHING_PROXY_SOCKET`
+    /// inside an isolated sandbox network namespace.
+    #[command(hide = true)]
+    SandboxProxy {
+        #[arg(last = true, required = true, allow_hyphen_values = true)]
+        command: Vec<OsString>,
+    },
     /// Run a tool by name: `craft-anything-cli <tool> [path] [--key value] [--json '{..}' | @file.json | -]`.
     #[command(external_subcommand)]
     Tool(Vec<String>),
@@ -277,7 +285,9 @@ pub fn interrupt_token() -> CancelToken {
 }
 
 fn run(mut cli: Cli) -> u8 {
-    cli.allow_run = allow_run_for(caller(), cli.allow_run);
+    if !matches!(cli.command, Command::SandboxProxy { .. }) {
+        cli.allow_run = allow_run_for(caller(), cli.allow_run);
+    }
     let f = cli.format();
     match &cli.command {
         // Runs after every tool call of a builder: no engine, nothing but the hook's JSON on stdout.
@@ -287,6 +297,19 @@ fn run(mut cli: Cli) -> u8 {
                 println!("{out}");
             }
             0
+        }
+        Command::SandboxProxy { command } => {
+            let Some((program, args)) = command.split_first() else {
+                return usage("sandbox-proxy needs a command after --");
+            };
+            let socket = craft_anything_platform::sandbox::relay::proxy_socket_from_env();
+            match craft_anything_platform::sandbox::relay::exec_through_loopback_proxy(&socket, program, args) {
+                Ok(code) => u8::try_from(code).unwrap_or(1),
+                Err(e) => {
+                    eprintln!("craft-anything sandbox-proxy: {}", e.message);
+                    1
+                }
+            }
         }
         Command::Mcp { all_tools, restricted, allow_web, allow_capture, inbox, targets } => {
             let engine = match make_engine(cli.project.as_deref(), cli.deep_for_run()) {
@@ -582,5 +605,28 @@ fn tool(cli: &Cli, args: &[String], f: Format) -> u8 {
             0
         }
         Err(e) => fail(&e, f),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sandbox_proxy_parses_verbatim_trailing_command_with_global_like_flags() {
+        let parsed = Cli::try_parse_from(["craft-anything-cli", "sandbox-proxy", "--", "claude", "--json", "--deep", "--project", "x", "-p", "hi"]);
+        assert!(parsed.is_ok(), "{parsed:?}");
+        if let Ok(cli) = parsed {
+            assert!(
+                matches!(
+                    cli.command,
+                    Command::SandboxProxy { ref command }
+                        if command.iter().map(|s| s.to_string_lossy().into_owned()).collect::<Vec<_>>()
+                            == vec!["claude", "--json", "--deep", "--project", "x", "-p", "hi"]
+                ),
+                "{:?}",
+                cli.command
+            );
+        }
     }
 }

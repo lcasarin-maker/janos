@@ -577,3 +577,32 @@ fn uninstall_text_shows_why_a_client_blocks_it_and_the_fix() {
     }
     assert_eq!(std::fs::read(cursor.join("mcp.json")).unwrap(), [0xffu8, 0xfe, 0x00]);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn deep_sandbox_proxy_sets_loopback_https_and_http_proxy_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("cfg");
+    let shield = match craft_anything_platform::ConfigShield::new(std::slice::from_ref(&cfg)) {
+        Ok(s) => s,
+        Err(e) => {
+            assert!(std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(), "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but sandbox failed: {}", e.message);
+            return;
+        }
+    };
+    let out = Process::new("sh")
+        .args(["-c", "printf '%s|%s|%s\n' \"$HTTPS_PROXY\" \"$HTTP_PROXY\" \"$CRAFT_ANYTHING_PROXY_SOCKET\""])
+        .shielded(shield)
+        .timeout(Duration::from_secs(15))
+        .run()
+        .unwrap();
+    assert!(out.success, "{}", out.stderr_text());
+    let text = out.stdout_text();
+    let parts: Vec<&str> = text.trim().split('|').collect();
+    assert_eq!(parts.len(), 3, "{text:?}");
+    assert!(parts[0].starts_with("http://127.0.0.1:"), "HTTPS_PROXY={}", parts[0]);
+    assert_eq!(parts[0], parts[1], "HTTP_PROXY should match HTTPS_PROXY: {text:?}");
+    let port: u16 = parts[0].strip_prefix("http://127.0.0.1:").unwrap().parse().unwrap();
+    assert_ne!(port, 0);
+    assert_eq!(parts[2], craft_anything_platform::sandbox::SANDBOX_SOCKET_PATH);
+}

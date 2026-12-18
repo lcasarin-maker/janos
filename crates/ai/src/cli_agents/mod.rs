@@ -4652,6 +4652,44 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
         assert!(!ran.exists(), "ACP probe must not start when shield failed");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn builder_sandbox_network_deep_cli_receives_loopback_proxy_env() {
+        use std::os::unix::fs::PermissionsExt;
+        if craft_anything_platform::self_cli_path().is_none() {
+            eprintln!("SKIPPED builder_sandbox_network_deep_cli_receives_loopback_proxy_env: craft-anything-cli is not built");
+            return;
+        }
+        let work = tempfile::tempdir().unwrap();
+        let config_dir = work.path().join("config");
+        let Some(shield) = test_shield(&config_dir) else { return };
+        let env_log = work.path().join("proxy-env");
+        let program = work.path().join("codex");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *--help*) echo '--json'; exit 0;; esac\nprintf '%s|%s|%s\n' \"$HTTPS_PROXY\" \"$HTTP_PROXY\" \"$CRAFT_ANYTHING_PROXY_SOCKET\" > '{}'\nexit 0\n",
+                env_log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = BackendConfig { name: "Codex".into(), kind: BackendKind::AgentCli, model: "codex".into(), base_url: None, ssh_host: None, enabled: true };
+        let options = BackendOptions { command: Some(program.display().to_string()), ..Default::default() };
+        let mut spec = CliSpec::new(config, options, false, None);
+        spec.deep = true;
+        spec.shield = Ok(Some(shield));
+        let output = run_once(&spec);
+        let line = std::fs::read_to_string(&env_log).unwrap_or_else(|e| panic!("proxy env log missing ({e}): {output:?}"));
+        let parts: Vec<&str> = line.trim().split('|').collect();
+        assert_eq!(parts.len(), 3, "{line:?}");
+        assert!(parts[0].starts_with("http://127.0.0.1:"), "HTTPS_PROXY={}", parts[0]);
+        assert_eq!(parts[0], parts[1], "HTTP_PROXY={}", parts[1]);
+        let port: u16 = parts[0].strip_prefix("http://127.0.0.1:").unwrap().parse().unwrap();
+        assert_ne!(port, 0);
+        assert_eq!(parts[2], craft_anything_platform::sandbox::SANDBOX_SOCKET_PATH);
+    }
+
     #[test]
     fn acp_only_refusals_use_the_registered_adapters_sign_in_guidance() {
         struct AcpOnlyAgent(Option<&'static str>);

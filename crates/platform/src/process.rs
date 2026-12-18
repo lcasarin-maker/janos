@@ -335,7 +335,7 @@ impl Process {
         };
         // What's left of the limit to enforce; messages still name the limit as configured.
         let budget = if self.behind { self.wall.saturating_sub(warmup.elapsed()) } else { self.wall };
-        let (program, lead) = wrap_with_shield(&self.program, self.shield.as_ref());
+        let (program, lead, shield) = wrap_with_shield(&self.program, self.shield.as_ref());
         let mut wrap = CommandWrap::with_new(&program, |cmd| {
             cmd.args(&lead).args(&self.args);
             if self.env_clear {
@@ -425,7 +425,7 @@ impl Process {
         if let Err(e) = spawned {
             return Err(ToolError::new(ErrorCode::ProgramFailed, format!("Could not start a thread to watch {name}: {e}")));
         }
-        Ok(RunningProcess { pid, name, stdin: user_stdin, kill, rx, result: None, hands_off: self.hands_off, _behind: behind })
+        Ok(RunningProcess { pid, name, stdin: user_stdin, kill, rx, result: None, hands_off: self.hands_off, _behind: behind, _shield: shield })
     }
 }
 
@@ -667,6 +667,8 @@ pub struct RunningProcess {
     hands_off: bool,
     /// The helper keeping its windows behind ([`Process::behind_other_windows`]), stopped with it.
     _behind: Option<Box<crate::behind::KeepBehind>>,
+    /// Keeps the sandbox shield (and its host network relay) alive until the child finishes.
+    _shield: Option<crate::sandbox::ConfigShield>,
 }
 
 impl std::fmt::Debug for RunningProcess {
@@ -730,6 +732,9 @@ impl RunningProcess {
             },
         };
         self.result = got;
+        if self.result.is_some() {
+            self._shield = None;
+        }
     }
 
     /// Non-blocking: the result once the child has finished.
@@ -1162,7 +1167,7 @@ impl Launch {
     /// it. Dropping the handle leaves the program running.
     pub fn start_watched(self) -> Result<Launched, ToolError> {
         let name = self.display();
-        let (program, lead) = wrap_with_shield(&self.program, self.shield.as_ref());
+        let (program, lead, _shield) = wrap_with_shield(&self.program, self.shield.as_ref());
         let mut cmd = std::process::Command::new(&program);
         cmd.args(&lead).args(&self.args).stdin(Stdio::null());
         use_search_path(&mut cmd);
@@ -1362,11 +1367,15 @@ impl Launched {
 }
 
 /// Resolve `program` and wrap it in `shield` (or the thread's ambient shield scope) when set.
-fn wrap_with_shield(program: &OsStr, shield: Option<&crate::sandbox::ConfigShield>) -> (OsString, Vec<OsString>) {
+fn wrap_with_shield(program: &OsStr, shield: Option<&crate::sandbox::ConfigShield>) -> (OsString, Vec<OsString>, Option<crate::sandbox::ConfigShield>) {
     let (program, lead) = crate::which::launch_target(program);
-    match shield.cloned().or_else(crate::sandbox::ambient) {
-        Some(shield) => shield.wrap(&program, &lead),
-        None => (program, lead),
+    let shield = shield.cloned().or_else(crate::sandbox::ambient);
+    match &shield {
+        Some(active) => {
+            let (wrapped, args) = active.wrap_command(&program, &lead);
+            (wrapped, args, shield)
+        }
+        None => (program, lead, None),
     }
 }
 
@@ -2282,5 +2291,88 @@ mod tests {
         let after = count.load(Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(count.load(Ordering::SeqCst), after, "child kept printing after drop");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_network_running_process_keeps_relay_alive_until_exit() {
+        use crate::sandbox::{ConfigShield, RelayPolicy};
+        use std::os::unix::net::UnixStream;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind allowed");
+        let addr = listener.local_addr().expect("addr");
+        let port = addr.port();
+        listener.set_nonblocking(true).expect("nb");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let server = std::thread::spawn(move || {
+            while !stop2.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        let mut buf = Vec::new();
+                        let _ = s.read_to_end(&mut buf);
+                        let _ = s.write_all(b"ALLOWED:");
+                        let _ = s.write_all(&buf);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let base = tempfile::tempdir().expect("dir");
+        let cfg = base.path().join("cfg");
+        let policy = RelayPolicy::allow_only(&["allowed.example.test"], &[port]).with_override("allowed.example.test", port, addr).with_loopback(true);
+        let shield = match ConfigShield::new_with_policy(std::slice::from_ref(&cfg), policy) {
+            Ok(s) => s,
+            Err(e) => {
+                stop.store(true, Ordering::SeqCst);
+                let _ = server.join();
+                assert!(
+                    std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+                    "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but sandbox failed: {}",
+                    e.message
+                );
+                eprintln!("skipped: no usable sandbox ({})", e.message);
+                return;
+            }
+        };
+        let sock_path = shield.relay_socket_path().expect("relay socket").to_path_buf();
+        let ready = base.path().join("ready");
+        let go = base.path().join("go");
+        let job = format!("wait-relay-connect:{}|{}|allowed.example.test:{port}|PING", ready.display(), go.display());
+
+        let exe = std::env::current_exe().expect("exe");
+        let running = Process::new(&exe)
+            .args(["--exact", "sandbox::tests::inner_probe", "--nocapture", "--test-threads=1"])
+            .env("CA_SANDBOX_INNER", &job)
+            .shielded(shield)
+            .timeout(Duration::from_secs(15))
+            .spawn()
+            .expect("spawn shielded process");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready.exists() {
+            assert!(Instant::now() < deadline, "child did not signal readiness");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // `Process` has already been consumed by `spawn`, so only `RunningProcess::_shield` keeps
+        // the relay alive while the child runs.
+        assert!(sock_path.exists(), "relay socket disappeared while RunningProcess is still running");
+        assert!(UnixStream::connect(&sock_path).is_ok(), "relay socket stopped accepting while RunningProcess is alive");
+
+        std::fs::write(&go, "go").expect("write go");
+        let out = running.wait().expect("wait shielded child");
+        assert!(out.success, "child failed: {}", out.stderr_text());
+        assert!(out.stdout_text().contains("INNER_RESULT=ok:ALLOWED:PING"), "stdout: {}", out.stdout_text());
+
+        // Once the child finished and `RunningProcess` dropped, the relay must shut down and remove its socket.
+        assert!(!sock_path.exists(), "relay socket remained after RunningProcess finished");
+        assert!(UnixStream::connect(&sock_path).is_err(), "relay socket still accepts after RunningProcess finished");
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server.join();
     }
 }
