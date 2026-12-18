@@ -59,36 +59,57 @@
 //! written by group or others. The accepted file is run by its canonical path and an untrusted
 //! one is never started, not even for the start-up probe.
 //!
-//! # Host services
+//! # Network and host services
 //!
-//! Programs outside the sandbox act on the user's behalf through unix sockets (the session bus,
-//! the systemd manager, container engines, agents, other apps' control sockets). Instead of
-//! listing the known ones, the shield hides every socket that is bound to a path at the time it
-//! is built (the kernel's own list, `/proc/net/unix`), each replaced by an empty file. A program
-//! that needs one of them (git over an ssh agent, signing, a screenshot helper, a container
-//! build) stops working in Deep mode; that is the price of not trusting the host's services.
+//! Deep-mode children run in an isolated network namespace (`--unshare-net`), so host loopback
+//! TCP services, host abstract Unix sockets, and direct outbound TCP/UDP/ICMP are unreachable.
+//! Outbound traffic is permitted only through an out-of-sandbox HTTP (`CONNECT` / absolute-URI)
+//! relay ([`relay::NetworkRelay`]) enforcing an allowlist of hosts and ports ([`RelayPolicy`]) and
+//! blocking loopback/private destination IPs. The relay is exposed inside the sandbox solely as a
+//! read-only Unix socket bind at [`SANDBOX_SOCKET_PATH`] (named in [`PROXY_SOCKET_ENV`]); if the
+//! relay fails to start or becomes inaccessible, the shield fails closed and refuses to start the
+//! child.
+//!
+//! Programs outside the sandbox also act on the user's behalf through path-bound Unix sockets
+//! (the session bus, the systemd manager, container engines, agents, other apps' control sockets).
+//! To prevent access both to sockets present at launch and sockets created afterwards:
+//!
+//! - `/run` (and `/var/run` when it is a separate folder), `$XDG_RUNTIME_DIR` (when outside `/run`),
+//!   and `/tmp/.X11-unix`, `/tmp/.ICE-unix`, `/tmp/.XIM-unix`, `/tmp/.font-unix` are replaced by
+//!   fresh `--tmpfs` mounts inside the sandbox (with only [`SANDBOX_SOCKET_PATH`] mounted back
+//!   inside `/run`);
+//! - every other path-bound socket listed by the kernel (`/proc/net/unix`) at build time, plus its
+//!   mount aliases, is masked with `--ro-bind /dev/null <socket>` (connections work through a
+//!   read-only mount, so the socket itself is replaced by an empty file).
+//!
 //! Mounts are read as bytes, so a name that is not UTF-8 is still found, and a mount that exposes
 //! only a folder inside the config folder is protected at its own mount point.
 //!
 //! # What this does not stop
 //!
-//! The network is shared (builder CLIs need it), so loopback TCP services and sockets in the
-//! abstract namespace stay reachable, and so does a socket created after the shield was built.
-//! A service that trusts any local connection (no token, no peer check) is therefore not
-//! protected from the builder's programs; limiting what they may connect to needs a separate
-//! network policy (a private network with an allow-listed relay), not a change to this module.
-//! That policy is not implemented here: it moved to JANOS-BUILDER-DEEP-RED-RELAY-01.
-//! The child keeps write access to the rest of the user's files (shell start-up files, autostart
-//! entries, other programs' settings), which can run code later outside the sandbox. This closes
-//! the route to the app's own settings, not every route to code execution as the user.
+//! - `/tmp` itself stays shared with the host (aside from `.X11-unix`, `.ICE-unix`, `.XIM-unix` and
+//!   `.font-unix`), because `crates/ai` currently stages per-run message files, OpenCode configs,
+//!   DeepSeek Harness overlays and test scripts in `std::env::temp_dir()`. A path-bound socket
+//!   created directly in `/tmp` (or in another shared writable folder) *after* the shield is built
+//!   therefore remains reachable. On this host kernel (Landlock ABI 8), Landlock cannot filter
+//!   path-bound Unix socket `connect()` either (`LANDLOCK_ACCESS_FS_RESOLVE_UNIX` requires ABI 9,
+//!   and the workspace forbids `unsafe`).
+//! - The child keeps write access to the rest of the user's files (shell start-up files, autostart
+//!   entries, other programs' settings), which can run code later outside the sandbox. This closes
+//!   the route to the app's own settings and restricts outbound network/host services, not every
+//!   route to code execution as the user.
 //!
-//! There is no fallback: when the sandbox cannot be set up, [`ConfigShield::new`] fails and the
-//! program is never started unprotected. Only Linux has a sandbox today; elsewhere the error says
-//! so.
+//! There is no fallback: when the sandbox or its network relay cannot be set up,
+//! [`ConfigShield::new`] fails and the program is never started unprotected. Only Linux has a
+//! sandbox today; elsewhere the error says so.
+
+pub mod relay;
 
 use craft_anything_evidence::{ErrorCode, ToolError};
+pub use relay::{NetworkRelay, PROXY_SOCKET_ENV, RelayPolicy, SANDBOX_SOCKET_PATH};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 /// Most entries the scan of a config folder visits before it refuses (a config folder is small).
 const SCAN_LIMIT: usize = 4096;
@@ -109,16 +130,20 @@ struct Host {
     exe_dir: Option<PathBuf>,
     /// The user the child runs as.
     uid: u32,
+    /// Host `$XDG_RUNTIME_DIR` (if set and resolved), hidden from the child with `--tmpfs`.
+    xdg_runtime_dir: Option<PathBuf>,
 }
 
 impl Host {
     fn current() -> Result<Self, ToolError> {
         let exe_dir = std::env::current_exe().ok().and_then(|p| std::fs::canonicalize(p).ok()).and_then(|p| p.parent().map(Path::to_path_buf));
-        Ok(Host { mounts: mount_table()?, sockets: socket_paths()?, exe_dir, uid: current_uid() })
+        let xdg_runtime_dir =
+            std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).and_then(|p| std::fs::canonicalize(&p).ok().or(Some(p)));
+        Ok(Host { mounts: mount_table()?, sockets: socket_paths()?, exe_dir, uid: current_uid(), xdg_runtime_dir })
     }
 }
 
-/// A read-only view of the config folders, applied to a child process.
+/// A read-only view of the config folders and isolated network relay, applied to a child process.
 #[derive(Debug, Clone)]
 pub struct ConfigShield {
     bwrap: PathBuf,
@@ -133,16 +158,26 @@ pub struct ConfigShield {
     evidence: Vec<PathBuf>,
     /// Canonical folders that stay writable, outside every protected path.
     writable: Vec<PathBuf>,
+    /// Host runtime/socket directories replaced by fresh `--tmpfs` mounts inside the sandbox.
+    hidden_runtime: Vec<PathBuf>,
     /// Sockets of host services, each replaced by an empty file for the child.
     masked: Vec<PathBuf>,
+    /// Host-side allowlisted HTTP relay reached through a Unix socket mounted into the sandbox.
+    relay: Option<Arc<NetworkRelay>>,
 }
 
 impl ConfigShield {
     /// Shield `config_dirs` (every folder the app may read its settings from) using the system
-    /// `bwrap`. Fails when the sandbox is unavailable, so the caller can refuse to run.
+    /// `bwrap` and the default Deep-mode relay allowlist. Fails when the sandbox or relay is
+    /// unavailable, so the caller can refuse to run.
     pub fn new(config_dirs: &[PathBuf]) -> Result<Self, ToolError> {
+        Self::new_with_policy(config_dirs, RelayPolicy::default_for_deep())
+    }
+
+    /// Like [`ConfigShield::new`] with an explicit [`RelayPolicy`].
+    pub fn new_with_policy(config_dirs: &[PathBuf], policy: RelayPolicy) -> Result<Self, ToolError> {
         let bwrap = system_bwrap()?;
-        let shield = Self::build(config_dirs, bwrap)?;
+        let shield = Self::build_with_policy(config_dirs, bwrap, Host::current()?, policy)?;
         shield.trial()?;
         Ok(shield)
     }
@@ -150,19 +185,30 @@ impl ConfigShield {
     /// Like [`ConfigShield::new`] with a chosen `bwrap` (tests use an absent one to prove that the
     /// refusal holds).
     pub fn with_bwrap(config_dirs: &[PathBuf], bwrap: &Path) -> Result<Self, ToolError> {
+        Self::with_bwrap_and_policy(config_dirs, bwrap, RelayPolicy::default_for_deep())
+    }
+
+    /// Like [`ConfigShield::with_bwrap`] with an explicit [`RelayPolicy`].
+    pub fn with_bwrap_and_policy(config_dirs: &[PathBuf], bwrap: &Path, policy: RelayPolicy) -> Result<Self, ToolError> {
         // The program is checked before it is ever run, so an untrusted launcher never starts.
         let bwrap = trusted_launcher(bwrap).map_err(|why| unavailable(&why))?;
         probe(&bwrap)?;
-        let shield = Self::build(config_dirs, bwrap)?;
+        let shield = Self::build_with_policy(config_dirs, bwrap, Host::current()?, policy)?;
         shield.trial()?;
         Ok(shield)
     }
 
-    fn build(config_dirs: &[PathBuf], bwrap: PathBuf) -> Result<Self, ToolError> {
-        Self::build_with(config_dirs, bwrap, Host::current()?)
+    #[cfg(test)]
+    fn build_with(config_dirs: &[PathBuf], bwrap: PathBuf, host: Host) -> Result<Self, ToolError> {
+        Self::build_with_policy(config_dirs, bwrap, host, RelayPolicy::default_for_deep())
     }
 
-    fn build_with(config_dirs: &[PathBuf], bwrap: PathBuf, host: Host) -> Result<Self, ToolError> {
+    fn build_with_policy(config_dirs: &[PathBuf], bwrap: PathBuf, host: Host, policy: RelayPolicy) -> Result<Self, ToolError> {
+        let relay = start_relay_for_platform(policy)?;
+        Self::build_with_relay(config_dirs, bwrap, host, relay)
+    }
+
+    fn build_with_relay(config_dirs: &[PathBuf], bwrap: PathBuf, host: Host, relay: Option<Arc<NetworkRelay>>) -> Result<Self, ToolError> {
         let home = std::env::var_os(crate::which::HOME_VAR).and_then(|h| std::fs::canonicalize(h).ok());
         let mut roots: Vec<PathBuf> = Vec::new();
         let mut evidence: Vec<PathBuf> = Vec::new();
@@ -249,8 +295,9 @@ impl ConfigShield {
             ));
         }
         let pins = pins_for(&read_only);
+        let hidden_runtime = hidden_runtime_dirs(&host, &read_only, &evidence, home.as_deref());
         let masked = masks(&host);
-        Ok(ConfigShield { bwrap, roots, read_only, pins, evidence, writable: Vec::new(), masked })
+        Ok(ConfigShield { bwrap, roots, read_only, pins, evidence, writable: Vec::new(), hidden_runtime, masked, relay })
     }
 
     /// Keep `path` writable (the project the builder works on). Refused when it is, or holds, a
@@ -262,6 +309,12 @@ impl ConfigShield {
             return Err(bad(
                 format!("The writable folder {} is, or holds, the protected path {}.", real.display(), cfg.display()),
                 "Keep projects outside the config folder.",
+            ));
+        }
+        if let Some(rt) = self.hidden_runtime.iter().find(|h| *h == &real || h.starts_with(&real)) {
+            return Err(bad(
+                format!("The writable folder {} is, or holds, the hidden runtime folder {}.", real.display(), rt.display()),
+                "Keep projects outside system runtime and socket folders.",
             ));
         }
         let in_evidence = self.evidence.iter().any(|e| real.starts_with(e));
@@ -277,11 +330,50 @@ impl ConfigShield {
         Ok(self)
     }
 
+    /// Verify the network relay is alive and its host socket accepts connections.
+    pub fn check_relay(&self) -> Result<(), ToolError> {
+        if !cfg!(target_os = "linux") {
+            return Err(unavailable(&format!("{} has no sandbox for them yet.", std::env::consts::OS)));
+        }
+        let Some(relay) = &self.relay else {
+            return Err(unavailable("the network relay for Deep mode is absent."));
+        };
+        relay.check_accessible().map_err(|why| unavailable(&why))
+    }
+
+    /// Path inside the sandbox where the relay's Unix socket is mounted.
+    pub fn relay_socket_in_sandbox(&self) -> &'static Path {
+        Path::new(SANDBOX_SOCKET_PATH)
+    }
+
     /// The program and leading arguments that start `program` under the shield. The caller's own
     /// arguments follow.
     pub(crate) fn wrap(&self, program: &OsString, lead: &[OsString]) -> (OsString, Vec<OsString>) {
         let mut args: Vec<OsString> = vec!["--dev-bind".into(), "/".into(), "/".into()];
+        if cfg!(target_os = "linux") {
+            args.push("--unshare-net".into());
+        }
+        for dir in &self.hidden_runtime {
+            args.extend(["--tmpfs".into(), dir.into()]);
+        }
+        if cfg!(target_os = "linux") {
+            let sandbox_sock = Path::new(SANDBOX_SOCKET_PATH);
+            if let Some(parent) = sandbox_sock.parent() {
+                args.extend(["--dir".into(), parent.into()]);
+            }
+            // Fail closed if the relay stopped or disappeared after `ConfigShield::new`: binding a
+            // missing sentinel causes `bwrap` itself to fail before execing the child.
+            let host_sock = match &self.relay {
+                Some(relay) if relay.is_alive() => relay.socket_path().to_path_buf(),
+                _ => PathBuf::from("/nonexistent-craft-anything-relay-absent"),
+            };
+            args.extend(["--ro-bind".into(), host_sock.into(), sandbox_sock.into()]);
+            args.extend(["--setenv".into(), PROXY_SOCKET_ENV.into(), sandbox_sock.into()]);
+        }
         for p in &self.pins {
+            if self.hidden_runtime.iter().any(|h| p == h || h.starts_with(p)) {
+                continue;
+            }
             args.extend(["--bind".into(), p.into(), p.into()]);
         }
         for p in &self.read_only {
@@ -293,8 +385,11 @@ impl ConfigShield {
             args.extend(["--bind".into(), w.into(), w.into()]);
         }
         // A connection to a socket works through a read-only mount, so the socket itself is
-        // replaced by an empty file.
+        // replaced by an empty file. Paths inside a `--tmpfs` runtime dir are already hidden.
         for path in &self.masked {
+            if self.hidden_runtime.iter().any(|dir| path.starts_with(dir)) {
+                continue;
+            }
             args.extend(["--ro-bind".into(), "/dev/null".into(), path.into()]);
         }
         // The child stays in the caller's process group, so a timeout still kills it.
@@ -311,8 +406,10 @@ impl ConfigShield {
     }
 
     /// Starts a trivial program with the real mounts, so a mount that cannot be set up (a folder
-    /// that is busy, a path the kernel refuses) is found now and not when the builder runs.
+    /// that is busy, a path the kernel refuses) and an unreachable relay are found now and not when
+    /// the builder runs.
     fn trial(&self) -> Result<(), ToolError> {
+        self.check_relay()?;
         let (program, args) = self.wrap(&"true".into(), &[]);
         let ok = std::process::Command::new(program)
             .args(args)
@@ -323,6 +420,44 @@ impl ConfigShield {
             .is_ok_and(|s| s.success());
         if ok { Ok(()) } else { Err(unavailable("the mounts that protect the config folder could not be set up.")) }
     }
+}
+
+fn start_relay_for_platform(policy: RelayPolicy) -> Result<Option<Arc<NetworkRelay>>, ToolError> {
+    if cfg!(target_os = "linux") { Ok(Some(Arc::new(NetworkRelay::start(policy)?))) } else { Ok(None) }
+}
+
+const TMP_SOCKET_SUBDIRS: [&str; 4] = ["/tmp/.X11-unix", "/tmp/.ICE-unix", "/tmp/.XIM-unix", "/tmp/.font-unix"];
+
+/// Runtime and socket folders replaced with `--tmpfs` inside the sandbox so path-bound sockets
+/// created after launch remain invisible/unreachable.
+fn hidden_runtime_dirs(host: &Host, read_only: &[PathBuf], evidence: &[PathBuf], home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let is_real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    let mut push_if_safe = |cand: PathBuf| {
+        if !is_real_dir(&cand) || cand.parent().is_none() {
+            return;
+        }
+        if home.is_some_and(|h| h == cand || h.starts_with(&cand)) {
+            return;
+        }
+        if read_only.iter().chain(evidence).any(|p| *p == cand || cand.starts_with(p)) {
+            return;
+        }
+        if !dirs.contains(&cand) {
+            dirs.push(cand);
+        }
+    };
+    push_if_safe(PathBuf::from("/run"));
+    push_if_safe(PathBuf::from("/var/run"));
+    if let Some(xdg) = &host.xdg_runtime_dir
+        && !xdg.starts_with("/run")
+    {
+        push_if_safe(xdg.clone());
+    }
+    for sub in TMP_SOCKET_SUBDIRS {
+        push_if_safe(PathBuf::from(sub));
+    }
+    dirs
 }
 
 thread_local! {
@@ -910,7 +1045,7 @@ mod tests {
 
     /// What a host that has no extra mounts and no service sockets looks like.
     fn host_with(mounts: Vec<Mount>, sockets: Vec<PathBuf>) -> Host {
-        Host { mounts, sockets, exe_dir: None, uid: current_uid() }
+        Host { mounts, sockets, exe_dir: None, uid: current_uid(), xdg_runtime_dir: None }
     }
 
     fn shield_on(dirs: &[&Path], host: Host) -> Result<ConfigShield, ToolError> {
@@ -962,6 +1097,22 @@ mod tests {
         marker(&out, "the probe")
     }
 
+    /// Run `inner_probe` inside a plain `bwrap --dev-bind / /` without network/runtime isolation
+    /// (positive control proving the host service is reachable without `ConfigShield`'s isolation).
+    #[cfg(unix)]
+    fn probe_unisolated(bwrap: &Path, job: &str) -> String {
+        let exe = std::env::current_exe().expect("exe");
+        let out = std::process::Command::new(bwrap)
+            .args(["--dev-bind", "/", "/", "--die-with-parent", "--"])
+            .arg(exe)
+            .args(["--exact", "sandbox::tests::inner_probe", "--nocapture", "--test-threads=1"])
+            .env("CA_SANDBOX_INNER", job)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run unisolated bwrap");
+        marker(&out, "the unisolated probe")
+    }
+
     #[cfg(unix)]
     /// The text after `INNER_RESULT=` in a child's output. A child that never reported fails the
     /// test, so a skipped inner test cannot pass for a result.
@@ -987,9 +1138,93 @@ mod tests {
                 Ok(()) => "written".to_owned(),
                 Err(e) => format!("refused:{:?}", e.kind()),
             },
+            #[cfg(target_os = "linux")]
+            Some(("connect-abstract", name)) => {
+                use std::os::linux::net::SocketAddrExt;
+                let addr = std::os::unix::net::SocketAddr::from_abstract_name(name).expect("abstract addr");
+                match std::os::unix::net::UnixStream::connect_addr(&addr) {
+                    Ok(_) => "connected".to_owned(),
+                    Err(e) => format!("refused:{:?}", e.kind()),
+                }
+            }
+            Some(("connect-tcp", addr_str)) => {
+                use std::io::Read;
+                let addr: std::net::SocketAddr = addr_str.parse().expect("socket addr");
+                match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2)) {
+                    Ok(mut s) => {
+                        let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                        let mut buf = String::new();
+                        let _ = s.read_to_string(&mut buf);
+                        format!("connected:{buf}")
+                    }
+                    Err(e) => format!("refused:{:?}", e.kind()),
+                }
+            }
+            Some(("relay-connect", rest)) => inner_relay_connect(rest),
+            Some(("wait-connect", rest)) => inner_wait_connect(rest),
             _ => "unknown-job".to_owned(),
         };
         println!("INNER_RESULT={result}");
+    }
+
+    #[cfg(unix)]
+    fn inner_relay_connect(rest: &str) -> String {
+        use std::io::{Read, Write};
+        let Some((target, payload)) = rest.split_once('|') else { return "bad-job".to_owned() };
+        let Ok(sock_path) = std::env::var(PROXY_SOCKET_ENV) else { return "missing-proxy-env".to_owned() };
+        let mut stream = match std::os::unix::net::UnixStream::connect(&sock_path) {
+            Ok(s) => s,
+            Err(e) => return format!("relay-connect-err:{:?}", e.kind()),
+        };
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(3)));
+        let req = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n");
+        if stream.write_all(req.as_bytes()).is_err() {
+            return "relay-write-err".to_owned();
+        }
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") && head.len() < 4096 {
+            match stream.read(&mut byte) {
+                Ok(0) => break,
+                Ok(n) => head.extend_from_slice(&byte[..n]),
+                Err(e) => return format!("relay-read-err:{:?}", e.kind()),
+            }
+        }
+        let head_str = String::from_utf8_lossy(&head);
+        let status = head_str.lines().next().unwrap_or_default().to_owned();
+        if !status.contains("200") {
+            return format!("status:{status}");
+        }
+        if stream.write_all(payload.as_bytes()).is_err() {
+            return "tunnel-write-err".to_owned();
+        }
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let mut reply = String::new();
+        let _ = stream.read_to_string(&mut reply);
+        format!("ok:{reply}")
+    }
+
+    #[cfg(unix)]
+    fn inner_wait_connect(rest: &str) -> String {
+        let mut parts = rest.splitn(3, '|');
+        let (Some(ready_file), Some(go_file), Some(sock_path)) = (parts.next(), parts.next(), parts.next()) else {
+            return "bad-job".to_owned();
+        };
+        if std::fs::write(ready_file, "ready").is_err() {
+            return "ready-write-failed".to_owned();
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !Path::new(go_file).exists() {
+            if std::time::Instant::now() >= deadline {
+                return "timed-out-waiting".to_owned();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        match std::os::unix::net::UnixStream::connect(sock_path) {
+            Ok(_) => "connected".to_owned(),
+            Err(e) => format!("refused:{:?}", e.kind()),
+        }
     }
 
     /// A temp folder with a canonical name (a link such as macOS `/var` would hide aliases).
@@ -1588,7 +1823,7 @@ mod tests {
         let cfg = PathBuf::from(cfg);
         let file = std::env::var("CA_ALIAS_FILE").unwrap_or_else(|_| "config.toml".to_owned());
         let target = format!("write:{}", Path::new(&alias).join(file).display());
-        let seen = Host { mounts: mount_table().expect("mounts"), sockets: Vec::new(), exe_dir: None, uid: current_uid() };
+        let seen = Host { mounts: mount_table().expect("mounts"), sockets: Vec::new(), exe_dir: None, uid: current_uid(), xdg_runtime_dir: None };
         let blind = host_with(Vec::new(), Vec::new());
         // Inside this namespace root-owned files show as owned by nobody, so the launcher's trust check
         // (covered by its own tests) cannot pass here: the outer test hands over the path it checked.
@@ -1769,5 +2004,239 @@ mod tests {
         assert!(!shield.protected().is_empty());
         assert!(!run_under(&shield, &format!("echo x > '{}'", cfg.join("config.toml").display())));
         assert!(run_under(&shield, &format!("echo x > '{}'", cfg.join("investigations").join("ok.txt").display())));
+    }
+
+    /// Negative control 1: host abstract Unix sockets (`@name`) are reachable in a shared netns
+    /// and blocked by `--unshare-net` in `ConfigShield`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn builder_sandbox_network_blocks_host_abstract_unix_socket() {
+        use std::os::linux::net::SocketAddrExt;
+        let Some(bwrap) = usable_bwrap() else { return };
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let name = format!("craft-anything-net-abs-{}-{}", std::process::id(), std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos());
+        let addr = std::os::unix::net::SocketAddr::from_abstract_name(&name).expect("abstract addr");
+        let _listener = std::os::unix::net::UnixListener::bind_addr(&addr).expect("bind abstract");
+        let job = format!("connect-abstract:{name}");
+        // Control: without `--unshare-net`, the child in `bwrap` connects to the host abstract socket.
+        assert_eq!(probe_unisolated(&bwrap, &job), "connected");
+        let shield = real_shield(&bwrap, &[&cfg], host_with(Vec::new(), Vec::new()));
+        let res = probe(&shield, &job);
+        assert!(res.starts_with("refused"), "host abstract socket remained reachable: {res}");
+    }
+
+    /// Negative control 2: host loopback TCP services are unreachable directly (because of
+    /// `--unshare-net`) and refused by the relay (`403 Forbidden`).
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_network_blocks_host_loopback_tcp() {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Some(bwrap) = usable_bwrap() else { return };
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let addr = listener.local_addr().expect("addr");
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let (stop2, hits2) = (stop.clone(), hits.clone());
+        let server = std::thread::spawn(move || {
+            while !stop2.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        hits2.fetch_add(1, Ordering::SeqCst);
+                        let _ = s.write_all(b"HOST_SECRET");
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(5)),
+                    Err(_) => break,
+                }
+            }
+        });
+
+        // Control: without `--unshare-net`, the child reaches host loopback TCP.
+        let direct_job = format!("connect-tcp:{addr}");
+        assert_eq!(probe_unisolated(&bwrap, &direct_job), "connected:HOST_SECRET");
+        let baseline_hits = hits.load(Ordering::SeqCst);
+        assert_eq!(baseline_hits, 1);
+
+        let shield = real_shield(&bwrap, &[&cfg], host_with(Vec::new(), Vec::new()));
+        let direct_res = probe(&shield, &direct_job);
+        assert!(direct_res.starts_with("refused"), "direct host loopback TCP succeeded: {direct_res}");
+        let via_relay = probe(&shield, &format!("relay-connect:{addr}|PING"));
+        assert!(via_relay.starts_with("status:HTTP/1.1 403"), "relay must refuse loopback: {via_relay}");
+        assert_eq!(hits.load(Ordering::SeqCst), baseline_hits, "host loopback listener must receive zero connections from shielded child");
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server.join();
+    }
+
+    /// Negative control 3 (with positive control): the relay permits only host+port pairs on the
+    /// allowlist and rejects hosts or ports outside it.
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_network_enforces_host_allowlist() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Some(bwrap) = usable_bwrap() else { return };
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+
+        let allowed_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind allowed");
+        let allowed_addr = allowed_listener.local_addr().expect("allowed addr");
+        let allowed_port = allowed_addr.port();
+        let blocked_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind blocked");
+        let blocked_addr = blocked_listener.local_addr().expect("blocked addr");
+        let blocked_port = blocked_addr.port();
+        allowed_listener.set_nonblocking(true).expect("nb");
+        blocked_listener.set_nonblocking(true).expect("nb");
+
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let blocked_hits = Arc::new(AtomicUsize::new(0));
+        let (s1, s2, bh) = (stop.clone(), stop.clone(), blocked_hits.clone());
+
+        let t1 = std::thread::spawn(move || {
+            while !s1.load(Ordering::SeqCst) {
+                match allowed_listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        let mut buf = Vec::new();
+                        let _ = s.read_to_end(&mut buf);
+                        let _ = s.write_all(b"ALLOWED:");
+                        let _ = s.write_all(&buf);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(5)),
+                    Err(_) => break,
+                }
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            while !s2.load(Ordering::SeqCst) {
+                match blocked_listener.accept() {
+                    Ok(_) => {
+                        bh.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(5)),
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let policy = RelayPolicy::allow_only(&["allowed.example.test"], &[allowed_port])
+            .with_override("allowed.example.test", allowed_port, allowed_addr)
+            .with_override("blocked.example.test", blocked_port, blocked_addr)
+            .with_override("allowed.example.test", blocked_port, blocked_addr)
+            .with_loopback(true);
+        let shield = ConfigShield::build_with_policy(std::slice::from_ref(&cfg), bwrap, host_with(Vec::new(), Vec::new()), policy).expect("shield");
+        shield.trial().expect("the mounts can be set up");
+
+        // Positive control: listed host+port tunnels through the Unix socket relay.
+        let allowed_res = probe(&shield, &format!("relay-connect:allowed.example.test:{allowed_port}|PING"));
+        assert_eq!(allowed_res, "ok:ALLOWED:PING");
+
+        // Negative controls: unlisted host and unlisted port on listed host are both rejected.
+        let bad_host = probe(&shield, &format!("relay-connect:blocked.example.test:{blocked_port}|SECRET"));
+        assert!(bad_host.starts_with("status:HTTP/1.1 403"), "unlisted host must be refused: {bad_host}");
+        let bad_port = probe(&shield, &format!("relay-connect:allowed.example.test:{blocked_port}|SECRET"));
+        assert!(bad_port.starts_with("status:HTTP/1.1 403"), "unlisted port must be refused: {bad_port}");
+        assert_eq!(blocked_hits.load(Ordering::SeqCst), 0, "blocked upstream must never receive a connection");
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = t1.join();
+        let _ = t2.join();
+    }
+
+    /// Negative control 4: a path-bound Unix socket created in `$XDG_RUNTIME_DIR` (or `/run`)
+    /// *after* the sandboxed child starts is unreachable inside the sandbox, while reachable
+    /// without runtime isolation.
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_network_blocks_post_start_runtime_unix_socket() {
+        let Some(bwrap) = usable_bwrap() else { return };
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let work = base.join("work");
+        let xdg = base.join("xdg-runtime");
+        std::fs::create_dir_all(&work).expect("work");
+        std::fs::create_dir_all(&xdg).expect("xdg");
+
+        // Build the shield before `post-start.sock` exists on the host.
+        let host = Host { xdg_runtime_dir: Some(xdg.clone()), ..host_with(Vec::new(), Vec::new()) };
+        let shield = real_shield(&bwrap, &[&cfg], host).writable(&work).expect("writable");
+
+        let ready = work.join("ready");
+        let go = work.join("go");
+        let post_sock = xdg.join("post-start.sock");
+        let job = format!("wait-connect:{}|{}|{}", ready.display(), go.display(), post_sock.display());
+
+        let exe = std::env::current_exe().expect("exe").into_os_string();
+        let lead: Vec<OsString> = ["--exact", "sandbox::tests::inner_probe", "--nocapture", "--test-threads=1"].map(OsString::from).to_vec();
+        let (program, args) = shield.wrap(&exe, &lead);
+        let child = std::process::Command::new(program)
+            .args(args)
+            .env("CA_SANDBOX_INNER", &job)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn shielded child");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ready.exists() {
+            assert!(std::time::Instant::now() < deadline, "child did not reach ready marker");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // Create and bind the socket ONLY AFTER the shielded child is already running.
+        let _listener = std::os::unix::net::UnixListener::bind(&post_sock).expect("bind post-start socket");
+        std::fs::write(&go, "go").expect("go");
+
+        let out = child.wait_with_output().expect("wait child");
+        let res = marker(&out, "post-start runtime socket probe");
+        assert!(res.starts_with("refused"), "post-start socket in $XDG_RUNTIME_DIR was reachable: {res}");
+
+        // Control: without runtime isolation, the exact same post-start socket is reachable.
+        assert_eq!(probe_unisolated(&bwrap, &format!("connect:{}", post_sock.display())), "connected");
+
+        // Also check `/run` inside the sandbox exposes only the relay socket dir.
+        assert!(run_under(&shield, &format!("test -S '{}'", SANDBOX_SOCKET_PATH)));
+        assert!(run_under(&shield, "[ \"$(ls -A /run)\" = \"craft-anything-relay\" ]"));
+    }
+
+    /// Negative control 5: if the relay fails to start or disappears after build, Deep mode fails
+    /// closed and never runs the child program.
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_network_refuses_when_relay_is_absent() {
+        let Some(bwrap) = usable_bwrap() else { return };
+        let (_keep, base) = base();
+        let cfg = base.join("cfg");
+        let marker_file = base.join("ran");
+
+        // Case A: relay absent at construction -> `trial()` and `check_relay()` refuse closed.
+        let no_relay = ConfigShield::build_with_relay(std::slice::from_ref(&cfg), bwrap.clone(), host_with(Vec::new(), Vec::new()), None).expect("struct");
+        let err = no_relay.check_relay().expect_err("absent relay must be refused");
+        assert_eq!(err.code, ErrorCode::FeatureMissing);
+        assert!(err.message.contains("Deep mode") && err.message.contains("relay"), "{}", err.message);
+        let trial_err = no_relay.trial().expect_err("trial must fail without relay");
+        assert_eq!(trial_err.code, ErrorCode::FeatureMissing);
+        assert!(!run_under(&no_relay, &format!("touch '{}'", marker_file.display())), "child must not run when relay is absent");
+        assert!(!marker_file.exists(), "marker must never be created when relay is absent");
+
+        // Case B: relay fails to start in an absent directory.
+        let start_err = NetworkRelay::start_in(&base.join("no-such-relay-dir"), RelayPolicy::default_for_deep()).expect_err("missing relay dir");
+        assert_eq!(start_err.code, ErrorCode::FeatureMissing);
+
+        // Case C: relay socket disappears after build -> `check_relay()`, `trial()` and launch fail closed.
+        let shield = real_shield(&bwrap, &[&cfg], host_with(Vec::new(), Vec::new()));
+        assert!(shield.check_relay().is_ok());
+        let sock_path = shield.relay.as_ref().expect("relay").socket_path().to_path_buf();
+        std::fs::remove_file(&sock_path).expect("remove relay socket");
+        let gone_err = shield.check_relay().expect_err("removed relay socket must be refused");
+        assert_eq!(gone_err.code, ErrorCode::FeatureMissing);
+        let gone_trial = shield.trial().expect_err("trial must fail after socket removal");
+        assert_eq!(gone_trial.code, ErrorCode::FeatureMissing);
+        assert!(!run_under(&shield, &format!("touch '{}'", marker_file.display())), "child must not run once relay socket is gone");
+        assert!(!marker_file.exists(), "marker must never be created once relay socket is gone");
     }
 }
