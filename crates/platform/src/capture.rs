@@ -428,6 +428,8 @@ pub fn console_text(program: &std::path::Path, args: &[OsString], timeout: Durat
     // launcher's children here. It can block, so it happens away from here.
     // ponytail: no Job Object (portable-pty gives no process handle, and this workspace forbids
     // unsafe), so a program that leaves this console for one of its own survives.
+    // techo: one leaked process per such program. disparador: portable-pty exposes the child
+    // handle, or the workspace allows a safe Job Object wrapper.
     let _ = std::thread::Builder::new().name("console-close".into()).spawn(move || drop((writer, master)));
     let code = stopped?.try_into().ok();
     // On a busy computer closing the console takes seconds; output that never arrives is an
