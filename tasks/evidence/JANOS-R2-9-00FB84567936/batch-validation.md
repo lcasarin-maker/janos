@@ -1,0 +1,84 @@
+# Validación nominal de absorción upstream de replies y refresh
+
+Fecha de ejecución: 2026-12-20. U = `7a7c4017adddccf4f41d9dfefa854d81c30f9e0f`. Candidato validado UI `3a13c987cd0b39f52d975b716ff8de8115879332`, árbol `18af0ea9a04483781647972a58e33be766f52e1d`. Su diff respecto de U contiene sólo `schema_form.rs` (control de nombres accesibles) y un test nuevo e independiente al final de un bloque de `tests/smoke.rs` (Text). Las rutas productivas de las pruebas de esta ficha y sus cuerpos originales se conservan.
+
+Comando literal del recibo:
+
+```sh
+cargo +stable test --offline --locked -p craft-anything-ui-egui --no-fail-fast -- --test-threads=1
+```
+
+Pin CI de fuentes `b076417b5880bd4154bd22f00695b1d28c6bea83`, 13/13 recursos verificados, `CRAFT_FONTS_REQUIRED=1`. rc 0. Log `/tmp/janos-ui-a-62d-standard-font-suite-20261221.log`, SHA-256 `ec817518101d9259ca664dd6dd05f207783f2cdc6433d652bc89ca74df5fb117`; recibo `/tmp/janos-ui-a-62d-standard-font-suite-20261221.receipts`, SHA-256 `121b5ce3894bd2e40e3ff2044f3ca44eb031f2fe4453adb0083ec10b1b6fe264`. 482 PASS únicos, 0 fallos, 1 ignored en 17 secciones superiores; 484 PASS al incluir las dos ejecuciones hijas exitosas ya contadas en la biblioteca.
+
+```text
+FINISH result=PASS rc=0 bins=19 nominal_pass=10/10 clean=1
+```
+
+## Fuente y criterio
+
+Ficha `JANOS-R2-9-00FB84567936`, ROADMAP R2.9, línea 2097. Criterio vigente: no duplicar y verificar replies tras integración; la fuente pide mantener las respuestas guardadas consistentes durante reintentos cambiados, fallos de espera y refresh de conversación. [PR #2516](https://github.com/storytold/craft-anything/pull/2516) y seguimiento [#2520](https://github.com/storytold/craft-anything/pull/2520) fusionadas, commits de merge `6135cd20f1bc757afeb589b00ce728e1f5357d30` y `c85aceaf6cc1029e1f0158a45fbc17aab131ba5e`, ancestros de U.
+
+## UI
+
+Cinco nominales de la suite anterior, líneas 111, 123, 132, 133, 135:
+
+```text
+test project::tests::a_failed_conversation_worker_retries_once_and_retains_known_history ... ok
+test project::tests::a_replacement_read_keeps_unsaved_rows_until_the_run_adopts_them ... ok
+test project::tests::an_answer_refresh_preserves_a_queued_message_until_a_run_adopts_it ... ok
+test project::tests::an_answer_save_failure_keeps_the_draft_and_can_be_retried ... ok
+test project::tests::attaching_refreshes_replies_saved_after_the_creation_snapshot ... ok
+```
+
+Identidad de `crates/ui-egui/src/project.rs` entre U y candidato UI: `aacbdd39a294a2d2bb2df934908804c8a03a4cab`. Acredita conservación de historial conocido y borrador durante fallo/refresh/reintento, y adopción por la conversación habitual.
+
+## Engine y AI
+
+Candidato histórico 83A `7b93b033467ccda1746da3b59b44e47c8c97c51a`, árbol `9c9fabe146f86fa825e159ce82229e30dd6f7cbb`. El subárbol Engine es idéntico a U (`77d2d6fbb1c4af652d4616c25e2e2f7f9947b093`). Comando literal:
+
+```sh
+cargo +stable test --offline --locked --workspace -- --test-threads=1
+```
+
+rc global 101. Log `/tmp/janos-83a-upstream-validation-20261221.workspace_retry.log`, SHA-256 `2ff901e048869b046aeccb6cc6ecfa899bbe42d3b74bc20faee160dea750d43a`. Nominales de consistencia de replies en biblioteca Engine (líneas 2586–2630). Los once controles agregados en #2520 están presentes y pasan (línea 2586 y bloque 2605–2628); extractos seleccionados de éstos y sus regresiones relacionadas:
+
+```text
+test feed::tests::a_failed_new_retry_does_not_block_a_stale_runs_later_events ... ok
+test inbox::delivery_tests::a_failed_confirmation_sync_keeps_publication_evidence_for_retry ... ok
+test inbox::delivery_tests::a_failed_request_withdrawal_returns_no_answer_and_keeps_publication_for_retry ... ok
+test inbox::delivery_tests::a_new_receipt_does_not_confirm_an_older_reply_with_the_same_shown_text ... ok
+test inbox::delivery_tests::a_request_tombstoned_before_withdrawal_error_still_hands_out_its_answer_once ... ok
+test inbox::delivery_tests::a_transient_confirmation_sync_error_recovers_in_the_same_wait ... ok
+test inbox::delivery_tests::a_transient_wait_read_error_recovers_before_delivering_once ... ok
+test inbox::delivery_tests::failed_publication_keeps_words_pending_and_a_retry_delivers_them ... ok
+test inbox::delivery_tests::finalization_retries_recheck_the_published_answer ... ok
+test inbox::delivery_tests::persistent_confirmation_errors_stop_without_handing_out_an_answer ... ok
+test inbox::delivery_tests::publication_pairs_a_changed_retry_with_its_current_submission ... ok
+test inbox::delivery_tests::separate_requests_keep_both_replies_when_their_writers_loaded_the_same_feed ... ok
+```
+
+Biblioteca Engine terminó con salida literal:
+
+```text
+test result: FAILED. 1011 passed; 1 failed; 13 ignored; 0 measured; 0 filtered out; finished in 74.57s
+```
+
+Las integraciones Engine no llegaron a ejecutarse en ese barrido; estos nominales aprobados no acreditan toda su suite.
+
+Comando AI en el mismo candidato:
+
+```sh
+cargo +stable test --offline --locked -p craft-anything-ai -- --test-threads=1
+```
+
+rc 0, log `/tmp/janos-83a-upstream-validation-20261221.ai.log`, SHA-256 `1305d4a22f18e2e42598e420b8fe82f709ba20c1a9255b531f118f629fc3fb97`. Recibo común de ambos comandos `/tmp/janos-83a-upstream-validation-20261221.receipts`, SHA-256 `53fb42eb44354b7db31a18ca5373ef3d7428a08b40cdb6517b00143270570c4a`. Línea 507:
+
+```text
+test rebuild::feed::tests::a_reply_replaced_before_a_sync_error_stays_visible_but_unconfirmed ... ok
+```
+
+Rebuild comparte subárbol Git `9636b74e7b728a29aecea1e388b507491f7829ae` entre U y 83A; blob feed `c7fa86a2cce30c43ffbf5210fecd97000550222c`. Los cambios 83A están en transporte/configuración de los modelos y dependencias de esas rutas; la fixture de sincronización de feed no atraviesa esas rutas. El nominal se reutiliza sin extrapolar la suite AI completa de 83A a U.
+
+## Estado
+
+Los nominales UI, Engine y AI acreditan la consistencia observada durante intentos cambiados, espera fallida y refresh. No se corrió una revisión histórica roja. La ficha sigue bloqueada, con close_check centinela sin sustituir ni ejecutar. Pendientes revisión de evidencia, conciliación upstream, escaneo afectado e integración.
