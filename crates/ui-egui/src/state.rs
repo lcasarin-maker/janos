@@ -186,7 +186,7 @@ pub struct ChatAttachment {
     pub operation: String,
     /// What the person sees on the chip (the item's name, or the record's summary).
     pub label: String,
-    /// The row within the record (a function, a string), when the item is one.
+    /// A saved row selector (JSON with list and index), or a legacy item description.
     #[serde(default)]
     pub item: Option<String>,
 }

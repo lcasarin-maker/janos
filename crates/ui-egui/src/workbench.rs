@@ -393,7 +393,8 @@ pub fn saved_attachment(sel: &Value) -> Option<crate::state::ChatAttachment> {
     let evidence_id = s("evidence_id")?;
     let operation = s("operation")?;
     let label = s("summary").filter(|x| !x.is_empty()).unwrap_or_else(|| operation.clone());
-    Some(crate::state::ChatAttachment { evidence_id, operation, label: truncate(&label, 80), item: None })
+    let item = sel.get("row_selector").map(Value::to_string);
+    Some(crate::state::ChatAttachment { evidence_id, operation, label: truncate(&label, 80), item })
 }
 
 fn list_row(ui: &mut Ui, r: &Value, selected: bool, h: f32) -> bool {
@@ -847,10 +848,61 @@ fn hex_view(app: &mut CraftApp, ui: &mut Ui) {
     });
 }
 
+/// Select a row by its index in the immutable saved record. The evidence id and list
+/// namespace make duplicate names or strings distinct even after the view is loaded again.
+fn saved_result_rows(ui: &mut Ui, evidence_id: &str, operation: &str, result: &Value, selection: Option<&Value>) -> Option<Value> {
+    let selection = selection.filter(|sel| sel.get("evidence_id").and_then(Value::as_str) == Some(evidence_id))?;
+    let lists = craft_anything_engine::evidence::result_lists(result);
+    if lists.is_empty() {
+        return None;
+    }
+    let mut picked = None;
+    egui::CollapsingHeader::new(tr("Saved rows")).id_salt((evidence_id, "saved-rows")).default_open(true).show(ui, |ui| {
+        for (list, count) in lists {
+            let Some(rows) = craft_anything_engine::evidence::find_result_key(result, &list).and_then(Value::as_array) else { continue };
+            let selected_list = selection.pointer("/row_selector/list").and_then(Value::as_str) == Some(list.as_str());
+            egui::CollapsingHeader::new(format!("{list} ({count})")).id_salt(&list).default_open(selected_list).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt((&list, "rows")).max_height(240.0).show_rows(ui, 24.0, rows.len(), |ui, range| {
+                    for index in range {
+                        let row = &rows[index];
+                        let selector = json!({"list": list, "pick": index.to_string()});
+                        let selected = selection.get("row_selector") == Some(&selector);
+                        let name = row_name(row).unwrap_or_else(|| row.to_string());
+                        let address = row_address(row).unwrap_or_default();
+                        let label = truncate(&format!("{}. {name} {address}", index + 1), 120);
+                        let response = ui.push_id(index, |ui| ui.add(egui::Button::selectable(selected, &label).min_size(Vec2::new(24.0, 24.0)))).inner;
+                        if response.clicked() {
+                            response.request_focus();
+                            picked = Some(json!({"evidence_id": evidence_id, "operation": operation, "name": label, "summary": label, "row_selector": selector}));
+                        }
+                    }
+                });
+            });
+        }
+    });
+    picked
+}
+
 fn result_view(app: &mut CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let fill = app.state.views.get(&CenterTab::Result).cloned();
     let selected = app.state.selected_evidence.as_ref().and_then(|id| app.view.ledger.iter().find(|e| &e.id == id)).cloned();
+    let selection = app.state.selection.as_ref();
+    let picked = match (&fill, &selected) {
+        (Some(Fill::Loading | Fill::Error(..) | Fill::Blocked(..) | Fill::DeepNeeded), _) => None,
+        (_, Some(e)) => saved_result_rows(ui, &e.id, &e.operation, &e.result, selection),
+        (Some(Fill::Ready(e)), None) => saved_result_rows(ui, &e.id, &e.operation, &e.result, selection),
+        (Some(Fill::Value(v)), None) => v.get("records").and_then(Value::as_array).and_then(|records| {
+            let id = app.state.selected_evidence.as_deref()?;
+            let record = records.iter().find(|record| record.get("id").and_then(Value::as_str) == Some(id))?;
+            saved_result_rows(ui, id, record.get("operation")?.as_str()?, record.get("result")?, selection)
+        }),
+        _ => None,
+    };
+    if let Some(row) = picked {
+        app.state.selection = Some(row);
+        app.state.right = RightTab::Inspector;
+    }
     match (fill, selected) {
         (Some(Fill::Loading), _) => {
             ui.horizontal(|ui| {

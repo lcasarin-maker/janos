@@ -145,10 +145,21 @@ fn core_evidence_groups_list(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOut
     })))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedRowSelector {
+    list: String,
+    pick: String,
+}
+
 /// What a chat about one saved item carries for the AI: which record it's in and how to read
 /// more of it, so the AI can run further tools on that part. `item` is a row of the record (a
 /// function, a string…), when the person picked one.
 pub fn attachment_text(evidence_id: &str, operation: &str, item: Option<&str>) -> String {
+    if let Some(selector) = item.and_then(|item| serde_json::from_str::<SavedRowSelector>(item).ok()) {
+        let params = json!({"source": {"kind": "saved", "evidence_id": evidence_id}, "show": {"kind": "row", "list": selector.list, "pick": selector.pick}});
+        return format!("Attached: one row in saved evidence {evidence_id} (from {operation}). Read it with core_evidence_browse using {params} before running other tools on it.");
+    }
     let what = match item {
         Some(i) if !i.is_empty() => format!("{i} in saved evidence {evidence_id} (from {operation})"),
         _ => format!("saved evidence {evidence_id} (from {operation})"),
