@@ -1514,7 +1514,7 @@ Owner: open · Status: in progress
 - [ ] A turn stopped before OpenCode's first event leaves no session id to delete: OpenCode names its
       session only in that event, so the session it may already have made stays (#1115, review on
       #1176). Needs a session id known before the run (one we create and pass in), if OpenCode allows it
-- [ ] An OpenCode session left by a version from before turns were recorded (0.5.0 and earlier) is
+- [x] An OpenCode session left by a version from before turns were recorded (0.5.0 and earlier) is
       never found by the sweep, which acts only on its own records, so the shared service can
       still resume it (#1115). Until there is a safe way to tell such a session from the person's
       own, say so where the sweep reports, with the commands to remove one by hand
@@ -1821,7 +1821,7 @@ Owner: open · Status: in progress
       and "Select a model" turned into the fix. Clean room runs refused; only `ZCode.exe` with the
       exact `resources\glm\zcode.cjs` beneath it is run as Node; stderr capped. Stand-in tests only
       - claimed: ilijachrchev, branch `feature/1781-zcode-agent`
-- [ ] ZCode: every line of its stderr still reaches the feed as output, so a long stack fills it; cap
+- [x] ZCode: every line of its stderr still reaches the feed as output, so a long stack fills it; cap
       what a turn shows there (for every agent, in `run_cli`), not only what the run keeps
 - [ ] ZCode: support the macOS app bundle once its layout is seen on a real install (refused today)
 - [ ] ZCode: run the real app on Windows (detection, a chat, a build); read a sample of `--json`
@@ -2815,7 +2815,7 @@ Gaps found while using the app for real projects.
       - claimed: ilijachrchev, branch feature/57-browse-deep-findings
 - [ ] Ask about one row inside a saved record (one function of a saved functions list, one
       string), not only the whole record (#57)
-- [ ] The local builder's core tool list (`LOCAL_BUILDER_CORE`, `crates/ai/src/agent.rs`) names
+- [x] The local builder's core tool list (`LOCAL_BUILDER_CORE`, `crates/ai/src/agent.rs`) names
       `rebuild_words`, `assets_spent` and `assets_note`, which are functions, not tools. Drop them,
       and test that every name in the list is a registered tool (found reviewing #503)
 
