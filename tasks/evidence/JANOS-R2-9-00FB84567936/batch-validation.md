@@ -120,3 +120,33 @@ El close_check cuenta los resultados por nombre, exige rc cero de cuatro grupos 
 ## Admisión documental del cierre
 
 Los commits upstream #2516 y #2520 son ancestros de main local. Los 17 nominales acreditados en `5a5991d9ba484ef139642d603a55afbb4ff9acb0` cubren el criterio y las rutas principales y Cargo.lock son iguales a la base local. Revisión independiente favorable. El candidato documental queda en done condicionado al escaneo de integración, aún pendiente.
+
+## Apéndice: validación de componente sobre el candidato local
+
+Ejecutado 2026-12-20. Composición local `21b52f27e91e04ec31bd529663e2f4d7042344ea`, árbol `7344271b1d17a1fdc4f7b01c38a40c6f2b3c889e`, base `6c26f08d10a7245bc03c481fbacea622db4faafb`, con egui 0.36. Pin de fuentes `b076417b5880bd4154bd22f00695b1d28c6bea83`.
+
+```sh
+cargo +stable test --offline --locked -p craft-anything-ui-egui --no-fail-fast -- --test-threads=1
+```
+
+rc0, árbol limpio. 16 líneas de resumen suman 444 PASS, 0 fallos, 1 ignored; una línea pertenece a un hijo cuyo éxito se cuenta también en las 234 pruebas de biblioteca. Las 15 secciones superiores suman 443 PASS únicos, 0 fallos, 1 ignored. Resultados literales relevantes:
+
+```text
+test result: ok. 234 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 25.62s
+test result: ok. 181 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.80s
+```
+
+- Log `/tmp/janos-local-ui-composition-green-20261220.log`, SHA-256 `e907ca8dc112dfe598a2ce53c1f28263a52d9d9fd2f0cf0a47f5a2c268f8a973`.
+- Recibo `/tmp/janos-local-ui-composition-green-20261220.receipts`, SHA-256 `bf69869bdd019621c5ab270fc0dd52b6511f2c6871bd0886318192695c67d42a`.
+
+Nominales de conversación UI (líneas 110, 119, 125, 126 y 128):
+
+```text
+test project::tests::a_failed_conversation_worker_retries_once_and_retains_known_history ... ok
+test project::tests::a_replacement_read_keeps_unsaved_rows_until_the_run_adopts_them ... ok
+test project::tests::an_answer_refresh_preserves_a_queued_message_until_a_run_adopts_it ... ok
+test project::tests::an_answer_save_failure_keeps_the_draft_and_can_be_retried ... ok
+test project::tests::attaching_refreshes_replies_saved_after_the_creation_snapshot ... ok
+```
+
+El código ordinario UI `crates/ui-egui/src/project.rs` permanece idéntico a la base local (blob `48348a505b3c6205129373cad110a8a59f8cf212`); la validación nueva confirma cinco nominales UI. Se reutilizan los nominales Engine y AI ya conciliados sobre la base local, sin extrapolar la suite UI a esos componentes. El escaneo afectado y la integración permanecen pendientes.

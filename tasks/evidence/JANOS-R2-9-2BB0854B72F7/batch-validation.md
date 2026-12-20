@@ -120,3 +120,52 @@ Quedan B (altura compacta) y cinco criterios sin acreditar: tamaños de enlaces,
 Base local `6c26f08d10a7245bc03c481fbacea622db4faafb` y U comparten blob `6f35bbe62881a10cf26ff8120bb2cb6bb2bd5bc8` de schema_form.rs. Rojo local `a9277d5bedd2cb0a263a398515ac729672f22faf` aplica la prueba 70e5959c; verde `a4b0ba840248ddb1aca8df81b33b889519e3447c` aplica el fix original 9829dd34 con el mismo test. No hay nuevas dependencias. La instalación de fuentes local usa FontDefinitions síncrona propia de theme::install_fonts y el harness existente; no hay proveedor craft-ui asíncrono ni modificación de su política. Debe usarse la provisión de fuentes normal del repositorio. El rojo local necesita fallar por nombres ausentes o equivalencia causal, no por fuentes/compilación. Alcance exclusivo A; ficha agregada permanece abierta.
 
 Candidato de producto local `a4b0ba840248ddb1aca8df81b33b889519e3447c`. Validación local y escaneo de integración pendientes.
+
+## Apéndice: validación de componente sobre el candidato local
+
+Ejecutado 2026-12-20. Composición local `21b52f27e91e04ec31bd529663e2f4d7042344ea`, árbol `7344271b1d17a1fdc4f7b01c38a40c6f2b3c889e`, base `6c26f08d10a7245bc03c481fbacea622db4faafb`, con egui 0.36. Pin de fuentes `b076417b5880bd4154bd22f00695b1d28c6bea83`.
+
+```sh
+cargo +stable test --offline --locked -p craft-anything-ui-egui --no-fail-fast -- --test-threads=1
+```
+
+rc0, árbol limpio. 16 líneas de resumen suman 444 PASS, 0 fallos, 1 ignored; una línea pertenece a un hijo cuyo éxito se cuenta también en las 234 pruebas de biblioteca. Las 15 secciones superiores suman 443 PASS únicos, 0 fallos, 1 ignored. Resultados literales relevantes:
+
+```text
+test result: ok. 234 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 25.62s
+test result: ok. 181 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.80s
+```
+
+- Log `/tmp/janos-local-ui-composition-green-20261220.log`, SHA-256 `e907ca8dc112dfe598a2ce53c1f28263a52d9d9fd2f0cf0a47f5a2c268f8a973`.
+- Recibo `/tmp/janos-local-ui-composition-green-20261220.receipts`, SHA-256 `bf69869bdd019621c5ab270fc0dd52b6511f2c6871bd0886318192695c67d42a`.
+
+### A. Control discriminante local
+
+Rojo test-only `a9277d5bedd2cb0a263a398515ac729672f22faf`, árbol `2eb0f0225605a8d1dddf5da1770fd7492f3a1513`, pin de fuentes igual al verde. Comando:
+
+```sh
+cargo +stable test --offline --locked -p craft-anything-ui-egui --lib schema_form::tests::enum_controls_are_named_by_their_schema_fields -- --exact --test-threads=1 --nocapture
+```
+
+rc101; log, líneas 26–35 y 354:
+
+```text
+running 1 test
+test schema_form::tests::enum_controls_are_named_by_their_schema_fields ...
+No nodes found matching the query:
+By {
+    label: "first",
+    role: ComboBox,
+}
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 234 filtered out; finished in 0.02s
+```
+
+El árbol de accesibilidad del rojo muestra dos ComboBox con valor `fast` y sin nombre (líneas 208 y 321). El fallo discrimina precisamente el nombre por campo. Log `/tmp/janos-local-ui-a-red-20261220.log`, SHA-256 `ab9b435a7500523f8fd33059da52d6e01890323fe057e27a53341cc40344b468`; recibo `/tmp/janos-local-ui-a-red-20261220.receipts`, SHA-256 `0c5c7d1383b70ff80f9be823f6c7f75c4c058da8857c8ddc1c03a02035edf3df`.
+
+Positivo en la suite verde, línea 161:
+
+```text
+test schema_form::tests::enum_controls_are_named_by_their_schema_fields ... ok
+```
+
+El delta local acredita A, limitado a nombres accesibles del formulario dinámico. B permanece suspendido por el control negativo inesperadamente verde anterior; los otros criterios de la ficha siguen pendientes. Escaneo afectado e integración pendientes, ficha abierta.

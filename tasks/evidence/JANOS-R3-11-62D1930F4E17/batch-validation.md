@@ -98,3 +98,29 @@ Log previo `/tmp/janos-priority-b9c-validation-20261221.components.log`, SHA256 
 Candidato de producto local `a4b0ba840248ddb1aca8df81b33b889519e3447c`. Validación del candidato UI local y escaneo de integración pendientes.
 
 El candidato local histórico `5a5991d9ba484ef139642d603a55afbb4ff9acb0` también ejecutó el nominal Engine (línea 2349, `test tools::session_tools::tests::text_targets_are_named_in_open_list_and_triage ... ok`). Los blobs de target.rs, session_tools.rs y Cargo.lock no cambiaron entre ese candidato y la base local. Log `/tmp/janos-wave-green-reconciled-20261220.log`, SHA256 `61332458371684ce60e78569bb274646b3678b7c02b7d77f6be9a413520212ad`, mismo comando agrupado documentado en el recibo 143E. El cierre sigue pendiente del nominal UI local y el escaneo.
+
+## Apéndice: validación de componente sobre el candidato local
+
+Ejecutado 2026-12-20. Composición local `21b52f27e91e04ec31bd529663e2f4d7042344ea`, árbol `7344271b1d17a1fdc4f7b01c38a40c6f2b3c889e`, base `6c26f08d10a7245bc03c481fbacea622db4faafb`, con egui 0.36. Pin de fuentes `b076417b5880bd4154bd22f00695b1d28c6bea83`.
+
+```sh
+cargo +stable test --offline --locked -p craft-anything-ui-egui --no-fail-fast -- --test-threads=1
+```
+
+rc0, árbol limpio. 16 líneas de resumen suman 444 PASS, 0 fallos, 1 ignored; una línea pertenece a un hijo cuyo éxito se cuenta también en las 234 pruebas de biblioteca. Las 15 secciones superiores suman 443 PASS únicos, 0 fallos, 1 ignored. Resultados literales relevantes:
+
+```text
+test result: ok. 234 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 25.62s
+test result: ok. 181 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.80s
+```
+
+- Log `/tmp/janos-local-ui-composition-green-20261220.log`, SHA-256 `e907ca8dc112dfe598a2ce53c1f28263a52d9d9fd2f0cf0a47f5a2c268f8a973`.
+- Recibo `/tmp/janos-local-ui-composition-green-20261220.receipts`, SHA-256 `bf69869bdd019621c5ab270fc0dd52b6511f2c6871bd0886318192695c67d42a`.
+
+Nominal de la vía de presentación Text en la sección smoke, línea 471:
+
+```text
+test opening_a_text_file_shows_its_kind_in_the_workbench ... ok
+```
+
+La fixture local abre texto sintético y binario con la misma extensión y verifica el cambio de clasificación mostrado en Workbench. `crates/ui-egui/tests/smoke.rs` en el verde tiene blob `e4b80c5d7a734406bc7ab149232b4b0345c326e2`. La suite confirma la presentación en la versión local; se reutiliza el control Engine ya conciliado para la clasificación. Escaneo afectado, cierre e integración pendientes.

@@ -329,8 +329,9 @@ only when it's green and a maintainer has fully reviewed it, code as well as wor
       action declares `node24`; the other reached actions are shell composites. This records
       that `@main` snapshot; recheck after shared workflow or action-pin changes.
       — claimed: Afloat16, branch docs/r5.2-release-actions-runtime-audit
-- [ ] Check the action runtime declarations reachable from `ci.yml`, `freebsd.yml` and
+- [x] Check the action runtime declarations reachable from `ci.yml`, `freebsd.yml` and
       `windows-arm64.yml`; these workflow entry points were outside the `release.yml` audit.
+      Audited on 2026-12-20 at [craft-common-actions 54bbff3](https://github.com/storytold/craft-common-actions/commit/54bbff3c23ce7cdc47b9c1673e822427f4a49853): 10 Node.js 24 declarations and 21 composites. Recheck after shared workflow or action-pin changes.
 - [x] Correct STATUS.md's obsolete GUI-only limit: document the shared project feed, engine
       setup, launch and preview tools, with their consent and lifetime limits — PR #1014
       — claimed: Codex, branch docs/r5.2-headless-status

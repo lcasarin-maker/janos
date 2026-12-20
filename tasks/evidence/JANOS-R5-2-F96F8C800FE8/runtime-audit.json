@@ -1,0 +1,493 @@
+{
+  "audit_date": "2026-12-20",
+  "common_repository": "storytold/craft-common-actions",
+  "common_commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+  "local_commit": "6c26f08d10a7245bc03c481fbacea622db4faafb",
+  "upstream_commit": "7a7c4017adddccf4f41d9dfefa854d81c30f9e0f",
+  "roots": [
+    {
+      "entry": "ci",
+      "local_path": ".github/workflows/ci.yml",
+      "local_blob": "ae7a699ef6305727acba8bfce935c5b7876386f4",
+      "workflow_ref": "storytold/craft-common-actions/.github/workflows/gate.yml@main",
+      "workflow_path": ".github/workflows/gate.yml",
+      "workflow_blob": "f70e9992f528bf4e9a4bf65c3f7cbf9be6e5c04e",
+      "uses": [
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+        "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+        "step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab",
+        "storytold/craft-common-actions/actions/cache-prune@main",
+        "storytold/craft-common-actions/actions/cache-trim@main",
+        "storytold/craft-common-actions/actions/gate-run@main",
+        "storytold/craft-common-actions/actions/gate-setup@main",
+        "storytold/craft-common-actions/actions/main-ci-turn@main",
+        "storytold/craft-common-actions/actions/restore-mtimes@main",
+        "storytold/craft-common-actions/actions/select-platforms@main",
+        "storytold/craft-common-actions/actions/unreached-rs@main",
+        "storytold/craft-common-actions/actions/warm-merge@main"
+      ],
+      "counts": {
+        "node24": 9,
+        "composite": 13
+      }
+    },
+    {
+      "entry": "freebsd",
+      "local_path": ".github/workflows/freebsd.yml",
+      "local_blob": "537aafaab5e81f896160b8306a1accd02c33a339",
+      "workflow_ref": "storytold/craft-common-actions/.github/workflows/freebsd.yml@main",
+      "workflow_path": ".github/workflows/freebsd.yml",
+      "workflow_blob": "8ac28aaf0d7af07b93ebe3906fc414eabb9cf6c5",
+      "uses": [
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+        "step-security/freebsd-vm@a2f5754275f7b0d5cea7f2762c9960727950f128",
+        "step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab",
+        "storytold/craft-common-actions/actions/checkout-craft-fonts@main",
+        "storytold/craft-common-actions/actions/checkout-craft-i18n@main",
+        "storytold/craft-common-actions/actions/configure-apt-mirrors@main",
+        "storytold/craft-common-actions/actions/freebsd-cargo-cache@main",
+        "storytold/craft-common-actions/actions/freebsd-package@main"
+      ],
+      "counts": {
+        "node24": 6,
+        "composite": 5
+      }
+    },
+    {
+      "entry": "windows-arm64",
+      "local_path": ".github/workflows/windows-arm64.yml",
+      "local_blob": "7c11db1c4d13a2e88eb177e0645a2eb85f5a065d",
+      "workflow_ref": "storytold/craft-common-actions/.github/workflows/windows-arm64.yml@main",
+      "workflow_path": ".github/workflows/windows-arm64.yml",
+      "workflow_blob": "63ea42624f628210f76517725dec4d89cae103a6",
+      "uses": [
+        "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+        "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+        "step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f",
+        "step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab",
+        "storytold/craft-common-actions/actions/checkout-craft-i18n@main",
+        "storytold/craft-common-actions/actions/install-wix@main",
+        "storytold/craft-common-actions/actions/rust-channel@main",
+        "storytold/craft-common-actions/actions/setup-windows-signing@main"
+      ],
+      "counts": {
+        "node24": 5,
+        "composite": 5
+      }
+    }
+  ],
+  "actions": [
+    {
+      "source_ref": "actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25",
+      "repository": "actions/cache",
+      "commit": "caa296126883cff596d87d8935842f9db880ef25",
+      "path": "restore/action.yml",
+      "blob": "93352f50541fca3b088080dba6b102051220dda2",
+      "runs_using": "node24",
+      "uses": [],
+      "reachable_from": [
+        "ci",
+        "freebsd"
+      ]
+    },
+    {
+      "source_ref": "actions/cache/save@caa296126883cff596d87d8935842f9db880ef25",
+      "repository": "actions/cache",
+      "commit": "caa296126883cff596d87d8935842f9db880ef25",
+      "path": "save/action.yml",
+      "blob": "1b95184507516b6b36a065e21d77e35b3acc4986",
+      "runs_using": "node24",
+      "uses": [],
+      "reachable_from": [
+        "ci",
+        "freebsd"
+      ]
+    },
+    {
+      "source_ref": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+      "repository": "actions/checkout",
+      "commit": "3d3c42e5aac5ba805825da76410c181273ba90b1",
+      "path": "action.yml",
+      "blob": "5b0524f730db83f9513c18ab31a6c086c7239076",
+      "runs_using": "node24",
+      "uses": [],
+      "reachable_from": [
+        "ci",
+        "freebsd",
+        "windows-arm64"
+      ]
+    },
+    {
+      "source_ref": "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+      "repository": "actions/download-artifact",
+      "commit": "9000827ccba6bdab643e8b6fd33ac0654aef8333",
+      "path": "action.yml",
+      "blob": "8b8c65029ccad20750a29fecb438eca5a607fc57",
+      "runs_using": "node24",
+      "uses": [],
+      "reachable_from": [
+        "ci",
+        "windows-arm64"
+      ]
+    },
+    {
+      "source_ref": "actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405",
+      "repository": "actions/setup-python",
+      "commit": "a309ff8b426b58ec0e2a45f0f869d46889d02405",
+      "path": "action.yml",
+      "blob": "7a9a7b634ec348b35b882f1f14fcaa4d41836a8e",
+      "runs_using": "node24",
+      "uses": [],
+      "reachable_from": [
+        "ci"
+      ]
+    },
+    {
+      "source_ref": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+      "repository": "actions/upload-artifact",
+      "commit": "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+      "path": "action.yml",
+      "blob": "7cb4d1e81db55320b41217e1a78a1a46e3d2baef",
+      "runs_using": "node24",
+      "uses": [],
+      "reachable_from": [
+        "ci",
+        "freebsd",
+        "windows-arm64"
+      ]
+    },
+    {
+      "source_ref": "Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba",
+      "repository": "Mozilla-Actions/sccache-action",
+      "commit": "fc920bf0ec8de6ee65d409111f7ec508035751ba",
+      "path": "action.yml",
+      "blob": "e960c6c4a286480eb914f334bbc543a1f126ad9a",
+      "runs_using": "node24",
+      "uses": [],
+      "reachable_from": [
+        "ci"
+      ]
+    },
+    {
+      "source_ref": "step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f",
+      "repository": "step-security/dtolnay-rust-toolchain",
+      "commit": "8dd607977d06adf4ed49b190381e74c17a9dd25f",
+      "path": "action.yml",
+      "blob": "2b62dc750b87a309bd39b88ebf6d49e70fe2b776",
+      "runs_using": "composite",
+      "uses": [],
+      "reachable_from": [
+        "windows-arm64"
+      ]
+    },
+    {
+      "source_ref": "step-security/freebsd-vm@a2f5754275f7b0d5cea7f2762c9960727950f128",
+      "repository": "step-security/freebsd-vm",
+      "commit": "a2f5754275f7b0d5cea7f2762c9960727950f128",
+      "path": "action.yml",
+      "blob": "0543039e5d9d11cd95118fa381f8fba4cfe22760",
+      "runs_using": "node24",
+      "uses": [],
+      "reachable_from": [
+        "freebsd"
+      ]
+    },
+    {
+      "source_ref": "step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab",
+      "repository": "step-security/harden-runner",
+      "commit": "a0aec960f8e7f7f2a0335a089fb53d28a4bedeab",
+      "path": "action.yml",
+      "blob": "d6f131e9fb971cbabc9d36b6767e07480e630572",
+      "runs_using": "node24",
+      "uses": [],
+      "reachable_from": [
+        "ci",
+        "freebsd",
+        "windows-arm64"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/cache-prune@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/cache-prune/action.yml",
+      "blob": "709612004485ea54be5140425c3be1f61473b9fc",
+      "runs_using": "composite",
+      "uses": [],
+      "reachable_from": [
+        "ci"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/cache-trim@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/cache-trim/action.yml",
+      "blob": "cd11db2670b9b4ae70e21599bec5c9f77d24c990",
+      "runs_using": "composite",
+      "uses": [],
+      "reachable_from": [
+        "ci"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/checkout-craft-fonts@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/checkout-craft-fonts/action.yml",
+      "blob": "953c4b30242715e5afdc8d78ad1b3efdebe660cd",
+      "runs_using": "composite",
+      "uses": [
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+      ],
+      "reachable_from": [
+        "freebsd"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/checkout-craft-i18n@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/checkout-craft-i18n/action.yml",
+      "blob": "1bf049b471d677b61d3877ba8b436604d311da61",
+      "runs_using": "composite",
+      "uses": [
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+      ],
+      "reachable_from": [
+        "ci",
+        "freebsd",
+        "windows-arm64"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/configure-apt-mirrors@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/configure-apt-mirrors/action.yml",
+      "blob": "c49e8c9fa53a57a10a65463f2fc1fc1a66618556",
+      "runs_using": "composite",
+      "uses": [],
+      "reachable_from": [
+        "freebsd"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/freebsd-cargo-cache@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/freebsd-cargo-cache/action.yml",
+      "blob": "de4caf5c1dcff61ff9666a6a05e380f5511cd7a8",
+      "runs_using": "composite",
+      "uses": [
+        "actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25",
+        "actions/cache/save@caa296126883cff596d87d8935842f9db880ef25"
+      ],
+      "reachable_from": [
+        "freebsd"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/freebsd-package@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/freebsd-package/action.yml",
+      "blob": "7a363c272c79d12c53784ededbd25b5bde15a943",
+      "runs_using": "composite",
+      "uses": [],
+      "reachable_from": [
+        "freebsd"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/gate-run@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/gate-run/action.yml",
+      "blob": "00d24d022ebda92234011a170e33fb0b8c7581e1",
+      "runs_using": "composite",
+      "uses": [],
+      "reachable_from": [
+        "ci"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/gate-setup@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/gate-setup/action.yml",
+      "blob": "e05c306dc8f40e58f994fde880d4601f1d4c25f2",
+      "runs_using": "composite",
+      "uses": [
+        "Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba",
+        "actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25",
+        "actions/cache/save@caa296126883cff596d87d8935842f9db880ef25",
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "storytold/craft-common-actions/actions/checkout-craft-i18n@main",
+        "storytold/craft-common-actions/actions/install-apt-packages@main",
+        "storytold/craft-common-actions/actions/restore-mtimes@main",
+        "storytold/craft-common-actions/actions/rust-cache@main",
+        "taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83"
+      ],
+      "reachable_from": [
+        "ci"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/install-apt-packages@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/install-apt-packages/action.yml",
+      "blob": "0bd5c92c4dc6372e32000c87cdcf622791863e35",
+      "runs_using": "composite",
+      "uses": [
+        "actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25",
+        "actions/cache/save@caa296126883cff596d87d8935842f9db880ef25"
+      ],
+      "reachable_from": [
+        "ci"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/install-wix@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/install-wix/action.yml",
+      "blob": "f344826148310f31a9284e99de57399ac5b0391f",
+      "runs_using": "composite",
+      "uses": [],
+      "reachable_from": [
+        "windows-arm64"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/main-ci-turn@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/main-ci-turn/action.yml",
+      "blob": "89880024773f06ddcbf151a44b2f6e3d5ebbe681",
+      "runs_using": "composite",
+      "uses": [],
+      "reachable_from": [
+        "ci"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/restore-mtimes@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/restore-mtimes/action.yml",
+      "blob": "175c4d04101ec51cfb46c5d986a209f875f96d40",
+      "runs_using": "composite",
+      "uses": [],
+      "reachable_from": [
+        "ci"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/rust-cache@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/rust-cache/action.yml",
+      "blob": "92ab6c6fb425aadfd4562a215c767c88b80b362f",
+      "runs_using": "composite",
+      "uses": [
+        "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0"
+      ],
+      "reachable_from": [
+        "ci"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/rust-channel@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/rust-channel/action.yml",
+      "blob": "cc76cd3f463bd080e301f7e29fe02f7541d11495",
+      "runs_using": "composite",
+      "uses": [],
+      "reachable_from": [
+        "windows-arm64"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/select-platforms@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/select-platforms/action.yml",
+      "blob": "47dfa80a83afcccaf12e34bc34545c86a0667919",
+      "runs_using": "composite",
+      "uses": [],
+      "reachable_from": [
+        "ci"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/setup-windows-signing@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/setup-windows-signing/action.yml",
+      "blob": "e017fc0df51d4ebff448598c98fa77633d82a8b1",
+      "runs_using": "composite",
+      "uses": [],
+      "reachable_from": [
+        "windows-arm64"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/unreached-rs@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/unreached-rs/action.yml",
+      "blob": "6244a21d5dcccbf22cc73d80419cd23646e7c94c",
+      "runs_using": "composite",
+      "uses": [
+        "actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405"
+      ],
+      "reachable_from": [
+        "ci"
+      ]
+    },
+    {
+      "source_ref": "storytold/craft-common-actions/actions/warm-merge@main",
+      "repository": "storytold/craft-common-actions",
+      "commit": "54bbff3c23ce7cdc47b9c1673e822427f4a49853",
+      "path": "actions/warm-merge/action.yml",
+      "blob": "2e5f9b07e9e6b9cdf66d2ccab47c1eafa91af0cf",
+      "runs_using": "composite",
+      "uses": [],
+      "reachable_from": [
+        "ci"
+      ]
+    },
+    {
+      "source_ref": "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
+      "repository": "Swatinem/rust-cache",
+      "commit": "d1527c8f67ef9af357290475d4af4b0fab8f12e0",
+      "path": "action.yml",
+      "blob": "1481945d779f128e201b6aa5498c53fe4ae9632c",
+      "runs_using": "node24",
+      "uses": [],
+      "reachable_from": [
+        "ci",
+        "windows-arm64"
+      ]
+    },
+    {
+      "source_ref": "taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83",
+      "repository": "taiki-e/install-action",
+      "commit": "073e1fd0bc889c9aee68dbaaa927cde1b5653a83",
+      "path": "action.yml",
+      "blob": "f2f4f76c170fb6538dc4b3880bfb119a0ae43327",
+      "runs_using": "composite",
+      "uses": [],
+      "reachable_from": [
+        "ci"
+      ]
+    }
+  ]
+}
