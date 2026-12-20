@@ -24,15 +24,38 @@ static TOKEN_USES: Mutex<BTreeMap<String, Vec<TokenUse>>> = Mutex::new(BTreeMap:
 static TOKEN_ID: AtomicU64 = AtomicU64::new(0);
 const TOKEN_WINDOW: Duration = Duration::from_secs(60);
 
+/// Release an unused reservation or retain its estimate when a sent turn unwinds.
+struct Reservation<'a> {
+    backend: &'a str,
+    id: Option<u64>,
+    sent: bool,
+}
+
+impl Reservation<'_> {
+    fn finish(mut self, result: Option<&TurnResult>) {
+        if let Some(id) = self.id.take() {
+            finish_tokens(self.backend, id, result, self.sent);
+        }
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            finish_tokens(self.backend, id, None, self.sent);
+        }
+    }
+}
+
 /// Wait for a token budget shared by all models using the backend name. The estimate is reserved
 /// before releasing the lock, so two conversations cannot spend the same remaining budget.
-fn reserve_tokens(
-    backend: &str,
+fn reserve_tokens<'a>(
+    backend: &'a str,
     estimate: u64,
     limit: u64,
     on_delta: &mut dyn FnMut(Delta),
     stop: &Stop,
-) -> Result<u64, ToolError> {
+) -> Result<Reservation<'a>, ToolError> {
     if estimate > limit {
         return Err(ToolError::invalid(format!(
             "The estimated request uses {estimate} tokens, above {backend}'s tokens-per-minute limit of {limit}."
@@ -52,7 +75,7 @@ fn reserve_tokens(
             if used.saturating_add(estimate) <= limit {
                 let id = TOKEN_ID.fetch_add(1, Ordering::Relaxed);
                 uses.push(TokenUse { id, tokens: estimate, completed: None });
-                return Ok(id);
+                return Ok(Reservation { backend, id: Some(id), sent: false });
             }
         }
         if held.is_none() {
@@ -136,18 +159,18 @@ impl ChatModel for Paced {
             std::thread::sleep(left.min(Duration::from_millis(100)));
         }
         drop(shown);
-        let Some(id) = reservation else {
+        let Some(mut reservation) = reservation else {
             if wait.is_zero() {
                 return self.inner.turn(req, on_delta, stop);
             }
             return self.inner.turn(&TurnRequest { tag: req.tag.held_for(began.elapsed()), ..req.clone() }, on_delta, stop);
         };
         if stop.is_stopped() {
-            finish_tokens(&self.backend, id, None, false);
             return Err(ToolError::cancelled());
         }
+        reservation.sent = true;
         let result = self.inner.turn(&TurnRequest { tag: req.tag.held_for(began.elapsed()), ..req.clone() }, on_delta, stop);
-        finish_tokens(&self.backend, id, result.as_ref().ok(), true);
+        reservation.finish(result.as_ref().ok());
         result
     }
 
