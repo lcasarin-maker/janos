@@ -49,6 +49,26 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 Se ejercitan los lectores archive/NIB por la vía Engine habitual con archivos sintéticos binarios y XML, equivalencia con referencias prestadas, proyección de raíz, paginación y recuentos globales.
 
+## Suite del componente Formats
+
+Ejecución del 2026-12-20, ventana 26812. Candidato `da0db397c5ff23dd9dba445469c98d6dc1cf5725`, árbol `77852375d42b94cda3b5c79836789236a89348f5`, sobre U `7a7c4017adddccf4f41d9dfefa854d81c30f9e0f`. El subárbol Formats `b6ab59a0138b00452c6e99d8dae4a53d4ffab18a` y el blob Cargo.lock `c34049a9c9410b375ae8342a24cb18fc1f526788` identifican la versión comprobada.
+
+```sh
+cargo +stable test --offline --locked -p craft-anything-formats --no-fail-fast -- --test-threads=1
+```
+
+Recibo `/tmp/janos-u-formats-suite-20261221.receipts`, SHA-256 `4965e653d814a1f395ba638e5b563d8d944d85b6d7bb03e5a198410e4dc2ba53`. Log `/tmp/janos-u-formats-suite-20261221.log`, SHA-256 `a106ccced8c48a8902343b3add977e23fa2eeafe9e77b5902d438ece557683fd`.
+
+Nominales de esta ficha (líneas 1800–1801 del log) y final literal del recibo.
+
+```text
+2026-12-20T06:13:58.096501-06:00 NOMINAL owned_conversion_moves_the_table_and_keeps_borrowed_results result=PASS
+2026-12-20T06:13:58.096970-06:00 NOMINAL owned_conversion_preserves_first_fields_and_validation_order result=PASS
+2026-12-20T06:13:58.111089-06:00 FINISH rc=0 result=PASS binary_summaries=300 passed=2112 failed=0 ignored=10 nominal=5/5 clean=1 log_sha256=a106ccced8c48a8902343b3add977e23fa2eeafe9e77b5902d438ece557683fd
+```
+
+Conciliación del recibo: 300 entradas BIN y 300 etiquetas distintas; las sumas de los resúmenes son 2112 PASS, 0 FAIL y 10 ignored. Los cinco nominales del grupo forman parte de esta suite. Las dos fichas comparten la misma ejecución y los totales no se acumulan entre fichas ni con las pruebas focales previas.
+
 ## Estado
 
-5/5 positivos nominales de absorción acreditados. Sin rojo histórico de esta ficha. El historial 83A, log `/tmp/janos-83a-upstream-validation-20261221.workspace_retry.log` SHA-256 `2ff901e048869b046aeccb6cc6ecfa899bbe42d3b74bc20faee160dea750d43a`, alcanzó únicamente la biblioteca Engine (1011 PASS, 1 FAIL, 13 ignored, rc 101), sin llegar a integraciones Engine ni a Formats. No acredita suite completa de esos componentes. Suite componente Formats autorizada y pendiente; validación Engine adicional por conciliar. La ficha sigue bloqueada y su close_check centinela permanece intacto. Pendientes revisión de evidencia, conciliación upstream, escaneo afectado e integración.
+5/5 positivos nominales de absorción acreditados. Sin rojo histórico de esta ficha. El historial 83A, log `/tmp/janos-83a-upstream-validation-20261221.workspace_retry.log` SHA-256 `2ff901e048869b046aeccb6cc6ecfa899bbe42d3b74bc20faee160dea750d43a`, alcanzó únicamente la biblioteca Engine (1011 PASS, 1 FAIL, 13 ignored, rc 101), sin llegar a integraciones Engine ni a Formats. La suite componente Formats queda acreditada mediante la ejecución descrita; Engine conserva cobertura histórica parcial y tres controles nominales positivos nuevos, con validación adicional por conciliar. La ficha sigue bloqueada y su close_check centinela permanece intacto. Pendientes revisión de evidencia, conciliación upstream, escaneo afectado e integración.
