@@ -876,7 +876,7 @@ impl AgentLoop {
                 (system, tools, None)
             };
             let (system, tools) = (system.as_str(), tools.as_slice());
-            let messages = projection.as_deref().unwrap_or(&self.history);
+            let messages = projection.as_deref().unwrap_or(self.history.as_slice());
             let events = self.events.clone();
             let mut produced = false;
             let stop = self.stop.clone();
