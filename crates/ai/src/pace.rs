@@ -104,6 +104,17 @@ pub(crate) struct Paced {
 
 impl ChatModel for Paced {
     fn turn(&mut self, req: &TurnRequest<'_>, on_delta: &mut dyn FnMut(Delta), stop: &Stop) -> Result<TurnResult, ToolError> {
+        let began = Instant::now();
+        // Reserve tokens before booking the request's start. Otherwise requests held by the token
+        // budget can run together after their previously booked request slots have passed.
+        let reservation = if let Some(limit) = self.tokens_per_minute {
+            let estimate = crate::context::estimate_tokens(req.messages)
+                .saturating_add(crate::context::estimate_overhead(req.system, req.tools))
+                .saturating_add(u64::from(req.max_tokens)).max(1);
+            Some(reserve_tokens(&self.backend, estimate, limit, on_delta, stop)?)
+        } else {
+            None
+        };
         // Take the next free time and book the one after it, so requests waiting together queue up.
         let at = {
             let mut next = NEXT.lock().unwrap_or_else(PoisonError::into_inner);
@@ -118,7 +129,6 @@ impl ChatModel for Paced {
             on_delta(Delta::Status(waiting(&self.backend, wait)));
         }
         // A stop ends the wait; the model itself then answers it as it does any stopped turn.
-        let began = Instant::now();
         let shown = (!wait.is_zero()).then(|| crate::requests::held(&self.backend));
         while !stop.is_stopped()
             && let Some(left) = at.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
@@ -126,16 +136,12 @@ impl ChatModel for Paced {
             std::thread::sleep(left.min(Duration::from_millis(100)));
         }
         drop(shown);
-        let Some(limit) = self.tokens_per_minute else {
+        let Some(id) = reservation else {
             if wait.is_zero() {
                 return self.inner.turn(req, on_delta, stop);
             }
             return self.inner.turn(&TurnRequest { tag: req.tag.held_for(began.elapsed()), ..req.clone() }, on_delta, stop);
         };
-        let estimate = crate::context::estimate_tokens(req.messages)
-            .saturating_add(crate::context::estimate_overhead(req.system, req.tools))
-            .saturating_add(u64::from(req.max_tokens)).max(1);
-        let id = reserve_tokens(&self.backend, estimate, limit, on_delta, stop)?;
         if stop.is_stopped() {
             finish_tokens(&self.backend, id, None, false);
             return Err(ToolError::cancelled());
