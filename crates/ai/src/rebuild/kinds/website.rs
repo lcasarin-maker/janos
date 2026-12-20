@@ -765,17 +765,16 @@ pub fn pair_states<'a>(original: &'a Value, built: &'a Value) -> Vec<(&'a Value,
         if b.is_some() {
             continue;
         }
-        let matches = |s: &&Value| {
-            kind(s) == kind(o) && label(s) == label(o)
-                && !matches!((identity(s), identity(o)), (Some(a), Some(b)) if a != b)
+        let matches = |a: &Value, b: &Value| {
+            kind(a) == kind(b) && label(a) == label(b)
+                && !matches!((identity(a), identity(b)), (Some(a), Some(b)) if a != b)
         };
-        if unmatched.iter().copied().filter(matches).count() == 1 {
-            let mut candidates = remaining.iter().copied().filter(matches);
-            if let Some(candidate) = candidates.next()
-                && candidates.next().is_none()
-            {
-                *b = Some(candidate);
-            }
+        let mut candidates = remaining.iter().copied().filter(|candidate| matches(o, candidate));
+        if let Some(candidate) = candidates.next()
+            && candidates.next().is_none()
+            && unmatched.iter().filter(|other| matches(other, candidate)).count() == 1
+        {
+            *b = Some(candidate);
         }
     }
     pairs
