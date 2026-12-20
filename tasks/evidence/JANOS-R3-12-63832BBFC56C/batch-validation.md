@@ -58,3 +58,37 @@ Conciliación del recibo: 300 entradas BIN y 300 etiquetas distintas; las sumas 
 ## Estado
 
 3/3 positivos nominales de absorción acreditados. Sin rojo histórico de esta ficha. El historial 83A no llegó al componente Formats. La suite componente Formats queda acreditada mediante la ejecución descrita. La ficha sigue bloqueada; su close_check centinela permanece intacto. Pendientes revisión de evidencia, conciliación upstream, escaneo afectado e integración.
+
+## Conciliación estática sobre main local
+
+Base `6c26f08d10a7245bc03c481fbacea622db4faafb`.
+
+El commit de producto `65f210696197cddc09fc4bfb717685c114125116` y su merge `b4792db174da159cc485ec5187833bc3bda72a57` son ancestros de la base local. Coinciden con U los blobs de `pyc.rs` (`a457f518a3e31dfe26a218d78551ec14075256c3`), `python_tools.rs` (`a1cfc22aed40ed8af2bb65d136c983144a043f32`), `fixtures.json` (`708e9471ba5f511578b1dce224c27f57364a1824`) y `generate.py` (`a0a5bca51ef9f2cac8708a9a2df00ea72df2d862`). El comando usa fixtures existentes; no ejecuta el generador ni intérprete de Python.
+
+Los tres nombres nominales constan en el control anterior. El árbol Formats local `b09332bcc707ffcb88d247df6d868ea16e14e596` difiere del árbol U citado arriba en otros lectores y sus pruebas. La evidencia local siguiente acredita los tres nominales y el componente Formats exacto, compartido con 118D.
+
+El candidato conserva los blobs de Cargo.toml (`8de3eb684f40c186b237d69c27397b21571784a8`) y Cargo.lock (`01433e4475ac4563a4276c4a46c0e972d86fa613`) de la base local, que fijan craft-libs a `32764922248316a8888aa68721cda80c368d505b`. U fija `763a806e44bc8f215d7fdd1e079a8f637abfb678`. Los resultados históricos no verifican la compilación local con este grafo de dependencias.
+
+El close_check de la ficha conserva el criterio original y el comando propuesto exige las cantidades exactas, salida de pruebas positiva y código cero. La ficha sigue bloqueada y no se ha ejecutado la comprobación local.
+
+
+## Reutilización de evidencia local
+
+Recibo local `/tmp/janos-composed-green-validation-v2-20261221.receipts`, SHA-256 `02950bc1c524d02fbf9f78df2e3f54032098f5895a4e97a17b6fb53a8ff83713`, líneas 16–17. Candidato `72a7a4676dbabb598d490a19ddf840913b6c481a`, árbol `903f823b406a1d09e062ca73f2752e7d7a8dffc9`. Log `/tmp/janos-composed-green-validation-v2-20261221.workspace.log`, SHA-256 `0736e78cd986700be664fcd5750185741edfe4c6b9c33a21bc8ab9f62bcc4be7`.
+
+```text
+cargo +stable test --offline --locked --workspace --no-fail-fast -- --test-threads=1
+END workspace rc=101
+```
+
+La revisión independiente concilió exclusivamente la sección Formats (líneas 3691–7597): 299 binarios, 2104 PASS, 0 FAIL, 10 ignored. La suite global tuvo rc 101. Formats `b09332bcc707ffcb88d247df6d868ea16e14e596`, Evidence `1291397a195524272912feb983dd0e9f96925570`, testkit `22d8c415158b7ac2cb0d18464b1dfb70a01c0dca`, Cargo.toml y Cargo.lock coinciden con la base local. Las cifras de esta misma suite se comparten entre fichas, sin duplicar sumas.
+
+Nominales de la ficha, líneas 4127–4129:
+
+```text
+test pyc::tests::python315_compiler_metadata_and_frozen_constants_read ... ok
+test pyc::tests::python315_frozen_dictionary_aliases_keep_reference_and_read_bounds ... ok
+test pyc::tests::python315_prereleases_and_unknown_successor_remain_header_only ... ok
+```
+
+La revisión independiente acredita los tres positivos locales y la suite del componente por identidad. Pendiente escaneo afectado del candidato final e integración.

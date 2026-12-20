@@ -62,3 +62,39 @@ test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 ## Estado
 
 Validación nominal y control causal acreditados para el producto upstream, con suite Analysis reutilizada por identidad. La ficha sigue bloqueada en el backlog actual; su close_check centinela no se ha sustituido ni ejecutado. Pendientes revisión de la evidencia, conciliación de incorporación upstream, escaneo afectado e integración.
+
+## Conciliación estática sobre main local
+
+Base `6c26f08d10a7245bc03c481fbacea622db4faafb`.
+
+El commit de producto `8db1ade7475d6ae272ecb11efe914982222b98fe` y su merge `11f3ae95291cb7641ec2f1bc1c907fb92ef9f5c2` son ancestros de la base local. `js_source.rs` en la base tiene blob `76d68045fd261e6c1e3e9cd4495a7acc73898b64`, idéntico a U. El commit local `47b91cf58e07089b12159eaa4a7f3ab7e15cabbb` porta exclusivamente el control de `da0db397` con el blob instrumentado idéntico `67da38e4dd360ed7a22bdebe5d6e57ae1aaefc75`: el helper compara el mismo separador y sólo en tests incrementa el contador. `gitignore_pattern_rules.rs` conserva el blob U `ed90884394eeec8d99c81e7bd4dd0138d3a1bd9f`.
+
+El mutante causal previo y los siete resultados nominales documentados corresponden a la ruta exacta. La suite Analysis U aporta evidencia del producto original; el árbol Analysis de la base local `2ca4485b30b94cdfa2a8341901cf84348c80f771` difiere de `d6d711e65900a2dbf5fbebd4e0e7ad4c41b5835b` en otros módulos. La evidencia local siguiente acredita los seis nominales semánticos con el grafo local. Pendiente la nueva prueba instrumental en el escaneo local.
+
+El candidato conserva los blobs de Cargo.toml (`8de3eb684f40c186b237d69c27397b21571784a8`) y Cargo.lock (`01433e4475ac4563a4276c4a46c0e972d86fa613`) de la base local, que fijan craft-libs a `32764922248316a8888aa68721cda80c368d505b`. U fija `763a806e44bc8f215d7fdd1e079a8f637abfb678`. Los resultados de U no verifican la compilación local con este grafo de dependencias.
+
+El close_check de la ficha conserva el criterio original y el comando propuesto exige las cantidades exactas, salida de pruebas positiva y código cero. La ficha sigue bloqueada y no se ha ejecutado la comprobación local.
+
+
+## Reutilización de evidencia local
+
+Recibo local anterior del candidato `5a5991d9ba484ef139642d603a55afbb4ff9acb0`, árbol `db281ed67810629e0dfd1aa797014889721beec5`. Log `/tmp/janos-wave-green-reconciled-20261220.log`, SHA-256 `61332458371684ce60e78569bb274646b3678b7c02b7d77f6be9a413520212ad`. La evidencia de B44DD35CB357, `batch-validation.md` líneas 35–63, registra el comando y rc global:
+
+```text
+COMMAND: cargo +stable test --offline --no-fail-fast -p craft-anything-analysis -p craft-anything-ai -p craft-anything-engine -p craft-anything-platform -p craft-anything-ui-egui -- --test-threads=1
+COMMAND_EXIT=101
+```
+
+Los manifiestos raíz y el lock coinciden con la base local. El log (líneas 1243–1248) registra:
+
+```text
+test double_star_crosses_slashes_only_as_a_full_path_segment ... ok
+test ignored_parent_directories_propagate_to_descendants_and_block_child_reinclude ... ok
+test leading_backslash_escapes_wildcards_comments_and_negation ... ok
+test nested_gitignore_and_ordinary_rules_control ... ok
+test separated_globstars_keep_their_directory_boundaries ... ok
+test trailing_spaces_strip_when_unquoted_and_keep_escaped_space_or_tab ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+Los blobs `js_source.rs` sin instrumento y `gitignore_pattern_rules.rs` coinciden con los de la base. La suite Analysis anterior registró 298 PASS, 0 FAIL, 0 ignored. El árbol Analysis local actual tiene diferencias ajenas a esta ficha respecto de aquel candidato. El escaneo afectado propuesto comprobará los siete nominales y en particular la prueba instrumental nueva en el grafo local, sin repetir una suite completa adicional.

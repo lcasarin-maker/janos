@@ -72,3 +72,54 @@ Conciliación del recibo: 300 entradas BIN y 300 etiquetas distintas; las sumas 
 ## Estado
 
 5/5 positivos nominales de absorción acreditados. Sin rojo histórico de esta ficha. El historial 83A, log `/tmp/janos-83a-upstream-validation-20261221.workspace_retry.log` SHA-256 `2ff901e048869b046aeccb6cc6ecfa899bbe42d3b74bc20faee160dea750d43a`, alcanzó únicamente la biblioteca Engine (1011 PASS, 1 FAIL, 13 ignored, rc 101), sin llegar a integraciones Engine ni a Formats. La suite componente Formats queda acreditada mediante la ejecución descrita; Engine conserva cobertura histórica parcial y tres controles nominales positivos nuevos, con validación adicional por conciliar. La ficha sigue bloqueada y su close_check centinela permanece intacto. Pendientes revisión de evidencia, conciliación upstream, escaneo afectado e integración.
+
+## Conciliación estática sobre main local
+
+Base `6c26f08d10a7245bc03c481fbacea622db4faafb`.
+
+El commit de producto `d16968fe720315bb64ae0e70bc7fa2b45131432e` y su merge `d1efad8986f0a14b44aab344f4f318b9b6e9e0ec` son ancestros de la base local. Coinciden con U los blobs de `keyed_archive.rs` (`cb19c5c9abff54943e48edc300d79820cc238879`), `nib.rs` (`a2aefd89e001711a7c640368ba2ff51af46e31fd`), `keyed_archive_pages.rs` (`9b5d0d59e4bc7b3fa52d2c500de15eeda41c2d16`), `apple_tools.rs` (`627a19e43a52d997b7e8f0c21f8a6534cde2350f`) y `keyed_archive_pagination.rs` (`9b466d2c0a012f2ba66836c8762dfa486c284479`). `from_owned_plist` extrae la tabla con `std::mem::take` antes de reutilizar la validación prestada sobre la tabla vacía.
+
+Las dos pruebas Formats y las tres Engine nombradas arriba ya existen en la base y acreditaron U. Los subárboles locales Formats `b09332bcc707ffcb88d247df6d868ea16e14e596` y Engine `59dfb333b3a2dab9b8fb26b8c478cafcdec9f5bd` no coinciden íntegramente con U. La evidencia local siguiente acredita los cinco nominales y el componente Formats exacto. Engine conserva la suite histórica parcial con los tres nominales locales positivos.
+
+El candidato conserva los blobs de Cargo.toml (`8de3eb684f40c186b237d69c27397b21571784a8`) y Cargo.lock (`01433e4475ac4563a4276c4a46c0e972d86fa613`) de la base local, que fijan craft-libs a `32764922248316a8888aa68721cda80c368d505b`. U fija `763a806e44bc8f215d7fdd1e079a8f637abfb678`. Los resultados históricos no verifican la compilación local con este grafo de dependencias.
+
+El close_check de la ficha conserva el criterio original y el comando propuesto exige las cantidades exactas, salida de pruebas positiva y código cero. La ficha sigue bloqueada y no se ha ejecutado la comprobación local.
+
+
+## Reutilización de evidencia local
+
+Recibo local `/tmp/janos-composed-green-validation-v2-20261221.receipts`, SHA-256 `02950bc1c524d02fbf9f78df2e3f54032098f5895a4e97a17b6fb53a8ff83713`, líneas 16–17. Candidato `72a7a4676dbabb598d490a19ddf840913b6c481a`, árbol `903f823b406a1d09e062ca73f2752e7d7a8dffc9`. Log `/tmp/janos-composed-green-validation-v2-20261221.workspace.log`, SHA-256 `0736e78cd986700be664fcd5750185741edfe4c6b9c33a21bc8ab9f62bcc4be7`.
+
+```text
+cargo +stable test --offline --locked --workspace --no-fail-fast -- --test-threads=1
+END workspace rc=101
+```
+
+La revisión independiente concilió exclusivamente la sección Formats (líneas 3691–7597): 299 binarios, 2104 PASS, 0 FAIL, 10 ignored. La suite global tuvo rc 101. Formats `b09332bcc707ffcb88d247df6d868ea16e14e596`, Evidence `1291397a195524272912feb983dd0e9f96925570`, testkit `22d8c415158b7ac2cb0d18464b1dfb70a01c0dca`, Cargo.toml y Cargo.lock coinciden con la base local. Las cifras de esta misma suite se comparten entre fichas, sin duplicar sumas.
+
+Nominales Formats, líneas 5482–5483 del log:
+
+```text
+test owned_conversion_moves_the_table_and_keeps_borrowed_results ... ok
+test owned_conversion_preserves_first_fields_and_validation_order ... ok
+```
+
+El binario completo keyed_archive_pages registró cinco positivos.
+
+Recibo local anterior del candidato `5a5991d9ba484ef139642d603a55afbb4ff9acb0`, árbol `db281ed67810629e0dfd1aa797014889721beec5`. Log `/tmp/janos-wave-green-reconciled-20261220.log`, SHA-256 `61332458371684ce60e78569bb274646b3678b7c02b7d77f6be9a413520212ad`. La evidencia de B44DD35CB357, `batch-validation.md` líneas 35–63, registra el comando y rc global:
+
+```text
+COMMAND: cargo +stable test --offline --no-fail-fast -p craft-anything-analysis -p craft-anything-ai -p craft-anything-engine -p craft-anything-platform -p craft-anything-ui-egui -- --test-threads=1
+COMMAND_EXIT=101
+```
+
+Los manifiestos raíz y el lock coinciden con la base local. Los blobs `apple_tools.rs` (`627a19e43a52d997b7e8f0c21f8a6534cde2350f`) y `keyed_archive_pagination.rs` (`9b466d2c0a012f2ba66836c8762dfa486c284479`) y el árbol Formats coinciden con la base. Log, líneas 2763–2765:
+
+```text
+test a_small_tool_page_keeps_shared_classes_counted_globally ... ok
+test archive_and_nib_routes_keep_the_borrowed_binary_and_xml_results ... ok
+test archive_tool_pages_keep_global_counts_and_root_projection ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+```
+
+La suite Engine agrupada anterior registró 1142 PASS, 1 FAIL, 14 ignored. Su resultado global permanece fallido. La revisión independiente concilia esos tres positivos locales y el componente Formats exacto, y el escaneo afectado comprobará los cinco nominales del cierre.

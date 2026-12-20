@@ -37,7 +37,7 @@ La prueba focal debe cubrir launcher antiguo, ambos órdenes del launcher modern
 Candidato `0c6a8f4d03dbc31d8358c200568a9a5c24850ee0`. Control negativo sobre `9353b7388462e31c11fff15bf9fbc04490d33926` (base `be45dc63`), código de salida 101.
 
 ```text
-flock -x /home/lcasarin/scratch/delfos/.heavy-slot-2.lock nice -n 15 ionice -c 3 env CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/home/lcasarin/projects/janos/target cargo +stable test --offline -p craft-anything-engine --test ghidra_memory legacy_headless_reports_ignored_heap -- --nocapture
+flock -x ${HOME}/scratch/delfos/.heavy-slot-2.lock nice -n 15 ionice -c 3 env CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=${HOME}/projects/janos/target cargo +stable test --offline -p craft-anything-engine --test ghidra_memory legacy_headless_reports_ignored_heap -- --nocapture
 assertion `left == right` failed: MAXMEM=2G: ["Ghidra is analysing the program (once per program; a big one can take hours)"]
   left: false
  right: true
@@ -47,10 +47,12 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; 
 El candidato pasó la prueba con el mismo comando (código de salida 0, `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.10s`). Para incluir el caso de wrapper, se reutilizó el ejecutable focal que produjo Cargo, sin nueva compilación:
 
 ```text
-flock -x /home/lcasarin/scratch/delfos/.heavy-slot-2.lock nice -n 15 ionice -c 3 env CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=/home/lcasarin/projects/janos/target /home/lcasarin/projects/janos/target/debug/deps/ghidra_memory-fb1f6dd338e12048 legacy_headless --nocapture
+flock -x ${HOME}/scratch/delfos/.heavy-slot-2.lock nice -n 15 ionice -c 3 env CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR=${HOME}/projects/janos/target ${HOME}/projects/janos/target/debug/deps/ghidra_memory-fb1f6dd338e12048 legacy_headless --nocapture
 test legacy_headless_wrapper_reports_ignored_heap ... ok
 test legacy_headless_reports_ignored_heap ... ok
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.10s
 ```
 
 Los fixtures cubren los patrones de launchers antiguos, modernos y wrapper. No se lanzó Ghidra real.
+
+Nota de representación de rutas. Se sustituyó únicamente el prefijo del directorio personal por `${HOME}`. El texto literal original se conserva en el commit local `6c26f08d10a7245bc03c481fbacea622db4faafb`, blob `f1d734b03be8d5be09d2b92d975434ca928fb8f2`. Las referencias a los recibos históricos se mantienen.
