@@ -916,15 +916,21 @@ impl Sites {
         let lock_path = pin.dir(ws).join("website-port.lock");
         let lock = craft_anything_platform::fs::open_lock_file(&lock_path, true)?;
         match lock.try_lock() {
-            Ok(()) => {},
-            Err(std::fs::TryLockError::WouldBlock) => return Err(ToolError::new(ErrorCode::TimedOut, "Another session is opening this pinned website.")
-                .with_remediation("Try opening the website again.")),
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(
+                    ToolError::new(ErrorCode::TimedOut, "Another session is opening this pinned website.").with_remediation("Try opening the website again.")
+                );
+            }
             Err(std::fs::TryLockError::Error(e)) => return Err(ToolError::io(lock_path.display(), e)),
         }
         let port = match std::fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
                 let saved = craft_anything_platform::fs::read_file_capped(&path, 5)?;
-                std::str::from_utf8(&saved).ok().and_then(|value| value.parse::<u16>().ok()).filter(|port| *port != 0)
+                std::str::from_utf8(&saved)
+                    .ok()
+                    .and_then(|value| value.parse::<u16>().ok())
+                    .filter(|port| *port != 0)
                     .ok_or_else(|| ToolError::invalid("The pinned website's saved port is invalid."))?
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,

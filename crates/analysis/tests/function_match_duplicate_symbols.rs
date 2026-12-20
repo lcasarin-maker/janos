@@ -12,13 +12,17 @@ fn build(functions: &[(&str, u32)]) -> (Image, Program) {
 
 #[test]
 fn duplicate_symbols_pair_only_when_bytes_match() {
-    let (left_image, left) = build(&[
-        ("copies", 1), ("copies", 1), ("different", 2), ("different", 3), ("mixed", 4),
-        ("_RNvCsaaaa_4dupe3fun", 6), ("_RNvCsbbbb_4dupe3fun", 6),
-    ]);
+    let (left_image, left) =
+        build(&[("copies", 1), ("copies", 1), ("different", 2), ("different", 3), ("mixed", 4), ("_RNvCsaaaa_4dupe3fun", 6), ("_RNvCsbbbb_4dupe3fun", 6)]);
     let (right_image, right) = build(&[
-        ("copies", 1), ("copies", 1), ("different", 7), ("different", 8), ("mixed", 9), ("mixed", 4),
-        ("_RNvCscccc_4dupe3fun", 6), ("_RNvCsdddd_4dupe3fun", 6),
+        ("copies", 1),
+        ("copies", 1),
+        ("different", 7),
+        ("different", 8),
+        ("mixed", 9),
+        ("mixed", 4),
+        ("_RNvCscccc_4dupe3fun", 6),
+        ("_RNvCsdddd_4dupe3fun", 6),
     ]);
     assert_eq!((left.functions.len(), right.functions.len()), (7, 8));
     let matched = match_programs((&left_image, &left), (&right_image, &right), &NoControl).unwrap();
@@ -33,7 +37,10 @@ fn duplicate_symbols_pair_only_when_bytes_match() {
     assert_eq!((different.left.len(), different.right.len()), (2, 2));
     assert_eq!(matched.pairs.len(), 1, "only an unambiguous identical body is paired");
     let pair = &matched.pairs[0];
-    assert_eq!((pair.left.name.as_str(), pair.right.name.as_str(), pair.method, pair.body), ("mixed", "mixed", MatchMethod::IdenticalBytes, BodyStatus::Identical));
+    assert_eq!(
+        (pair.left.name.as_str(), pair.right.name.as_str(), pair.method, pair.body),
+        ("mixed", "mixed", MatchMethod::IdenticalBytes, BodyStatus::Identical)
+    );
     assert!(matched.only_left.is_empty());
     assert_eq!(matched.only_right.len(), 1);
     assert_eq!(matched.only_right[0].name, "mixed");

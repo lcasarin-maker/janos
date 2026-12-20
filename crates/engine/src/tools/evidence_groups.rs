@@ -158,7 +158,9 @@ struct SavedRowSelector {
 pub fn attachment_text(evidence_id: &str, operation: &str, item: Option<&str>) -> String {
     if let Some(selector) = item.and_then(|item| serde_json::from_str::<SavedRowSelector>(item).ok()) {
         let params = json!({"source": {"kind": "saved", "evidence_id": evidence_id}, "show": {"kind": "row", "list": selector.list, "pick": selector.pick}});
-        return format!("Attached: one row in saved evidence {evidence_id} (from {operation}). Read it with core_evidence_browse using {params} before running other tools on it.");
+        return format!(
+            "Attached: one row in saved evidence {evidence_id} (from {operation}). Read it with core_evidence_browse using {params} before running other tools on it."
+        );
     }
     let what = match item {
         Some(i) if !i.is_empty() => format!("{i} in saved evidence {evidence_id} (from {operation})"),
@@ -220,10 +222,7 @@ mod tests {
             ("native_strings_browse", "strings", json!([{"text": "same", "address": 3}, {"text": "same", "address": 4}])),
         ] {
             let mut s = crate::testing::session();
-            let record = EvidenceBuilder::new(operation, Subject::default(), Environment::builtin(false))
-                .result(json!({(list): rows}))
-                .build()
-                .unwrap();
+            let record = EvidenceBuilder::new(operation, Subject::default(), Environment::builtin(false)).result(json!({(list): rows})).build().unwrap();
             let id = record.id.clone();
             s.record(record).unwrap();
             let selector = json!({"list": list, "pick": "1"});

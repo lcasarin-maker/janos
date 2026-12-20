@@ -420,7 +420,10 @@ impl Matcher<'_> {
             } else {
                 if self.same_processor && matches!(method, MatchMethod::ExactName | MatchMethod::NameWithoutHash) {
                     let narrowed = self.match_named_copies(l, r);
-                    if narrowed && method == MatchMethod::ExactName && let Some(plain) = &self.left[l[0]].plain {
+                    if narrowed
+                        && method == MatchMethod::ExactName
+                        && let Some(plain) = &self.left[l[0]].plain
+                    {
                         self.narrowed_rust_names.insert(plain.clone());
                     }
                 }
@@ -461,10 +464,12 @@ impl Matcher<'_> {
     }
 
     fn take_group(ids: &[usize], free: &mut [bool], prints: &[Print]) -> Vec<FunctionRef> {
-        ids.iter().map(|&i| {
-            free[i] = false;
-            prints[i].as_ref()
-        }).collect()
+        ids.iter()
+            .map(|&i| {
+                free[i] = false;
+                prints[i].as_ref()
+            })
+            .collect()
     }
 
     fn pair(&mut self, li: usize, ri: usize, method: MatchMethod) {

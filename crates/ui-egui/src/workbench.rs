@@ -873,7 +873,8 @@ fn saved_result_rows(ui: &mut Ui, evidence_id: &str, operation: &str, result: &V
                         let response = ui.push_id(index, |ui| ui.add(egui::Button::selectable(selected, &label).min_size(Vec2::new(24.0, 24.0)))).inner;
                         if response.clicked() {
                             response.request_focus();
-                            picked = Some(json!({"evidence_id": evidence_id, "operation": operation, "name": label, "summary": label, "row_selector": selector}));
+                            picked =
+                                Some(json!({"evidence_id": evidence_id, "operation": operation, "name": label, "summary": label, "row_selector": selector}));
                         }
                     }
                 });
@@ -1351,7 +1352,9 @@ mod tests {
     fn saved_evidence_rows_retain_selector_after_state_reload() {
         let mut state = crate::state::UiState::default();
         state.selected_evidence = Some("ev_1".into());
-        state.selection = Some(json!({"evidence_id": "ev_1", "operation": "native_functions_list", "name": "copy", "summary": "copy", "row_selector": {"list":"functions", "pick":"1"}}));
+        state.selection = Some(
+            json!({"evidence_id": "ev_1", "operation": "native_functions_list", "name": "copy", "summary": "copy", "row_selector": {"list":"functions", "pick":"1"}}),
+        );
         let reload: crate::state::UiState = serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
         let attachment = saved_attachment(reload.selection.as_ref().unwrap()).unwrap();
         let params = json!({"source": {"kind": "saved", "evidence_id": "ev_1"}, "show": {"kind": "row", "list": "functions", "pick": "1"}});
