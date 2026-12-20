@@ -2770,6 +2770,96 @@ mod tests {
     }
 
     #[test]
+    fn project_page_changes_builder_through_tool() {
+        use craft_anything_ai::{AiConfig, BackendConfig, BackendEntry, BackendKind};
+        use egui_kittest::{Harness, kittest::Queryable};
+        let d = tempfile::tempdir().unwrap();
+        let mut session = craft_anything_engine::Session::isolated(&d.path().join("session"));
+        session.settings.language = "en".into();
+        let engine = craft_anything_engine::Engine::shared(session, craft_anything_ai::tools());
+        let mut app = crate::demo::app(engine);
+        let backend = BackendConfig {
+            name: "Test builder".into(), kind: BackendKind::Anthropic, model: "claude-test".into(),
+            base_url: None, ssh_host: None, enabled: true,
+        };
+        let mut cfg = AiConfig::default();
+        cfg.upsert(BackendEntry { config: backend.clone(), options: Default::default() });
+        app.hub.save_config(&cfg).unwrap();
+        app.backends = vec![backend.clone()];
+        let ws = Workspace::create(d.path(), "Notes", "Make notes", TargetRef::None).unwrap();
+        let other = Workspace::create(d.path(), "Other", "Keep other", TargetRef::None).unwrap();
+        app.workspace = Some(ws.clone());
+        let original_ai = app.engine.session().settings.ai.clone();
+
+        let mut ready = false;
+        let mut h = Harness::builder().with_size(egui::vec2(400.0, 1000.0)).build_ui_state(
+            move |ui, app: &mut CraftApp| {
+                if !ready {
+                    CraftApp::setup_context(ui.ctx());
+                    ready = true;
+                    return;
+                }
+                let current = app.workspace.as_ref().unwrap().clone();
+                egui::ScrollArea::vertical().show(ui, |ui| side(app, ui, &current));
+            },
+            app,
+        );
+        h.run_steps(3);
+        let choose = |h: &mut Harness<'_, CraftApp>, name: &str| {
+            h.get_by_label("Project builder").click();
+            h.run_steps(3);
+            let job = h.state_mut().jobs.next_id();
+            h.get_by_label(name).click();
+            h.run_steps(2);
+            let done = wait_for_job(h.state_mut(), job);
+            let Ok(Done::Acted { tool, params, result }) = &done.result else { panic!("expected the project builder tool") };
+            assert_eq!(*tool, "project_builder_set");
+            assert_eq!(params["project"], serde_json::json!(ws.root));
+            assert_eq!(params["builder"], if name == "Default" { "default" } else { name });
+            assert!(result.is_ok(), "{result:?}");
+            h.state_mut().handle_done(done);
+            h.run_steps(3);
+        };
+        choose(&mut h, "Test builder");
+        assert_eq!(h.state().workspace.as_ref().unwrap().manifest.builder.as_deref(), Some("Test builder"));
+        assert_eq!(Workspace::open(&ws.root).unwrap().manifest.builder.as_deref(), Some("Test builder"));
+        assert_eq!(h.state().engine.session().settings.ai, original_ai, "a project choice must not change global AI options");
+        choose(&mut h, "Default");
+        assert_eq!(h.state().workspace.as_ref().unwrap().manifest.builder, None);
+        assert_eq!(Workspace::open(&ws.root).unwrap().manifest.builder, None);
+
+        // A stale menu choice refused by the actual tool keeps both the stored and displayed value.
+        let mut disabled = backend;
+        disabled.enabled = false;
+        cfg.upsert(BackendEntry { config: disabled, options: Default::default() });
+        h.state().hub.save_config(&cfg).unwrap();
+        h.get_by_label("Project builder").click();
+        h.run_steps(3);
+        let job = h.state_mut().jobs.next_id();
+        h.get_by_label("Test builder").click();
+        h.run_steps(2);
+        let done = wait_for_job(h.state_mut(), job);
+        assert!(matches!(&done.result, Ok(Done::Acted { result: Err(_), .. })));
+        h.state_mut().handle_done(done);
+        assert!(h.state().state.toasts.iter().any(|(_, error)| *error));
+        assert_eq!(h.state().workspace.as_ref().unwrap().manifest.builder, None);
+        assert_eq!(Workspace::open(&ws.root).unwrap().manifest.builder, None);
+
+        // A result for an earlier project must never reload or update the active, different project.
+        let params = serde_json::json!({"project": ws.root, "builder": "default"});
+        let result = h.state().engine.call("project_builder_set", params.clone(), craft_anything_engine::CallOptions::new(craft_anything_engine::Caller::Cli))
+            .unwrap().to_json()["result"].clone();
+        h.state_mut().workspace = Some(other.clone());
+        let mut saved = Workspace::open(&other.root).unwrap();
+        saved.manifest.builder = Some("Other saved choice".into());
+        saved.save().unwrap();
+        h.state_mut().acted(0, "project_builder_set", &params, Ok(result));
+        assert_eq!(h.state().workspace.as_ref().unwrap().root, other.root);
+        assert_eq!(h.state().workspace.as_ref().unwrap().manifest.builder, None);
+        assert_eq!(Workspace::open(&other.root).unwrap().manifest.builder.as_deref(), Some("Other saved choice"));
+    }
+
+    #[test]
     fn calling_a_build_done_during_loading_displays_the_saved_completion_once() {
         use craft_anything_engine::{CallOptions, Caller};
         for snapshot_after_save in [false, true] {
