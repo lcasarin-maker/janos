@@ -132,6 +132,9 @@ fn serve_ws(stream: &mut TcpStream, path: &str, seen: &Mutex<Seen>) {
             reply["sessionId"] = req["sessionId"].clone();
             event["sessionId"] = req["sessionId"].clone();
         }
+        if seen.lock().unwrap().websocket_only && method == "Page.navigate" {
+            ws_write(stream, &json!({"method": "Page.javascriptDialogOpening", "params": {"type": "alert", "message": "FOREIGN TAB"}, "sessionId": "FOREIGN"}).to_string());
+        }
         ws_write(stream, &reply.to_string());
         if method == "Page.navigate" {
             ws_write(stream, &event.to_string());
@@ -259,7 +262,9 @@ fn own_browser_websocket_without_json_list() {
     let e = engine();
     let out = call(&e, "web_site_open", json!({"url": "https://app.test/home", "cdp_endpoint": endpoint, "settle_ms": 0, "timeout_secs": 20})).unwrap();
     assert_eq!(out["result"]["url"], "https://app.test/home", "{out}");
+    assert!(!out.to_string().contains("FOREIGN TAB"), "foreign page events must be ignored");
     let listed = call(&e, "web_pages_list", json!({})).unwrap();
+    assert_eq!(listed["result"]["targets"][0]["has_debugger"], true);
     let ids: Vec<&str> = listed["result"]["targets"].as_array().unwrap().iter().filter_map(|t| t["id"].as_str()).collect();
     assert_eq!(ids, ["NEW1"]);
     let err = call(&e, "web_page_show", json!({"target_id": "PAGE1"})).unwrap_err();
