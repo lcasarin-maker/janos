@@ -1,0 +1,29 @@
+# Correspondencia de ideas con upstream
+
+Registro interno de correspondencias entre fichas Janos y `storytold/craft-anything`. Anexar las nuevas tandas con la fecha de verificación, los identificadores de ficha, los enlaces públicos y su alcance. Una publicación, un claim o un merge upstream por sí solos no cierran una ficha local. El criterio y la evidencia de cierre permanecen en la ficha.
+
+Los estados `OPEN` y `MERGED` corresponden al recurso upstream en la fecha observada. «Sin claim» indica ausencia de asignaciones y comentarios al verificar los issues. Antes de reclamar trabajo, actualizar la comprobación de duplicados y claims en upstream.
+
+## 2026-12-20 · Nueve ideas publicadas
+
+Consulta de lectura a GitHub a las 06:39 UTC. Los nueve issues estaban `OPEN`, con cero asignaciones y cero comentarios. No hay claim registrado para esta tanda.
+
+| Ficha local | Issue upstream | Alcance de correspondencia |
+|---|---|---|
+| `JANOS-R2-4-EE0CAF585DEC` | [#3113](https://github.com/storytold/craft-anything/issues/3113) | Árbol de accesibilidad de apps nativas en Linux (AT-SPI). |
+| `JANOS-R2-9-9A15734B6365` | [#3114](https://github.com/storytold/craft-anything/issues/3114) | Ajuste independiente de razonamiento extendido de Claude Code, en configuración gráfica y headless. |
+| `JANOS-R2-9-EB9C904AA804` | [#3115](https://github.com/storytold/craft-anything/issues/3115) | Parcial: resumen persistente de las limitaciones del sitio reconstruido. La descarga de imágenes con confirmación de propiedad sigue fuera del issue. |
+| `JANOS-R3-11-2CDC06EDD79B` | [#3116](https://github.com/storytold/craft-anything/issues/3116) | Parcial: únicamente tablas de metadatos IL2CPP 35 y 38. Godot formato 4 sigue separado. |
+| `JANOS-R2-4-EB227158E5E0` | [#3117](https://github.com/storytold/craft-anything/issues/3117) | Cierre normal y acotado de la app nativa capturada en Windows. |
+| `JANOS-R2-7-32D875F020D8` | [#3118](https://github.com/storytold/craft-anything/issues/3118) | Registro inicial de pruebas de un proyecto y distinción entre fallos previos y regresiones. |
+| `JANOS-R3-9-956A4788D739` | [#3119](https://github.com/storytold/craft-anything/issues/3119) | Exportación de geometría estática Unreal en formato de intercambio. La ficha conserva su criterio de materiales y limitaciones declaradas. |
+| `JANOS-R3-9-6E0F763B196D` | [#3120](https://github.com/storytold/craft-anything/issues/3120) | Parcial: ampliación a formatos de audio Unreal documentados, con PCM como ejemplo. Bink Audio y audio por partes no están garantizados por el cuerpo del issue. |
+| `JANOS-R5-2-3C08F6D2013B` | [#3121](https://github.com/storytold/craft-anything/issues/3121) | Finalización de capturas de consola en Windows Server 2022 tras una salida normal, con limpieza acotada. |
+
+## 2026-12-20 · Equivalencias de trabajo ya fusionado upstream
+
+Base upstream comprobada `7a7c4017adddccf4f41d9dfefa854d81c30f9e0f`.
+
+| Ficha local | PR upstream | Estado | Correspondencia y situación local |
+|---|---|---|---|
+| `JANOS-R2-8-BEAAC4D4BB74` | [#2863](https://github.com/storytold/craft-anything/pull/2863), [#2909](https://github.com/storytold/craft-anything/pull/2909) | `MERGED` | #2863 implementa el candado único durante la lectura y escritura de `craft.json` ([commit](https://github.com/storytold/craft-anything/commit/a348fd398b0cfc2a3987896ce86cfa92bff91806)). #2909 completa la protección ante un manifiesto ilegible ([commit](https://github.com/storytold/craft-anything/commit/6a6244959983b91cb35b32cb428e56b682a3ed0b)). Evitar duplicar PR upstream. Absorción y control discriminante locales pendientes de validación e integración. |
