@@ -2806,7 +2806,7 @@ mod tests {
         );
         h.run_steps(3);
         let choose = |h: &mut Harness<'_, CraftApp>, name: &str| {
-            h.get_by_label("Project builder").click();
+            h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Project builder").click();
             h.run_steps(3);
             let job = h.state_mut().jobs.next_id();
             h.get_by_label(name).click();
@@ -2833,7 +2833,7 @@ mod tests {
         disabled.enabled = false;
         cfg.upsert(BackendEntry { config: disabled, options: Default::default() });
         h.state().hub.save_config(&cfg).unwrap();
-        h.get_by_label("Project builder").click();
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Project builder").click();
         h.run_steps(3);
         let job = h.state_mut().jobs.next_id();
         h.get_by_label("Test builder").click();
@@ -2851,8 +2851,7 @@ mod tests {
             .unwrap().to_json()["result"].clone();
         h.state_mut().workspace = Some(other.clone());
         let mut saved = Workspace::open(&other.root).unwrap();
-        saved.manifest.builder = Some("Other saved choice".into());
-        saved.save().unwrap();
+        saved.set_person(|m| m.builder = Some("Other saved choice".into())).unwrap();
         h.state_mut().acted(0, "project_builder_set", &params, Ok(result));
         assert_eq!(h.state().workspace.as_ref().unwrap().root, other.root);
         assert_eq!(h.state().workspace.as_ref().unwrap().manifest.builder, None);
