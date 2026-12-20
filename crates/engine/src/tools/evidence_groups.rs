@@ -203,6 +203,34 @@ mod tests {
     }
 
     #[test]
+    fn saved_evidence_rows_attach_and_browse_exact_rows() {
+        for (operation, list, rows) in [
+            ("native_functions_list", "functions", json!([{"name": "copy", "address": 1}, {"name": "copy", "address": 2}])),
+            ("native_strings_browse", "strings", json!([{"text": "same", "address": 3}, {"text": "same", "address": 4}])),
+        ] {
+            let mut s = crate::testing::session();
+            let record = EvidenceBuilder::new(operation, Subject::default(), Environment::builtin(false))
+                .result(json!({(list): rows}))
+                .build()
+                .unwrap();
+            let id = record.id.clone();
+            s.record(record).unwrap();
+            let selector = json!({"list": list, "pick": "1"});
+            let params = json!({"source": {"kind": "saved", "evidence_id": id}, "show": {"kind": "row", "list": list, "pick": "1"}});
+            let text = attachment_text(&id, operation, Some(&selector.to_string()));
+            assert!(text.contains(operation) && text.contains(&params.to_string()), "{text}");
+            let e = Engine::new(s);
+            let output = e.call("core_evidence_browse", params, CallOptions::new(Caller::Ui)).unwrap().to_json();
+            let result = &output["result"];
+            assert_eq!(result["shown"]["row"], rows[1]);
+            assert_eq!(result["coverage"]["examined"], 1);
+            assert_eq!(result["coverage"]["total"], 1);
+            assert_eq!(result["coverage"]["at_end"], true);
+            assert!(result["coverage"]["next_offset"].is_null());
+        }
+    }
+
+    #[test]
     fn an_attachment_names_the_record_and_the_item() {
         let t = attachment_text("ev_1", "native_functions_list", Some("main 0x1000"));
         assert!(t.contains("main 0x1000") && t.contains("ev_1") && t.contains("native_functions_list") && t.contains("core_evidence_browse"));
