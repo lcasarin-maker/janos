@@ -243,7 +243,10 @@ mod tests {
     #[test]
     fn a11y_ledger_rows_expose_their_operation_and_selection() {
         use egui::accesskit::{Role, Toggled};
-        use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
 
         let selected = crate::demo::percent_evidence().unwrap();
         let other = crate::demo::functions_evidence().unwrap();
