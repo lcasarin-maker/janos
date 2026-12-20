@@ -1832,7 +1832,7 @@ fn api_followup_after_mode_switch_studies_capture() {
 
     let mut worker = check_worker(&ws, false);
     worker.attach(&ws).unwrap();
-    let seen = Arc::default();
+    let seen: Arc<Mutex<Vec<Vec<crate::model::Msg>>>> = Arc::default();
     let script = Scripted {
         turns: std::collections::VecDeque::from([
             turn(
