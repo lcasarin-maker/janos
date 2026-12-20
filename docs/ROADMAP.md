@@ -601,7 +601,7 @@ Every round spends the person's money or quota. One that can't do anything shoul
       Claude Code's ceiling drops from 8 hours to 2, which is announced (see "Choosing the
       limits" below). Agents whose shell we don't run get the feed notice only, and the app says
       so
-- [ ] The command limit: the ceiling feeds `build_command_run`'s clamp (default 10 min becomes
+- [x] The command limit: the ceiling feeds `build_command_run`'s clamp (default 10 min becomes
       20) and Claude Code's `BASH_DEFAULT_TIMEOUT_MS` / `BASH_MAX_TIMEOUT_MS`. A command that
       times out tells the builder how long it ran, that it may ask for up to the ceiling if the
       work is real, and that a search of the whole disk, a watcher or a server never ends.
@@ -733,7 +733,7 @@ been run live.
       (`anyOf: [integer, null]`, common in plugin schemas) takes a number written as text too: such
       a schema allowed text only when no alternative listed a type, not whenever it had no `type`
       — claimed: Agapenordev, branch bugfix/r5.4-params-anyof-numbers
-- [ ] Find how each local server is told its context size and set it, or stop with a plain message
+- [x] Find how each local server is told its context size and set it, or stop with a plain message
       when the prompt won't fit. We assume 24k and send no `num_ctx`, which an OpenAI-style endpoint
       may ignore anyway; LM Studio refused a 12.6k prompt on its 8k default (#73). Ollama 0.40.15
       loads a model with 4096 tokens unless told otherwise: its window is now read (`/api/ps`), so
@@ -2211,7 +2211,7 @@ Gaps found while using the app for real projects.
       come back after the project is moved)
 - [x] Change a project's builder from the CLI and MCP: `project_builder_set`, with `default`
       giving it back to the app's choice — PR #1833
-- [ ] Change a project's builder from its page, through that same tool (the app's own control)
+- [x] Change a project's builder from its page, through that same tool (the app's own control)
 - [x] `chat --backend <a name that is turned off>` and `compare` refuse it before model or
       agent setup: `AiHub::start` checks `enabled` and says how to turn it on or choose another
       — PR #1008; claimed: Codex, branch bugfix/r2.9-disabled-chat-backend
@@ -2313,7 +2313,7 @@ Gaps found while using the app for real projects.
       the saved session's mode, and a run studies again when its only kept conversation is in the
       other mode; a follow-up with no kept conversation keeps its old path
       — claimed: AlexJoaquimPereira, branch bugfix/r2.9-mode-switch-study
-- [ ] Exercise a mode-switched API follow-up end to end: an other-mode transcript, a capture and a
+- [x] Exercise a mode-switched API follow-up end to end: an other-mode transcript, a capture and a
       message must study again, not only the decision helper
 - [x] Record which mode wrote `capture/`, so a failed run that leaves a capture from the other mode
       isn't handed to a same-mode conversation; remove Deep-only capture files when a Clean room
@@ -2418,7 +2418,7 @@ Gaps found while using the app for real projects.
       (`Session::cargo_env`, empty in `testing::session()` and the demo app; a Live pin and the
       Project screen look where it says)
       — in PR #2214
-- [ ] Tests that call `outputs::built_program` or `outputs::launch` directly (the rebuild tests in
+- [x] Tests that call `outputs::built_program` or `outputs::launch` directly (the rebuild tests in
       `crates/ai`, `toolchains.rs`) still read the process's Cargo environment; give them one too
 - [x] "Work on my project" on New project, beside "Make my own version" and "Just look inside":
       pick the folder of a project you already have, say what to change, and its files are edited
@@ -2673,7 +2673,7 @@ Gaps found while using the app for real projects.
       — PR #2242; claimed: rmsff, branch feature/r2.9-study-running-browser
 - [ ] Offer the person's own running browser in the app and in `craft-anything-cli rebuild`: only
       `web_site_open` takes `cdp_endpoint`, so Make's study still uses a private browser
-- [ ] A browser that serves only a `ws://` browser address and no `/json` list can't be used for
+- [x] A browser that serves only a `ws://` browser address and no `/json` list can't be used for
       a study yet: the tab is found through `/json/list`
 - [ ] Sign in once with `web_site_sign_in` on a real site behind a login (and with the Ubuntu
       Snap Chromium, whose launcher couldn't start in the test shell) and rebuild it signed in
