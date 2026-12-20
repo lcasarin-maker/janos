@@ -5167,6 +5167,27 @@ fn advanced_mode_keeps_projects_and_their_questions_in_sight() {
 }
 
 #[test]
+fn opening_a_text_file_shows_its_kind_in_the_workbench() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("opaque.md");
+    let text = dir.path().join("example.md");
+    std::fs::write(&binary, b"\0\xff\x02").unwrap();
+    std::fs::write(&text, "# Example notes\nA synthetic text fixture.\n").unwrap();
+    let mut h = harness(|| {
+        let mut app = demo::app(demo::engine(Mode::Experienced, true));
+        demo::deep(&mut app);
+        app
+    });
+    for (path, expected) in [(&binary, "A file we don't recognise yet"), (&text, "A text file (notes, source code or settings)")] {
+        h.state_mut().open_path(path.clone());
+        assert!(wait(&mut h, |a| a.state.screen == Screen::Workbench && a.view.active_target().is_some_and(|t| &t.path == path)));
+        h.run_steps(3);
+        h.get_by_label(expected);
+    }
+    assert!(h.query_by_label("A file we don't recognise yet").is_none(), "the old description must not remain when a text file is active");
+}
+
+#[test]
 fn opening_a_same_content_copy_keeps_the_target_and_conversation() {
     let dir = tempfile::tempdir().unwrap();
     let original = dir.path().join("original.txt");
