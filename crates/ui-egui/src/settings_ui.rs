@@ -1153,7 +1153,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                         app.add_backend_with_options(craft_anything_ai::BackendConfig { name, ..d.suggestion.clone() }, options.clone(), None);
                     }
                 }
-            } else if !d.needs_key && widgets::primary(&mut right_ui, "Add").clicked() {
+            } else if !d.needs_key && !crate::detect_tabs::uses_environment_picker(&d) && widgets::primary(&mut right_ui, "Add").clicked() {
                 app.add_backend_with_options(d.suggestion.clone(), options.clone(), None);
             }
             let right = right_ui.min_rect();
@@ -1233,7 +1233,10 @@ pub(crate) fn key_controls(app: &mut CraftApp, ui: &mut Ui, d: &Detected, card: 
         widgets::named(r, &trf("{name} key", &[("name", &name)]));
         key.trim().to_string()
     };
-    let ask = model_pick::key_looks_real(&key).then(|| Ask { kind: d.suggestion.kind, base_url: d.suggestion.base_url.clone(), key: key.clone() });
+    let environment = crate::detect_tabs::uses_environment_picker(d);
+    let environment_key = environment && key.is_empty();
+    let ask = (model_pick::key_looks_real(&key) || environment_key)
+        .then(|| Ask { kind: d.suggestion.kind, base_url: d.suggestion.base_url.clone(), key: key.clone() });
     let listing = ask.is_some();
     let slot = Slot::Card(name.clone());
     model_pick::drive(app, ui, &slot, ask, &d.suggestion.model, model_pick::Start::Chat);
@@ -1242,11 +1245,22 @@ pub(crate) fn key_controls(app: &mut CraftApp, ui: &mut Ui, d: &Detected, card: 
     let height = widgets::control_height();
     // Keep the model picker and button centred; stack them if a narrow card cannot fit both.
     let size = theme::ControlSize::Medium;
-    let button_width = widgets::label_galley(ui, &tr(card.connect), size.text(), Tokens::get(ui.ctx()).text).size().x + 2.0 * size.pad_x();
+    let button = if environment_key {
+        if card.first_run { "Use this" } else { "Add" }
+    } else {
+        card.connect
+    };
+    let choice = model_pick::choice_mut(app, &slot);
+    let can_connect = if environment {
+        listing && !choice.loading() && !choice.chosen().is_empty()
+    } else {
+        !key.is_empty()
+    };
+    let button_width = widgets::label_galley(ui, &tr(button), size.text(), Tokens::get(ui.ctx()).text).size().x + 2.0 * size.pad_x();
     let gap = ui.spacing().item_spacing.x;
     let narrow = listing && ui.available_width() < button_width + gap + 80.0;
     let actions = |ui: &mut Ui| {
-        connect = widgets::primary_icon(ui, None, card.connect, !key.is_empty()).clicked() && !key.is_empty();
+        connect = widgets::primary_icon(ui, None, button, can_connect).clicked() && can_connect;
         if listing {
             let width = (ui.available_width() - gap).max(1.0);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -1271,7 +1285,7 @@ pub(crate) fn key_controls(app: &mut CraftApp, ui: &mut Ui, d: &Detected, card: 
         // The key goes to the keychain; the app keeps no copy of it.
         app.key_inputs.remove(&name);
         app.card_models.remove(&name);
-        app.add_backend(config, Some(key));
+        app.add_backend(config, (!key.is_empty()).then_some(key));
     }
 }
 

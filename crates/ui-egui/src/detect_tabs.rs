@@ -60,6 +60,11 @@ pub(crate) fn can_paste_key(d: &Detected) -> bool {
         || d.suggestion.base_url.as_deref().is_some_and(|b| craft_anything_ai::openai::is_opencode_go(b) || craft_anything_ai::providers::of_base(b).is_some())
 }
 
+/// OpenRouter offers many models even when Detect already found its environment key.
+pub(crate) fn uses_environment_picker(d: &Detected) -> bool {
+    !d.needs_key && d.suggestion.kind == craft_anything_ai::BackendKind::Openrouter && d.suggestion.base_url.is_none()
+}
+
 /// How many of each were found, for the tab labels.
 pub fn counts(detected: &[Detected]) -> (usize, usize) {
     detected.iter().fold((0, 0), |(p, h), d| match tab_of(d) {

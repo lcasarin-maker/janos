@@ -282,7 +282,7 @@ fn brain_card(app: &mut CraftApp, ui: &mut Ui, d: &Detected) {
             if widgets::secondary(&mut row, None, "Use this").clicked() {
                 app.choose_backend(Some(name.clone()));
             }
-        } else if !d.needs_key && widgets::primary(&mut row, "Use this").clicked() {
+        } else if !d.needs_key && !crate::detect_tabs::uses_environment_picker(d) && widgets::primary(&mut row, "Use this").clicked() {
             app.add_backend(d.suggestion.clone(), None);
         }
 
