@@ -1874,6 +1874,43 @@ body{margin:0} .d{display:none} @media (min-width:800px){.d{display:block} .p{di
         let _ = e.call("web_site_close", json!({}), cli());
     }
 
+    /// Returning from a navigation can reorder or remove the original controls.
+    #[test]
+    #[ignore]
+    fn captured_state_identity_survives_reordered_and_missing_controls() {
+        let e = serve_and_open(
+            r#"<!doctype html><html><head><style>
+body{margin:0;padding-top:300px}.panel{display:none;position:fixed;top:0;left:0;width:100%;height:200px}
+</style></head><body><button id="nav" aria-expanded="false">Navigate</button>
+<button id="target" aria-expanded="false" data-panel="red">Target</button>
+<button id="other" aria-expanded="false" data-panel="blue">Other</button>
+<button id="removed" aria-expanded="false">Removed</button>
+<div id="red" class="panel" style="background:#ff0000"></div><div id="blue" class="panel" style="background:#0000ff"></div>
+<script>
+if(sessionStorage.getItem('reordered')) { document.getElementById('nav').remove(); document.getElementById('removed').remove(); }
+else document.getElementById('nav').onclick = () => {sessionStorage.setItem('reordered','yes');location.href='/next';};
+for (const b of document.querySelectorAll('[data-panel]')) b.onclick = () => {
+  const open = b.getAttribute('aria-expanded') !== 'true';
+  b.setAttribute('aria-expanded', String(open)); document.getElementById(b.dataset.panel).style.display = open ? 'block' : 'none';
+};</script></body></html>"#,
+        );
+        let cli = || crate::CallOptions::new(crate::Caller::Cli).with_consent(crate::Consent::Granted);
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("states");
+        e.call("web_page_states_capture", json!({"output_directory": out.display().to_string(), "max_states": 4}), cli()).unwrap();
+        let rows: Value = serde_json::from_str(&std::fs::read_to_string(out.join("states.json")).unwrap()).unwrap();
+        let rows = rows["states"].as_array().unwrap();
+        assert!(!rows.iter().any(|row| row["label"] == "Removed"));
+        for (label, id, colour) in [("Target", "id:target", [255, 0, 0]), ("Other", "id:other", [0, 0, 255])] {
+            let row = rows.iter().find(|row| row["label"] == label).expect("control captured after navigation");
+            assert_eq!(row["control_id"], id);
+            let shot = web_common::decode_png(&std::fs::read(out.join(row["file"].as_str().unwrap())).unwrap()).unwrap();
+            let at = ((10 * shot.width + 10) * 4) as usize;
+            assert_eq!(&shot.rgba[at..at + 3], colour.as_slice(), "picture must show {id}");
+        }
+        let _ = e.call("web_site_close", json!({}), cli());
+    }
+
     /// #335: after photographing another tab, the tab that was selected is selected again, so the
     /// next capture finds the page as it was. Live (`--ignored`).
     #[test]

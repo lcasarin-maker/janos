@@ -4143,6 +4143,18 @@ fn translated_control_states_pair_only_with_stable_identity() {
 }
 
 #[test]
+fn translated_control_states_pair_only_with_stable_identity_unpictured_homonyms() {
+    use kinds::website::pair_states;
+    let pictured = json!({"states": [{"kind": "menu", "label": "Help", "file": "a.png"}]});
+    let ambiguous = json!({"states": [
+        {"kind": "menu", "label": "Help", "file": "b.png"},
+        {"kind": "menu", "label": "Help", "changed": ["address changed"]}
+    ]});
+    assert!(pair_states(&pictured, &ambiguous)[0].1.is_none());
+    assert!(pair_states(&ambiguous, &pictured)[0].1.is_none());
+}
+
+#[test]
 fn deeper_pages_come_from_the_captured_pages_links() {
     use kinds::website::{Route, pick_deeper_routes};
     let start = "https://shop.example.com/";
