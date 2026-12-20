@@ -780,7 +780,7 @@ been run live.
       then refuses what's left with 500 "no user query found in messages" (#1245): say the context is
       too small and how to raise it, and don't retry what can't fit
       — claimed: justinjohn0306, branch bugfix/r5.4-ollama-dropped-request
-- [ ] Make room on its own after #1245's refusal: the server doesn't say its window, so this waits
+- [x] Make room on its own after #1245's refusal: the server doesn't say its window, so this waits
       for the window read from the server (#1155)
 - [x] A per-backend context budget in `[[ai.backends]]` (`LoopConfig::context_tokens` exists), for
       services whose real window differs from 150k (#374) — implementation: `6bd94b84828ec89b805cb8a246f557d0a778c037`
