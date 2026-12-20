@@ -1334,7 +1334,7 @@ Owner: open · Status: in progress
       analysis and the bridge) take it from one place; tested with a stand-in launcher that records
       `GHIDRA_HEADLESS_MAXMEM`, not run with a real Ghidra
       (claimed: ilijachrchev, branch bugfix/2425-ghidra-memory)
-- [ ] Ghidra before 12.1 ignores the memory setting: its `support/analyzeHeadless` fixes `MAXMEM=2G`
+- [x] Ghidra before 12.1 ignores the memory setting: its `support/analyzeHeadless` fixes `MAXMEM=2G`
       and reads no variable (checked in Ghidra's published 11.0, 11.4, 11.4.2, 12.0 and 12.0.4
       launchers; 12.1 and 12.1.4 read `GHIDRA_HEADLESS_MAXMEM`). Say so when an older Ghidra is in
       use, or start it another way that takes a heap
