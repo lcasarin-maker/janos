@@ -555,6 +555,8 @@ pub struct CraftApp {
     pub model_tuning: std::collections::BTreeMap<String, ModelTuningDraft>,
     /// The current model/options save for each backend; an older completion cannot settle its controls.
     model_save_jobs: std::collections::BTreeMap<String, u64>,
+    /// One outstanding builder choice per project, so successive saves cannot be reordered.
+    project_builder_jobs: std::collections::BTreeMap<PathBuf, u64>,
     /// The agent app whose program the file dialog is choosing.
     pub picking_program_for: Option<String>,
     /// Claude Code folders being typed in Settings → AI, by AI, until they're saved.
@@ -766,6 +768,7 @@ impl CraftApp {
             model_request: 0,
             model_tuning: Default::default(),
             model_save_jobs: Default::default(),
+            project_builder_jobs: Default::default(),
             picking_program_for: None,
             folder_inputs: Default::default(),
             builder: None,
@@ -1311,6 +1314,23 @@ impl CraftApp {
                 self.toast(tr("Called done. A new message carries on from here."), false);
             }
             ("project_approvals_set", r) => self.approval_set(r),
+            ("project_builder_set", Ok(v)) => {
+                let project = params["project"].as_str();
+                if project != v["project"].as_str() {
+                    return;
+                }
+                if let Some(ws) = self.workspace.as_mut().filter(|w| project.is_some_and(|p| w.root == std::path::Path::new(p))) {
+                    match ws.reload() {
+                        Ok(()) => self.toast(tr("Project builder changed."), false),
+                        Err(e) => self.toast(format!("{} {}", tr("Couldn't reload the project."), e.for_people()), true),
+                    }
+                }
+            }
+            ("project_builder_set", Err(e)) => {
+                if self.workspace.as_ref().is_some_and(|w| params["project"].as_str().is_some_and(|p| w.root == std::path::Path::new(p))) {
+                    self.toast(format!("{} {}", tr("Couldn't change the project builder."), e.for_people()), true);
+                }
+            }
             ("project_questions_set", Ok(v)) => {
                 // What was saved (the person's other changes on disk come along).
                 if let Some(ws) = self.workspace.as_mut().filter(|w| v["project"].as_str().is_some_and(|p| w.root == std::path::Path::new(p))) {
@@ -2021,6 +2041,7 @@ impl CraftApp {
             self.roles_floor = self.jobs.next_id();
         }
         self.chat_jobs.retain(|id| *id != job);
+        self.project_builder_jobs.retain(|_, id| *id != job);
         let done = match done.result {
             Ok(d) => d,
             Err(e) => {

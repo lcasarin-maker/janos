@@ -1313,6 +1313,28 @@ fn side(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         widgets::caption(ui, "Built with");
         ui.label(RichText::new(&m.stack).color(t.text_dim));
     }
+    ui.add_space(theme::space::SM);
+    widgets::caption(ui, "Project builder");
+    let default = tr("Default");
+    let mut picked = None;
+    let response = ui.add_enabled_ui(!app.project_builder_jobs.contains_key(&ws.root), |ui| {
+        widgets::dropdown(("project-builder", &ws.root)).selected_text(m.builder.as_deref().unwrap_or(&default)).show_ui(ui, |ui| {
+            if widgets::menu_item(ui, m.builder.is_none(), &default).clicked() && m.builder.is_some() {
+                picked = Some("default".to_string());
+            }
+            for backend in app.backends.iter().filter(|b| b.enabled && !b.name.eq_ignore_ascii_case("default")) {
+                let selected = m.builder.as_deref() == Some(backend.name.as_str());
+                if widgets::menu_item(ui, selected, &backend.name).clicked() && !selected {
+                    picked = Some(backend.name.clone());
+                }
+            }
+        })
+    });
+    widgets::named(response.inner.response, "Project builder");
+    if let Some(builder) = picked {
+        let job = app.act("project_builder_set", serde_json::json!({"project": ws.root, "builder": builder}), tr("Change project builder"));
+        app.project_builder_jobs.insert(ws.root.clone(), job);
+    }
     // The one thing to do with it, as wide as the panel.
     if outcome(app).is_some() {
         ui.add_space(theme::space::LG);
