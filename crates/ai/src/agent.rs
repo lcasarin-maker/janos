@@ -391,11 +391,8 @@ fn logged_error(e: &ToolError) -> String {
 const LOCAL_BUILDER_CORE: &[&str] = &[
     "core_person_ask",
     "rebuild_check",
-    "rebuild_words",
     "assets_image_generate",
     "assets_model_generate",
-    "assets_spent",
-    "assets_note",
     "core_unknowns_show",
     "core_unknown_add",
     "core_unknown_edit",
@@ -1282,6 +1279,13 @@ pub(crate) mod tests {
         let mut bad = Vec::new();
         boolean_subschemas(&clean_schema(deep), "", &mut bad);
         assert_eq!(bad.len(), 1);
+    }
+
+    #[test]
+    fn local_builder_core_only_names_registered_tools() {
+        let engine = Engine::shared(craft_anything_engine::testing::session(), crate::tools());
+        let missing: Vec<_> = LOCAL_BUILDER_CORE.iter().filter(|id| engine.registry().get(id).is_none()).collect();
+        assert!(missing.is_empty(), "unregistered local builder tools: {missing:?}");
     }
 
     /// #417: a builder on a local model gets the Build tools and the question tool, not the whole
