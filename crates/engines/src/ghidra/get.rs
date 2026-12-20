@@ -328,7 +328,7 @@ fn launcher_from_file(file: &Path) -> Option<PathBuf> {
 /// The absolute paths a short text file names that are on disk, as a start script names Ghidra's
 /// folder (`None` when it is too long or isn't text). A quoted path is taken whole, spaces and all.
 /// One level only: a script it names isn't read in turn.
-fn named_in_script(file: &Path) -> Option<Vec<PathBuf>> {
+pub(super) fn named_in_script(file: &Path) -> Option<Vec<PathBuf>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(file).ok()?.take(SCRIPT_CAP + 1).read_to_end(&mut bytes).ok()?;

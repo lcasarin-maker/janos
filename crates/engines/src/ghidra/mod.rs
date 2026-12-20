@@ -465,6 +465,27 @@ fn remove_soon(dir: &Path) {
     }
 }
 
+/// Older stock headless launchers set a fixed 2G heap and ignore the configured heap.
+/// An unreadable or unfamiliar launcher is not enough evidence to identify an old version.
+fn has_fixed_headless_heap(launcher: &Path) -> bool {
+    let target = get::named_in_script(launcher).unwrap_or_default().into_iter().find(|p| {
+        p.file_name().is_some_and(|n| n == "analyzeHeadless" || n == "analyzeHeadless.bat") && p.is_file()
+    }).unwrap_or_else(|| launcher.to_path_buf());
+    let Ok(script) = std::fs::read_to_string(target) else { return false };
+    let mut fixed = false;
+    let mut reads_override = false;
+    for line in script.lines().map(str::trim).filter(|line| !line.starts_with('#') && !line.to_ascii_lowercase().starts_with("rem ")) {
+        let assignment = line.strip_prefix("set ").or_else(|| line.strip_prefix("SET ")).unwrap_or(line).trim().trim_matches('"');
+        if let Some((name, value)) = assignment.split_once('=') {
+            if name.trim() == "MAXMEM" {
+                fixed = value.trim().trim_matches('"').trim_matches('\'') == "2G";
+            }
+        }
+        if line.contains("GHIDRA_HEADLESS_MAXMEM") { reads_override = true; }
+    }
+    fixed && !reads_override
+}
+
 /// Start `analyzeHeadless` with its home and temp folders inside `runtime_root`.
 fn headless(cfg: &Config, runtime_root: &Path, args: Vec<OsString>, lifetime: Duration) -> Result<RunningProcess, GhidraError> {
     let mut proc = Process::new(&cfg.analyze_headless)
@@ -639,6 +660,9 @@ pub fn analyse(
     progress: &Progress<'_>,
 ) -> Result<PathBuf, GhidraError> {
     check_decompiler(&cfg.analyze_headless)?;
+    if has_fixed_headless_heap(&cfg.analyze_headless) {
+        progress(0.0, "This Ghidra headless launcher fixes its heap at 2 GB and ignores the memory setting. Upgrade Ghidra to use the configured heap.");
+    }
     // A Java known to be too old (or a folder set as Ghidra's Java with none in it) stops here,
     // before the program starts, with the versions spelled out.
     get::check_java(cfg)?;
