@@ -88,3 +88,47 @@ Recibos verificados a las 06:51 UTC. El issue #3127 estaba `OPEN`, sin asignados
 |---|---|---|
 | `JANOS-R2-9-8CB3CB6B875C` | [Comentario en #847](https://github.com/storytold/craft-anything/issues/847#issuecomment-7882167376) | Paridad en macOS entre el menú Edit → Paste y el atajo de teclado cuando el portapapeles contiene sólo una imagen. Pendiente de comprobar en producto. |
 | `JANOS-R2-9-2CF34A199314` | [Comentario en #50](https://github.com/storytold/craft-anything/issues/50#issuecomment-7882167982) | Verificación residual de texto vietnamita con la fuente predeterminada y sin instalar un paquete adicional, dentro de R2.9. Pendiente de comprobación local. |
+
+## 2026-12-20 · Sexta a octava tandas
+
+Los cinco issues nuevos estaban `OPEN` y sin asignados al verificar sus recibos. No se reclamó trabajo. El acumulado del registro es de veinte issues publicados y ocho comentarios aportantes.
+
+| Ficha local | Issue upstream | Alcance de correspondencia |
+|---|---|---|
+| `JANOS-R2-2-EADADB0A10FE` | [#3128](https://github.com/storytold/craft-anything/issues/3128) | Comprobar en OpenCode 2.x real si persiste el aviso de token desconocido tras el filtro. |
+| `JANOS-R2-9-2BB0854B72F7` | [#3129](https://github.com/storytold/craft-anything/issues/3129) | Parcial: contraste de controles del sistema de diseño. Otras decisiones visuales conservan su criterio local. |
+| `JANOS-R5-2-DDE2A4CA4A87` | [#3130](https://github.com/storytold/craft-anything/issues/3130) | Reproducir intermitencia de captura de consola en Windows con la suite completa de Platform. |
+| `JANOS-R3-11-D66BB0B5D091` | [#3132](https://github.com/storytold/craft-anything/issues/3132) | Benchmark con fixture sintético, para medir tiempo y memoria de la enumeración al límite. |
+| `JANOS-R2-2-E54C4D4DABFF` | [#3133](https://github.com/storytold/craft-anything/issues/3133) | Verificación mínima con Kimi Code CLI de herramientas, cambios y continuidad de sesión. |
+
+| Ficha local | Contribución upstream | Alcance de correspondencia |
+|---|---|---|
+| `JANOS-R5-1-53073EE487A8` | [Comentario en #799](https://github.com/storytold/craft-anything/issues/799#issuecomment-7882222296) | Verificación residual de arranque y renderer en Windows frente a un fallo de adaptador. |
+| `JANOS-R2-2-C33A515B66C2` | [Comentario en #1111](https://github.com/storytold/craft-anything/issues/1111#issuecomment-7882244016) | Verificación de OpenCode remoto desde un host de pruebas controlado, selección de modelo y razonamiento. |
+| `JANOS-R5-3-D43FDCE27091` | [Comentario en #1478](https://github.com/storytold/craft-anything/issues/1478#issuecomment-7882244631) | Verificación con backend local que distinga un build completado de otro sin avance. |
+
+### Referencias para evitar duplicados
+
+Se registran correspondencias comprobadas con el alcance de las fichas, sin claim, nueva publicación ni acreditación de cierre. La validación de producto pendiente sigue en cada ficha.
+
+| Ficha local | Referencia upstream | Alcance |
+|---|---|---|
+| `JANOS-R2-2-346A8ED56D80` | [#1450](https://github.com/storytold/craft-anything/issues/1450), [#1117](https://github.com/storytold/craft-anything/issues/1117), [#1927](https://github.com/storytold/craft-anything/issues/1927) | Referencias abiertas sobre CI y verificación Windows. |
+| `JANOS-R2-2-3FAA0A76CD12` | [#2708](https://github.com/storytold/craft-anything/issues/2708) | Abierto: comprobación del layout real del bundle ZCode en macOS. |
+| `JANOS-R2-4-2C80ABAB8705` | [#2748](https://github.com/storytold/craft-anything/issues/2748), [#1113](https://github.com/storytold/craft-anything/pull/1113) | #2748 abierta, #1113 cerrada sin fusionar. Sesiones de entrada reproducibles con capturas. |
+| `JANOS-R2-5-116419537DD6` | [#1441](https://github.com/storytold/craft-anything/issues/1441), [#2748](https://github.com/storytold/craft-anything/issues/2748) | Abiertas: comprobación de respuesta visual del self-test tras entrada guionizada. |
+| `JANOS-R2-5-811D8E3FDDC1` | [#2748](https://github.com/storytold/craft-anything/issues/2748), [#1590](https://github.com/storytold/craft-anything/issues/1590) | Comprobaciones de comportamiento a partir del guion; #1590 ya comentada. |
+| `JANOS-R2-7-1347C69D0430` | [#2175](https://github.com/storytold/craft-anything/issues/2175) | Referencia parcial sobre tecnología solicitada y selección del motor de Make. |
+| `JANOS-R3-11-947987AEC8AC` | [#2160](https://github.com/storytold/craft-anything/issues/2160) | Abierta: arranque automático del backend sustituto basado en grabación. |
+| `JANOS-R3-9-08890CE33CF9` | [#2751](https://github.com/storytold/craft-anything/issues/2751) | Abierta: residual de diseño de Unreal 5/IoStore y formatos de contenedor. |
+| `JANOS-R3-9-FA0F9AE8DA00` | [#2751](https://github.com/storytold/craft-anything/issues/2751) | Abierta: residual de diseño de extracción de imágenes IoStore, dependiente del soporte Unreal 5. |
+| `JANOS-R5-3-ECB41E094C98` | [#2774](https://github.com/storytold/craft-anything/pull/2774), [#2875](https://github.com/storytold/craft-anything/pull/2875), [#2879](https://github.com/storytold/craft-anything/pull/2879), [#2883](https://github.com/storytold/craft-anything/pull/2883) | Fusionadas: posible absorción de la elección y aplicación de límites. Conciliación local pendiente. |
+| `JANOS-R5-7-B3625C6ADBAC` | [#2890](https://github.com/storytold/craft-anything/issues/2890) | Abierta con asignación del mantenedor: instalación de Ghidra en macOS. |
+| `JANOS-R5-2-F96F8C800FE8` | — | Mantenimiento de runtimes de acciones CI diferido. |
+| `JANOS-R3-3-5CC0421D43C9` | ROADMAP upstream, filas verificadas 3100–3107 | Marcadas como completadas upstream: posible absorción de attach, resume y detach; pendiente de comprobar en la base local. |
+| `JANOS-R2-2-066FA445CC2C` | [#206](https://github.com/storytold/craft-anything/issues/206), [#636](https://github.com/storytold/craft-anything/issues/636), [#2110](https://github.com/storytold/craft-anything/issues/2110) | Abiertas: verificación de adaptadores de agentes; queda por acreditar activación y conducta live. |
+| `JANOS-R5-4-C2819768FD12` | [#3047](https://github.com/storytold/craft-anything/issues/3047) | Referencia activa de alcance exacto: build live con una lista reducida de herramientas y modelo local pequeño. |
+| `JANOS-R5-5-DF1BF5C0BC08` | [#2110](https://github.com/storytold/craft-anything/issues/2110) | Verificación live diferida. |
+| `JANOS-R5-5-E62EF660EDED` | [#991](https://github.com/storytold/craft-anything/pull/991) | Fusionada; queda verificación live del build Gemini y llamadas a herramientas. |
+| `JANOS-R2-9-DD4146E5475A` | [#664](https://github.com/storytold/craft-anything/pull/664) | Fusionada; validación real multicuenta/remota pendiente en ámbito privado. |
+| `JANOS-R2-9-6438DFD4EF0E` | [#1054](https://github.com/storytold/craft-anything/issues/1054), [#1055](https://github.com/storytold/craft-anything/issues/1055), [#1459](https://github.com/storytold/craft-anything/issues/1459), [#1178](https://github.com/storytold/craft-anything/issues/1178) | Cobertura parcial de inicio de sesión y lanzamiento de navegador; no se identificó propuesta adicional acreditada. |
