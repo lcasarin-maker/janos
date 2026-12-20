@@ -476,10 +476,10 @@ fn has_fixed_headless_heap(launcher: &Path) -> bool {
     let mut reads_override = false;
     for line in script.lines().map(str::trim).filter(|line| !line.starts_with('#') && !line.to_ascii_lowercase().starts_with("rem ")) {
         let assignment = line.strip_prefix("set ").or_else(|| line.strip_prefix("SET ")).unwrap_or(line).trim().trim_matches('"');
-        if let Some((name, value)) = assignment.split_once('=') {
-            if name.trim() == "MAXMEM" {
-                fixed = value.trim().trim_matches('"').trim_matches('\'') == "2G";
-            }
+        if let Some((name, value)) = assignment.split_once('=')
+            && name.trim() == "MAXMEM"
+        {
+            fixed = value.trim().trim_matches('"').trim_matches('\'') == "2G";
         }
         if line.contains("GHIDRA_HEADLESS_MAXMEM") { reads_override = true; }
     }
