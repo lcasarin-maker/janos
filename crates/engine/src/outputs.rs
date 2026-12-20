@@ -1078,7 +1078,7 @@ mod launch_tests {
         std::fs::create_dir(&other).unwrap();
         std::fs::write(other.join("project.godot"), "").unwrap();
         let godot = Path::new("godot");
-        assert_eq!(launch(&other, Some(godot)), Some((godot.into(), vec!["--path".into(), other.to_str().unwrap().into()])));
+        assert_eq!(launch_in(&other, Some(godot), &CargoEnv::default()), Some((godot.into(), vec!["--path".into(), other.to_str().unwrap().into()])));
         assert_eq!(godot_launch(&app, godot), None);
     }
 
@@ -1092,7 +1092,7 @@ mod launch_tests {
         let marker = relative.join("project.godot");
         std::fs::write(&marker, "").unwrap();
         let godot = Path::new("godot");
-        assert_eq!(launch(relative, Some(godot)), Some((godot.into(), vec!["--path".into(), root.clone()])));
+        assert_eq!(launch_in(relative, Some(godot), &CargoEnv::default()), Some((godot.into(), vec!["--path".into(), root.clone()])));
         std::fs::remove_file(marker).unwrap();
 
         std::fs::write(relative.join("package.json"), r#"{"devDependencies":{"electron":"1"}}"#).unwrap();
@@ -1107,7 +1107,7 @@ mod launch_tests {
         let binary = dist.join(executable);
         std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
         std::fs::write(&binary, "").unwrap();
-        assert_eq!(launch(relative, None), Some((cwd.join(binary), vec![root])));
+        assert_eq!(launch_in(relative, None, &CargoEnv::default()), Some((cwd.join(binary), vec![root])));
     }
 }
 

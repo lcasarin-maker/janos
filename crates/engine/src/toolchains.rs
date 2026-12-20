@@ -337,7 +337,7 @@ mod tests {
     /// Shared launch detection preserves argument boundaries and refuses ambiguous projects.
     #[test]
     fn project_launches_come_from_entrypoints() {
-        let launch = crate::outputs::launch;
+        let launch = |app: &Path| crate::outputs::launch_in(app, None, &crate::outputs::CargoEnv::default());
         for (marker, file, program, args) in [
             ("requirements.txt", "main.py", if cfg!(windows) { "python" } else { "python3" }, vec!["main.py"]),
             ("pyproject.toml", "app.py", if cfg!(windows) { "python" } else { "python3" }, vec!["app.py"]),
@@ -350,21 +350,21 @@ mod tests {
             std::fs::write(dir.path().join(file), "").unwrap();
             std::fs::write(dir.path().join("index.html"), "<h1>embedded page</h1>").unwrap();
             assert!(crate::outputs::site_dir(dir.path()).is_none(), "an app's HTML asset must not turn Play into a website preview");
-            assert_eq!(launch(dir.path(), None), Some((PathBuf::from(program), args.into_iter().map(String::from).collect())), "{marker}");
+            assert_eq!(launch(dir.path()), Some((PathBuf::from(program), args.into_iter().map(String::from).collect())), "{marker}");
         }
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("go.mod"), "module sample").unwrap();
-        assert!(launch(dir.path(), None).is_none(), "a library has no conventional entrypoint");
+        assert!(launch(dir.path()).is_none(), "a library has no conventional entrypoint");
         std::fs::remove_file(dir.path().join("go.mod")).unwrap();
         for name in ["First.csproj", "Second.csproj"] {
             std::fs::write(dir.path().join(name), "").unwrap();
         }
-        assert!(launch(dir.path(), None).is_none(), "never choose arbitrarily between projects");
+        assert!(launch(dir.path()).is_none(), "never choose arbitrarily between projects");
         std::fs::remove_file(dir.path().join("Second.csproj")).unwrap();
         for i in 0..256 {
             std::fs::write(dir.path().join(format!("note-{i}")), "").unwrap();
         }
-        assert!(launch(dir.path(), None).is_none(), "an incomplete scan cannot prove uniqueness");
+        assert!(launch(dir.path()).is_none(), "an incomplete scan cannot prove uniqueness");
     }
 
     #[test]
@@ -376,7 +376,7 @@ mod tests {
             std::fs::create_dir_all(app.join("cmd").join(name)).unwrap();
         }
         std::fs::write(app.join("cmd/viewer/main.go"), "package main").unwrap();
-        let launch = || crate::outputs::launch(app, None);
+        let launch = || crate::outputs::launch_in(app, None, &crate::outputs::CargoEnv::default());
         assert_eq!(launch(), Some(("go".into(), vec!["run".into(), "./cmd/viewer".into()])));
         std::fs::write(app.join("cmd/library/main.go"), "package main").unwrap();
         assert!(launch().is_none());
@@ -394,7 +394,7 @@ mod tests {
         std::fs::write(app.join("go.mod"), "module fixture").unwrap();
         std::fs::create_dir_all(app.join("cmd").join("foo\\bar")).unwrap();
         std::fs::write(app.join("cmd").join("foo\\bar").join("main.go"), "package main").unwrap();
-        assert_eq!(crate::outputs::launch(app, None), None);
+        assert_eq!(crate::outputs::launch_in(app, None, &crate::outputs::CargoEnv::default()), None);
     }
 
     /// A Java project runs the one runnable jar its build left, with `java` even beside a build
@@ -411,7 +411,7 @@ mod tests {
                 std::fs::write(app.join(file), "").unwrap();
             }
             std::fs::create_dir_all(app.join(folder)).unwrap();
-            let launch = || crate::outputs::launch(app, None);
+            let launch = || crate::outputs::launch_in(app, None, &crate::outputs::CargoEnv::default());
             assert!(launch().is_none(), "{marker}: nothing built yet");
             std::fs::write(app.join(folder).join("app-plain.jar"), &library).unwrap();
             assert!(launch().is_none(), "{marker}: a jar without a main class can't be started");
@@ -438,7 +438,7 @@ mod tests {
         std::fs::write(app.join("game/__main__.py"), "").unwrap();
         assert!(found_in(app).is_none(), "a package folder alone could be any project's helper");
         std::fs::write(app.join("pyproject.toml"), "").unwrap();
-        let launch = || crate::outputs::launch(app, None);
+        let launch = || crate::outputs::launch_in(app, None, &crate::outputs::CargoEnv::default());
         assert_eq!(launch(), Some((python.into(), vec!["-m".into(), "game".into()])));
         for hidden in [".cache", "game.v2"] {
             std::fs::create_dir_all(app.join(hidden)).unwrap();
@@ -493,18 +493,18 @@ mod tests {
         std::fs::write(bin.join(if cfg!(windows) { "python.exe" } else { "python" }), "").unwrap();
         let wrapper = bin.join(if cfg!(windows) { "sample-cli.exe" } else { "sample-cli" });
         std::fs::write(&manifest, "[project.scripts]\nsample-cli = 'sample.cli:main'").unwrap();
-        assert_eq!(crate::outputs::launch(app, None), None);
+        assert_eq!(crate::outputs::launch_in(app, None, &crate::outputs::CargoEnv::default()), None);
         std::fs::write(&wrapper, "").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(crate::outputs::launch(app, None), None);
+            assert_eq!(crate::outputs::launch_in(app, None, &crate::outputs::CargoEnv::default()), None);
             std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        assert_eq!(crate::outputs::launch(app, None), Some((wrapper, vec![])));
+        assert_eq!(crate::outputs::launch_in(app, None, &crate::outputs::CargoEnv::default()), Some((wrapper, vec![])));
         for scripts in ["one = 'pkg:a'\ntwo = 'pkg:b'", "'../sample-cli' = 'pkg:a'", "sample-cli = 42"] {
             std::fs::write(&manifest, format!("[project.scripts]\n{scripts}")).unwrap();
-            assert_eq!(crate::outputs::launch(app, None), None);
+            assert_eq!(crate::outputs::launch_in(app, None, &crate::outputs::CargoEnv::default()), None);
         }
     }
 
@@ -526,7 +526,7 @@ mod tests {
             assert_eq!(tool.command_for(app, &command, windows), Some((expected.clone(), command[1..].to_vec())));
             assert_eq!(tool.command_for(app, &tool.build, windows).unwrap().0, expected);
             if windows == cfg!(windows) {
-                assert_eq!(crate::outputs::launch(app, None), Some((expected, vec!["main.py".into()])));
+                assert_eq!(crate::outputs::launch_in(app, None, &crate::outputs::CargoEnv::default()), Some((expected, vec!["main.py".into()])));
             }
         }
     }

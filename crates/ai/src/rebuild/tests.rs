@@ -264,13 +264,36 @@ fn built_program_finds_the_cargo_output_only() {
     make(&debug.join(exe("snake")));
     std::fs::write(debug.join("snake.d"), "deps").unwrap();
     make(&debug.join("build").join(exe("build-script-build")));
-    assert!(built_program(d.path()).is_none(), "not a cargo project");
+    assert!(craft_anything_engine::outputs::launch_in(d.path(), None, &craft_anything_engine::outputs::CargoEnv::default()).is_none(), "not a cargo project");
     std::fs::write(d.path().join("Cargo.toml"), "[package]").unwrap();
-    assert_eq!(built_program(d.path()), Some(debug.join(exe("snake"))));
+    assert_eq!(craft_anything_engine::outputs::launch_in(d.path(), None, &craft_anything_engine::outputs::CargoEnv::default()).map(|(program, _)| program), Some(debug.join(exe("snake"))));
 }
 
 /// R5.7: a project that moves Cargo's output writes its program where the config says, not in
 /// `target/`; Play and the checks must look there.
+#[test]
+fn output_lookup_uses_explicit_cargo_environment() {
+    use craft_anything_engine::outputs::CargoEnv;
+
+    let d = tempfile::tempdir().unwrap();
+    let app = d.path();
+    std::fs::write(app.join("Cargo.toml"), "[package]\nname = \"explicit-cargo-env\"\n").unwrap();
+    let explicit = d.path().join("chosen-target");
+    let debug = explicit.join("debug");
+    std::fs::create_dir_all(&debug).unwrap();
+    let program = debug.join(if cfg!(windows) { "explicit-cargo-env.exe" } else { "explicit-cargo-env" });
+    std::fs::write(&program, "x").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let env = CargoEnv { target_dir: Some(explicit.into_os_string()), ..CargoEnv::default() };
+
+    assert_eq!(craft_anything_engine::outputs::launch_in(app, None, &CargoEnv::default()), None, "without an explicit target, no built program is found");
+    assert_eq!(craft_anything_engine::outputs::launch_in(app, None, &env), Some((program, vec![])));
+}
+
 #[test]
 fn built_program_follows_cargos_moved_target_directory() {
     let d = tempfile::tempdir().unwrap();
@@ -290,7 +313,7 @@ fn built_program_follows_cargos_moved_target_directory() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    assert_eq!(built_program(app), Some(program));
+    assert_eq!(craft_anything_engine::outputs::launch_in(app, None, &craft_anything_engine::outputs::CargoEnv::default()).map(|(program, _)| program), Some(program));
 }
 
 #[test]
@@ -328,14 +351,14 @@ fn play_starts_the_window_app_of_a_workspace_not_its_newest_program() {
     make("anim");
     make("anim.running-144900");
     make("anim-cli");
-    assert_eq!(built_program(app), Some(debug.join(exe("anim"))), "the package that opens a window");
+    assert_eq!(craft_anything_engine::outputs::launch_in(app, None, &craft_anything_engine::outputs::CargoEnv::default()).map(|(program, _)| program), Some(debug.join(exe("anim"))), "the package that opens a window");
     // A default-run says which, whatever it uses.
     std::fs::write(
         app.join("Cargo.toml"),
         "[workspace]\nmembers = [\".\", \"crates/*\"]\n\n[package]\nname = \"anim\"\ndefault-run = \"anim-cli\"\n\n[dependencies]\neframe = \"0.36\"\n",
     )
     .unwrap();
-    assert_eq!(built_program(app), Some(debug.join(exe("anim-cli"))));
+    assert_eq!(craft_anything_engine::outputs::launch_in(app, None, &craft_anything_engine::outputs::CargoEnv::default()).map(|(program, _)| program), Some(debug.join(exe("anim-cli"))));
 }
 
 #[test]
@@ -482,8 +505,8 @@ fn engine_stacks_get_their_own_steps_checks_and_play() {
     // Play: a Godot project opens in Godot; a packaged Unity build runs its own program.
     std::fs::write(d.path().join("project.godot"), "config_version=5").unwrap();
     let g = Path::new("C:/godot.exe");
-    assert_eq!(launch(d.path(), Some(g)), Some((g.to_path_buf(), vec!["--path".into(), d.path().display().to_string()])));
-    assert_eq!(launch(d.path(), None), None, "no Godot, nothing to open it with");
+    assert_eq!(craft_anything_engine::outputs::launch_in(d.path(), Some(g), &craft_anything_engine::outputs::CargoEnv::default()), Some((g.to_path_buf(), vec!["--path".into(), d.path().display().to_string()])));
+    assert_eq!(craft_anything_engine::outputs::launch_in(d.path(), None, &craft_anything_engine::outputs::CargoEnv::default()), None, "no Godot, nothing to open it with");
     std::fs::remove_file(d.path().join("project.godot")).unwrap();
     let build = d.path().join("Build");
     std::fs::create_dir_all(&build).unwrap();
@@ -497,7 +520,7 @@ fn engine_stacks_get_their_own_steps_checks_and_play() {
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
     }
-    assert_eq!(launch(d.path(), None).map(|l| l.0), Some(build.join(exe("Game"))), "crash reporters aren't the game");
+    assert_eq!(craft_anything_engine::outputs::launch_in(d.path(), None, &craft_anything_engine::outputs::CargoEnv::default()).map(|l| l.0), Some(build.join(exe("Game"))), "crash reporters aren't the game");
 }
 
 #[test]
@@ -1724,7 +1747,7 @@ fn an_electron_app_starts_in_its_own_electron_and_is_no_website() {
     std::fs::create_dir_all(app.join("dist")).unwrap();
     std::fs::write(app.join("dist/index.html"), "x").unwrap();
     assert!(site_dir(app).is_none(), "its bundled page is its window, not a site");
-    assert!(launch(app, None).is_none(), "nothing to start before npm install");
+    assert!(craft_anything_engine::outputs::launch_in(app, None, &craft_anything_engine::outputs::CargoEnv::default()).is_none(), "nothing to start before npm install");
     let dist = app.join("node_modules/electron/dist");
     let exe = if cfg!(windows) {
         dist.join("electron.exe")
@@ -1735,10 +1758,10 @@ fn an_electron_app_starts_in_its_own_electron_and_is_no_website() {
     };
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
     std::fs::write(&exe, "").unwrap();
-    assert_eq!(launch(app, None), Some((exe, vec![app.display().to_string()])));
+    assert_eq!(craft_anything_engine::outputs::launch_in(app, None, &craft_anything_engine::outputs::CargoEnv::default()), Some((exe, vec![app.display().to_string()])));
     assert_eq!(stacks::used_in(app).map(|s| s.name.as_str()), Some("Electron"), "recorded as Electron, not Vite");
     std::fs::write(app.join("package.json"), "not json").unwrap();
-    assert!(launch(app, None).is_none() && site_dir(app).is_some(), "a broken package.json is no Electron app");
+    assert!(craft_anything_engine::outputs::launch_in(app, None, &craft_anything_engine::outputs::CargoEnv::default()).is_none() && site_dir(app).is_some(), "a broken package.json is no Electron app");
 }
 
 #[test]
@@ -3864,7 +3887,7 @@ fn new_python_projects_build_and_save_screenshots_through_their_toolchain() {
     let args = std::fs::read_to_string(app.join("build-args.txt")).unwrap();
     assert!(args.starts_with("-m\ncompileall\n-q\n") && args.ends_with(".\n"), "{args}");
     assert_eq!(args.lines().nth(3), Some("-f"), "{args}");
-    assert_eq!(launch(&app, None).unwrap(), (program, vec!["main.py".into()]), "Play uses the same interpreter/entrypoint");
+    assert_eq!(craft_anything_engine::outputs::launch_in(&app, None, &craft_anything_engine::outputs::CargoEnv::default()).unwrap(), (program, vec!["main.py".into()]), "Play uses the same interpreter/entrypoint");
     let shot = ws.checks_dir().join("round-1/screenshot.png");
     assert!(shot.is_file());
 
