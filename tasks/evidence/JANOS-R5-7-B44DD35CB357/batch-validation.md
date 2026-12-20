@@ -82,3 +82,31 @@ El live Chromium de 8C4 se compiló en el verde final, pasó 1/1, en 7.26s, con 
 ## Revisión y composición
 
 Revisión independiente Codex de los tres cambios de Luna en `4b734127492f068ac86ce24ec771b8a32618fead` y de los tres cambios de Terra en `d5423a3022a96060d120691618794b9845cb1488`, sin bloqueantes para el criterio de las seis fichas. Se recompusieron mediante cherry-picks en verde; los commits que corresponden a cada ficha constan en la evidencia individual. B2EB5297AE4C se reconcilió como cambio ya absorbido, mediante evidencia anterior y la misma ejecución AI del verde final. Su cierre documental se incorporó en `764c74e346afba4c5ee389984c8f2119fbc85ac9` sin cambiar fuentes de producto. El escaneo afectado y las restantes guardas de integración se registrarán al cierre del lote.
+
+## Guardas de repositorio y corrección de formato
+
+Primera ventana sobre candidato documental `9c6428ba5d416b1bbcd77f852c5aef325f392b1a`. Log íntegro `/tmp/janos-wave-repo-gates-20261220.log`, SHA-256 `59dd7aa5fe0c494d1a6a6e993822fa052c483b0e70c45aa16ce030192ec4cf98`. Una sola envoltura canónica de trabajo pesado. El registro entremezcla algunas líneas stdout/stderr; se conciliaron códigos REPL y resultados nombrados de los comandos subyacentes.
+
+```text
+COMMAND: cargo +stable xtask fmt --check
+COMMAND_EXIT=1
+COMMAND: cargo +stable clippy --offline -p craft-anything-analysis -p craft-anything-ai -p craft-anything-engine -p craft-anything-platform -p craft-anything-ui-egui --all-targets -- -D warnings
+COMMAND_EXIT=101
+COMMAND: cargo +stable xtask layers
+COMMAND_EXIT=0
+layers: ok
+COMMAND: cargo +stable xtask locks
+locks: ok (420 files)
+COMMAND_EXIT=0
+COMMAND: cargo +stable xtask secrets
+COMMAND_EXIT=1
+COMMAND: cargo +stable xtask wasm
+COMMAND_EXIT=0
+```
+
+- Formato: 59 bloques reportados. El cotejo con las líneas del diff de producto y los blobs de la base determina 21 bloques propios y 38 preexistentes (incluido uno de contexto en un archivo completamente idéntico a base). No se reformatearon las rutas o bloques ajenos. Luna corrigió sus 10 bloques en `b760fd94c4e596678377b3a05c77728cc9b61230`, incorporado en verde como `7d66901b811deb7e7b76074bdb5f736d09e6719c`. Terra corrigió sus 11 en `5e5914133ac5d58531f55ff138c7ff2d6104a977`, incorporado en verde como `9cdddf24fa98b6fb8e8502f62c91e8ed665262af`. Se cotejaron los 21 reemplazos literales en el árbol compuesto; no quedó pendiente ningún bloque propio del diagnóstico. Los tres bloques ajenos en `pins.rs` conservan íntegro el texto de base.
+- Clippy global: se detuvo en `craft-anything-engines`, dependencia no incluida en los cinco paquetes seleccionados, al reportar ``error: this `if` statement can be collapsed``, `crates/engines/src/ghidra/mod.rs:479:9`, `clippy::collapsible_if`. El archivo es idéntico en la base y el candidato. No se alcanzaron todos los crates propios. Se acordó la comprobación de los cinco paquetes propios con `--no-deps`, que preserva `-D warnings` en los paquetes solicitados.
+- Capas, locks y wasm: positivos. Entre la versión anterior y los commits de formato sólo cambian presentaciones de código y pruebas (revisión independiente aprobada); no cambian capas, reglas de locks ni comportamiento funcional. No se repiten los controles vigentes ni las suites funcionales.
+- Secrets: 52 avisos sobre rutas HOME en evidencia documental. Se identificaron 51 incidencias en 11 archivos cuyos blobs coinciden con la base. El único hallazgo nuevo, en `tasks/evidence/JANOS-R5-4-B2EB5297AE4C/validation.md:18`, fue saneado por Terra en `5d4b39611b4ba380d5754ad5c8773e37b06943c5`, incorporado como `59e71b288ce13b516ef202a2ec4af30e5ff8ab0d`. El comando previo literal permanece en su JSON externo y la evidencia usa `${HOME}`. Se cotejaron todas las líneas añadidas de base a este candidato: `new_home_literals 0`.
+
+Candidato de correcciones `59e71b288ce13b516ef202a2ec4af30e5ff8ab0d`, árbol `fbae94848e51a4d196f917b978e7907d84a3ca0a`. Revisión independiente Codex aprobó composición y cambios de formato sin nueva necesidad de suite funcional. Sigue pendiente la comprobación focal de formato/Clippy y el escaneo antes de integrar.
