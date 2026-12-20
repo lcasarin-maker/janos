@@ -1,6 +1,6 @@
 # Evidencia provisional de presentación de objetivos de texto
 
-Ficha 62D1930F4E17, bloqueada P3 (idea). Fecha 2026-12-21. Criterio de ficha: identificar objetivos Text en la vía habitual del Engine y mostrarlos en la aplicación. Upstream [#1490](https://github.com/storytold/craft-anything/pull/1490) fusionada y [#1494](https://github.com/storytold/craft-anything/pull/1494) cerrada sin merge son referencias de absorción. La evidencia nominal corresponde a U y a un candidato separado de main local.
+Ficha 62D1930F4E17, bloqueada P3 (idea). Fecha de ejecución 2026-12-20. Criterio de ficha: identificar objetivos Text en la vía habitual del Engine y mostrarlos en la aplicación. Upstream [#1490](https://github.com/storytold/craft-anything/pull/1490) fusionada y [#1494](https://github.com/storytold/craft-anything/pull/1494) cerrada sin merge son referencias de absorción. La evidencia nominal corresponde a U y a un candidato separado de main local.
 
 ## Candidatos y dependencias
 
@@ -31,6 +31,35 @@ La fixture sintética abre primero un archivo binario con extensión .md y obser
 
 Recibo terminal literal: `FINISH focal_pass=2/2 ui_suite=PENDING_NOT_AUTHORIZED clean=1`.
 
+## Suite de componente completada
+
+Se ejecutó sobre el mismo candidato `3a13c987cd0b39f52d975b716ff8de8115879332`, árbol `18af0ea9a04483781647972a58e33be766f52e1d`, con el pin de fuentes de CI `b076417b5880bd4154bd22f00695b1d28c6bea83`, blob del manifiesto `551bb2af9cc2e4d1d7aeec7fcbec89a95f0db690`, verificación 13/13 y `CRAFT_FONTS_REQUIRED=1`.
+
+```sh
+cargo +stable test --offline --locked -p craft-anything-ui-egui --no-fail-fast -- --test-threads=1
+```
+
+Resultado rc0. Las 19 líneas de resultados del recibo suman 484 PASS, 0 FAIL y 1 ignorada. Dos corresponden a ejecuciones hijas exitosas ya contadas en las 267 pruebas de la suite unitaria. Las 17 secciones superiores suman 482 PASS únicos, 0 FAIL y 1 ignorada. Extractos literales:
+
+```text
+test result: ok. 267 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 20.82s
+test result: ok. 185 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.43s
+FINISH result=PASS rc=0 bins=19 nominal_pass=10/10 clean=1
+```
+
+Recibos SHA256:
+
+- `/tmp/janos-ui-a-62d-standard-font-suite-20261221.log` — `ec817518101d9259ca664dd6dd05f207783f2cdc6433d652bc89ca74df5fb117`.
+- `/tmp/janos-ui-a-62d-standard-font-suite-20261221.receipts` — `121b5ce3894bd2e40e3ff2044f3ca44eb031f2fe4453adb0083ec10b1b6fe264`.
+
+La suite registra de nuevo el nominal de 62D:
+
+```text
+test opening_a_text_file_shows_its_kind_in_the_workbench ... ok
+```
+
+El inventario nominal completo (10/10) y las referencias de regresión #2972, 143E72BB6073 y 00FB84567936 constan en [el recibo de 2BB](../JANOS-R2-9-2BB0854B72F7/batch-validation.md#suite-de-componente-completada). Su alcance se limita a esos nominales.
+
 ## Engine. Reutilización del resultado nominal
 
 Candidato previo 83A `7b93b033467ccda1746da3b59b44e47c8c97c51a`, árbol `9c9fabe146f86fa825e159ce82229e30dd6f7cbb`. U, este candidato y el verde A+62D comparten exactamente el árbol de Engine `77d2d6fbb1c4af652d4616c25e2e2f7f9947b093`. Blob del test y ruta ordinaria `crates/engine/src/tools/session_tools.rs` en U y verde `9617b3e71c2e5ef5cceb234a34f62a3555661c6f`. Frente a U, 83A modificaba AI y añadía la dependencia directa AI craft-image-codecs al lockfile. La revisión independiente autorizó reutilizar el resultado nominal de Engine con esta identidad de código y del pin U.
@@ -58,4 +87,4 @@ La comprobación nominal usa apertura, listado y clasificación habituales con t
 - `/tmp/janos-83a-upstream-validation-20261221.workspace_retry.log` — SHA256 `2ff901e048869b046aeccb6cc6ecfa899bbe42d3b74bc20faee160dea750d43a`.
 - `/tmp/janos-83a-upstream-validation-20261221.receipts` (líneas 24–25) — SHA256 `53fb42eb44354b7db31a18ca5373ef3d7428a08b40cdb6517b00143270570c4a`.
 
-Pendientes la suite UI, integración autorizada en la rama local y comprobación final de cierre. Los estados de ficha y backlog permanecen intactos.
+La suite UI está completada. Pendientes la integración autorizada en la rama local y comprobación final de cierre. Los estados de ficha y backlog permanecen intactos.

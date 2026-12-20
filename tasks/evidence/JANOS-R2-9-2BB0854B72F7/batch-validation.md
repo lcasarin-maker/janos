@@ -1,6 +1,6 @@
 # Evidencia provisional de nombres accesibles en formularios dinámicos
 
-Ficha 2BB0854B72F7. Permanece abierta (P4, idea). Fecha 2026-12-21. La comprobación A cubre el formulario dinámico de esquemas, residual de nombres accesibles tras upstream [#2972](https://github.com/storytold/craft-anything/pull/2972) (d03b11f1a7361717001bfb235e186ab22a7fb4e8; issue [#2813](https://github.com/storytold/craft-anything/issues/2813)). Los siete criterios de la ficha conservan su alcance.
+Ficha 2BB0854B72F7. Permanece abierta (P4, idea). Fecha de ejecución 2026-12-20. La comprobación A cubre el formulario dinámico de esquemas, residual de nombres accesibles tras upstream [#2972](https://github.com/storytold/craft-anything/pull/2972) (d03b11f1a7361717001bfb235e186ab22a7fb4e8; issue [#2813](https://github.com/storytold/craft-anything/issues/2813)). Los siete criterios de la ficha conservan su alcance.
 
 ## Candidatos y dependencias
 
@@ -51,7 +51,7 @@ La fixture ejercita dos selectores de esquema con valores iguales o vacíos, nom
 - `/tmp/janos-ui-a-62d-font-green-validation-reconciled-20261221.a.log` — `9b75fb9ea38855f5c3cfccc28d5db83bbd753ac669dbfa6affd0aa0094a85a17`.
 - `/tmp/janos-ui-a-62d-font-green-validation-reconciled-20261221.receipts` — `f62231d0b8506b80d0191fe9910f8425f89369ae9ad52bce6bfda7a27602d28f`.
 
-Recibo terminal literal: `FINISH focal_pass=2/2 ui_suite=PENDING_NOT_AUTHORIZED clean=1`. Suite UI pendiente, candidato separado de main local.
+Recibo terminal literal: `FINISH focal_pass=2/2 ui_suite=PENDING_NOT_AUTHORIZED clean=1`. La suite UI posterior se registra abajo; candidato separado de main local.
 
 ## B. Altura compacta
 
@@ -73,6 +73,44 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 268 filtered out; fi
 
 La revisión confirma que la fixture ASCII, tema Studio, fuente Figtree, Draft/Small y zoom 1/2 cumple ya la relación geométrica comprobada en U. El defecto queda sin acreditar y el producto B se excluyó del verde A+62D. Se suspendió su desarrollo a la espera de un caso relevante que discrimine el criterio.
 
+## Suite de componente completada
+
+Se ejecutó sobre el mismo candidato `3a13c987cd0b39f52d975b716ff8de8115879332`, árbol `18af0ea9a04483781647972a58e33be766f52e1d`, con el pin de fuentes de CI `b076417b5880bd4154bd22f00695b1d28c6bea83`, blob del manifiesto `551bb2af9cc2e4d1d7aeec7fcbec89a95f0db690`, verificación 13/13 y `CRAFT_FONTS_REQUIRED=1`.
+
+```sh
+cargo +stable test --offline --locked -p craft-anything-ui-egui --no-fail-fast -- --test-threads=1
+```
+
+Resultado rc0. Las 19 líneas de resultados del recibo suman 484 PASS, 0 FAIL y 1 ignorada. Dos corresponden a ejecuciones hijas exitosas ya contadas en las 267 pruebas de la suite unitaria. Las 17 secciones superiores suman 482 PASS únicos, 0 FAIL y 1 ignorada. Extractos literales:
+
+```text
+test result: ok. 267 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 20.82s
+test result: ok. 185 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.43s
+FINISH result=PASS rc=0 bins=19 nominal_pass=10/10 clean=1
+```
+
+Recibos SHA256:
+
+- `/tmp/janos-ui-a-62d-standard-font-suite-20261221.log` — `ec817518101d9259ca664dd6dd05f207783f2cdc6433d652bc89ca74df5fb117`.
+- `/tmp/janos-ui-a-62d-standard-font-suite-20261221.receipts` — `121b5ce3894bd2e40e3ff2044f3ca44eb031f2fe4453adb0083ec10b1b6fe264`.
+
+Los 10 nominales constan literalmente como `ok`:
+
+```text
+test schema_form::tests::enum_controls_are_named_by_their_schema_fields ... ok
+test opening_a_text_file_shows_its_kind_in_the_workbench ... ok
+test every_focusable_control_on_the_main_screens_has_a_name ... ok
+test settings_fits_and_remains_usable_in_each_viewport_and_language ... ok
+test with_nothing_to_build_with_start_offers_what_was_found_instead_of_a_dead_end ... ok
+test project::tests::a_failed_conversation_worker_retries_once_and_retains_known_history ... ok
+test project::tests::a_replacement_read_keeps_unsaved_rows_until_the_run_adopts_them ... ok
+test project::tests::an_answer_refresh_preserves_a_queued_message_until_a_run_adopts_it ... ok
+test project::tests::attaching_refreshes_replies_saved_after_the_creation_snapshot ... ok
+test project::tests::an_answer_save_failure_keeps_the_draft_and_can_be_retried ... ok
+```
+
+El nominal de nombres de pantallas principales aporta evidencia de regresión de upstream #2972. El nominal de disponibilidad del constructor aporta evidencia de 143E72BB6073. Los cinco nominales de conversación aportan evidencia de 00FB84567936. Las referencias acreditan exclusivamente esos nominales de esta suite; sus fichas conservan estado y cierre independientes.
+
 ## Criterio global pendiente
 
-Quedan B (altura compacta) y cinco criterios sin acreditar: tamaños de enlaces, dimensiones de la barra de título, padding asimétrico, fuentes en DMG de macOS y contraste de controles ([#3129](https://github.com/storytold/craft-anything/issues/3129), abierta). A acredita sólo el residual de nombres en formularios dinámicos. Quedan la suite de componente y la integración autorizada; el close_check global y el estado de ficha continúan pendientes.
+Quedan B (altura compacta) y cinco criterios sin acreditar: tamaños de enlaces, dimensiones de la barra de título, padding asimétrico, fuentes en DMG de macOS y contraste de controles ([#3129](https://github.com/storytold/craft-anything/issues/3129), abierta). A acredita sólo el residual de nombres en formularios dinámicos. La suite de componente está completada. La integración autorizada, el close_check global y el estado de ficha continúan pendientes.
