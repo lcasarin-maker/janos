@@ -580,8 +580,6 @@ impl AgentLoop {
             // Ask the server for its window before choosing the tools, so Auto chooses from it.
             self.ask_window();
             let Some(result) = self.one_turn(&mut msg_usage, &mut msg_cost) else { break };
-            self.last_input = result.usage.input_tokens + result.usage.cache_read_tokens + result.usage.cache_write_tokens;
-            self.last_history_estimate = context::estimate_tokens(&self.history).max(1);
             let (slot_name, local, model_id) = match self.chain.get(self.current) {
                 Some(s) => (s.name.clone(), s.local, result.model.clone()),
                 None => break,
@@ -855,27 +853,37 @@ impl AgentLoop {
     fn one_turn(&mut self, msg_usage: &mut Usage, msg_cost: &mut Option<f64>) -> Option<crate::model::TurnResult> {
         // Chain positions already fitted to a window their server reported: each is asked once more.
         let mut refitted = BTreeSet::new();
+        let mut projected_request = None;
         loop {
-            // Each try is offered its backend's own tool list: a fallback can have another
-            // setting, and a window a server names can change what Auto chooses.
-            let (system, tools) = self.offer();
+            let (system, tools, projection) = if let Some((system, tools, history)) = projected_request.take() {
+                // Keep the exact offer of the dropped request, and never compact the durable
+                // conversation as part of this recovery.
+                if self.stop.is_stopped() {
+                    self.emit(AgentEvent::Status { text: "Stopped.".into() });
+                    return None;
+                }
+                (system, tools, Some(history))
+            } else {
+                // Each backend gets its own offer; a fallback can also have a smaller window.
+                let (system, tools) = self.offer();
+                if let Some((usage, cost)) = self.fit_context(&system, &tools) {
+                    msg_usage.add(usage);
+                    *msg_cost = match (*msg_cost, cost) {
+                        (Some(a), Some(b)) => Some(a + b),
+                        _ => None,
+                    };
+                }
+                (system, tools, None)
+            };
             let (system, tools) = (system.as_str(), tools.as_slice());
-            // A fallback can have a smaller window than the backend that just failed (its server
-            // is asked when it takes over).
-            if let Some((usage, cost)) = self.fit_context(system, tools) {
-                msg_usage.add(usage);
-                *msg_cost = match (*msg_cost, cost) {
-                    (Some(a), Some(b)) => Some(a + b),
-                    _ => None,
-                };
-            }
+            let messages = projection.as_deref().unwrap_or(&self.history);
             let events = self.events.clone();
             let mut produced = false;
             let stop = self.stop.clone();
             let mut tag = self.tag().held_for(std::mem::take(&mut self.held));
             tag.retry = std::mem::take(&mut self.resend);
-            let req = TurnRequest { system, messages: &self.history, tools, effort: self.effort(), max_tokens: crate::anthropic::MAX_TOKENS, tag };
-            let prompt_error = self.local_prompt_error(system, &self.history, tools);
+            let req = TurnRequest { system, messages, tools, effort: self.effort(), max_tokens: crate::anthropic::MAX_TOKENS, tag };
+            let prompt_error = self.local_prompt_error(system, messages, tools);
             let slot = self.chain.get_mut(self.current)?;
             *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = Asked { backend: slot.name.clone(), got_429: false };
             let r = if let Some(error) = prompt_error {
@@ -897,20 +905,59 @@ impl AgentLoop {
                 )
             };
             match r {
-                Ok(r) => return Some(r),
+                Ok(r) => {
+                    if projection.is_some() {
+                        // The measured input was the shorter request, not the intact history.
+                        self.last_input = 0;
+                        self.last_history_estimate = 0;
+                    } else {
+                        self.last_input = r.usage.input_tokens + r.usage.cache_read_tokens + r.usage.cache_write_tokens;
+                        self.last_history_estimate = context::estimate_tokens(&self.history).max(1);
+                    }
+                    return Some(r);
+                }
                 Err(e) if e.code == ErrorCode::Cancelled => {
                     self.emit(AgentEvent::Status { text: "Stopped.".into() });
                     return None;
                 }
                 Err(e) => {
                     let name = slot.name.clone();
+                    let local = slot.local;
                     self.host.journal("error", json!({"backend": name, "code": e.code, "message": e.message}));
                     self.asked.lock().unwrap_or_else(PoisonError::into_inner).got_429 = answered_429(&e);
+                    // #1245: the server dropped the person's request, but gave no window in the
+                    // error. Use only a window already known for this local backend. The estimate
+                    // cannot prove what the server will accept, so retry at most once.
+                    let dropped = e.code == ErrorCode::BadSettings
+                        && e.details.as_ref().is_some_and(|d| {
+                            d.get("context_overflow").and_then(Value::as_bool) == Some(true) && d.get("context_window").is_some_and(Value::is_null)
+                        });
+                    let known_window =
+                        self.server_windows.get(&self.current).copied().or_else(|| self.read_windows.get(&self.current).and_then(|(_, window)| *window));
+                    if local && dropped && !produced && !stop.is_stopped() && known_window.is_some_and(|window| window > 0) && !refitted.contains(&self.current)
+                    {
+                        let mut shortened = self.history.clone();
+                        let blocks = context::trim_old_tool_results(&mut shortened);
+                        let estimate = context::estimate_tokens(&shortened).saturating_add(context::estimate_overhead(system, tools));
+                        if blocks > 0 && estimate <= self.context_budget() {
+                            refitted.insert(self.current);
+                            self.emit(AgentEvent::Status { text: format!("{name} dropped the request; making room in the next request…") });
+                            projected_request = Some((system.to_owned(), tools.to_vec(), shortened));
+                            self.resend = true;
+                            continue;
+                        }
+                    }
                     // The request didn't fit the server's context window, and it said how large that
                     // is: make room to fit it, measured with the server's own count, and ask once more.
                     let detail = |k: &str| e.details.as_ref().and_then(|d| d.get(k)).and_then(Value::as_u64);
-                    if !produced
-                        && let Some(window) = detail("context_window")
+                    let reported_window = detail("context_window").filter(|_| !produced);
+                    if projection.is_some()
+                        && let Some(window) = reported_window
+                    {
+                        // A projected retry has now learned the size its earlier refusal lacked.
+                        self.server_windows.insert(self.current, window);
+                    }
+                    if let Some(window) = reported_window
                         && refitted.insert(self.current)
                     {
                         self.server_windows.insert(self.current, window);

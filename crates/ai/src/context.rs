@@ -71,21 +71,33 @@ pub fn trim_old(history: &mut [Msg]) -> usize {
                 changed += 1;
                 continue;
             }
-            if let Block::ToolResult { content, .. } = b
-                && content.len() > TRIMMED_KEEP + 100
-                && !content.ends_with(TRIMMED_NOTE)
-            {
-                let mut cut = TRIMMED_KEEP;
-                while !content.is_char_boundary(cut) {
-                    cut -= 1;
-                }
-                content.truncate(cut);
-                content.push_str(TRIMMED_NOTE);
-                changed += 1;
-            }
+            changed += usize::from(trim_tool_result(b));
         }
     }
     changed
+}
+
+/// Shorten only old tool results in a request's private copy of the history. The caller keeps
+/// the conversation itself, including pictures, reasoning and the person's messages, intact.
+pub(crate) fn trim_old_tool_results(history: &mut [Msg]) -> usize {
+    let end = history.len().saturating_sub(KEEP_RECENT);
+    history[..end].iter_mut().flat_map(|message| &mut message.blocks).map(|block| usize::from(trim_tool_result(block))).sum()
+}
+
+fn trim_tool_result(block: &mut Block) -> bool {
+    if let Block::ToolResult { content, .. } = block
+        && content.len() > TRIMMED_KEEP + 100
+        && !content.ends_with(TRIMMED_NOTE)
+    {
+        let mut cut = TRIMMED_KEEP;
+        while !content.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        content.truncate(cut);
+        content.push_str(TRIMMED_NOTE);
+        return true;
+    }
+    false
 }
 
 const TRIMMED_NOTE: &str = "… (trimmed to save room; run the tool again if you need the rest)";
