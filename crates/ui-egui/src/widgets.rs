@@ -236,9 +236,13 @@ fn menu_item_layout(ui: &mut Ui, selected: bool, text: String, truncate: bool) -
 pub fn action_row(ui: &mut Ui, icon: &str, label: &str, danger: bool) -> Response {
     let t = Tokens::get(ui.ctx());
     let size = ControlSize::Medium;
-    let galley = ui.painter().layout_no_wrap(tr(label), egui::FontId::proportional(size.text()), t.text);
-    let wanted = galley.size().x + size.icon() + theme::space::SM * 3.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(wanted.max(ui.available_width()), size.height()), Sense::click());
+    // A label longer than the row (another language's) goes on to a second line: a wider row would
+    // widen the panel, which then slides under what is beside it (#2943).
+    let width = ui.available_width();
+    let room = (width - size.icon() - theme::space::SM * 3.0).max(0.0);
+    let galley = ui.painter().layout(tr(label), egui::FontId::proportional(size.text()), t.text, room);
+    let height = size.height().max(galley.size().y + theme::space::SM);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     let h = hover_t(ui, &resp);
     let fill = if resp.is_pointer_button_down_on() { t.pressed } else { theme::mix(Color32::TRANSPARENT, t.hover, h) };
     ui.painter().rect_filled(rect, t.radius_sm, fill);
@@ -1141,6 +1145,32 @@ pub fn open_log_button(ui: &mut Ui, path: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_action_row_wraps_a_long_label_within_the_list_width() {
+        use egui_kittest::kittest::Queryable;
+        let label = "Open the local text for a closer look and then return to the previous view";
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(220.0, 300.0)).build_ui_state(
+            |ui, (short, long, offered, clicks)| {
+                egui_extras::install_image_loaders(ui.ctx());
+                *offered = ui.available_width();
+                *short = action_row(ui, "check", "Open", false).rect;
+                let response = action_row(ui, "check", label, false);
+                *long = response.rect;
+                if response.clicked() {
+                    *clicks += 1;
+                }
+            },
+            (egui::Rect::NOTHING, egui::Rect::NOTHING, 0.0, 0_u32),
+        );
+        h.run();
+        let (short, long, offered, _) = *h.state();
+        assert!(long.width() <= offered + 1.0, "the action widens the list: {long:?}, offered {offered}");
+        assert!(long.height() > short.height(), "the long label needs more vertical space: {short:?} vs {long:?}");
+        h.get_by_label(label).click();
+        h.run();
+        assert_eq!(h.state().3, 1, "the wrapped row remains one actionable control");
+    }
 
     /// #2488: a right-click on a text box offers Paste, which gives the box its focus and asks the
     /// window for the clipboard's text; a right-click elsewhere offers nothing.
