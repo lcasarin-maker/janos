@@ -870,6 +870,33 @@ mod tests {
         assert!(err.message.contains("dev servers"), "{}", err.message);
     }
 
+    #[test]
+    fn build_command_timeout_defaults_to_twenty_minutes() {
+        let (_d, ws, e) = building();
+        let run = |timeout: Option<u64>| {
+            let mut params = json!({"command": "echo built"});
+            if let Some(timeout) = timeout {
+                params["timeout_secs"] = json!(timeout);
+            }
+            call(&e, "build_command_run", params).unwrap()
+        };
+        assert_eq!(run(None)["timeout_secs"], 1200);
+        assert_eq!(run(Some(50_000))["timeout_secs"], 7200);
+        let mut build = serde_json::to_value(&e.session().settings.build).unwrap();
+        build["command_ceiling_secs"] = json!(1500);
+        e.session().settings.build = serde_json::from_value(build).unwrap();
+        assert_eq!(run(Some(50_000))["timeout_secs"], 1500);
+        let path = ws.root.join(crate::workspace::MANIFEST);
+        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        manifest["command_ceiling_secs"] = json!(300);
+        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        assert_eq!(run(None)["timeout_secs"], 300);
+        assert_eq!(run(Some(0))["timeout_secs"], 1);
+        manifest["command_ceiling_secs"] = json!(50_000);
+        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        assert_eq!(run(Some(50_000))["timeout_secs"], 28_800);
+    }
+
     /// R5.4: a local model ran `cd app && cargo build` from inside app/, reading file paths and
     /// commands from one base.
     #[test]

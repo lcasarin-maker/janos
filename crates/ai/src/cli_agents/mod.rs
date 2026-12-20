@@ -2445,6 +2445,8 @@ mod tests {
         let env = agent_env(true, false, Some(crate::model::Effort::Max));
         assert!(env.contains(&("CLAUDE_CODE_EFFORT_LEVEL", "max".to_string())));
         assert!(env.contains(&("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0".to_string())));
+        assert!(env.contains(&("BASH_DEFAULT_TIMEOUT_MS", "1200000".into())));
+        assert!(env.contains(&("BASH_MAX_TIMEOUT_MS", "7200000".into())));
         let line = remote_command("claude", vec!["-p".into(), "it's".into()], &env);
         assert!(line.starts_with("env ") && line.contains(" CLAUDE_CODE_EFFORT_LEVEL=max ") && line.ends_with(" claude -p 'it'\\''s'"), "{line}");
         assert_eq!(crate::ssh::ssh_line_args("box", line.clone()).pop(), Some(line));
