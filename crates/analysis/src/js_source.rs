@@ -97,6 +97,18 @@ fn tokenize_glob(p: &str) -> Option<Vec<Tok>> {
     Some(out)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static GLOBSTAR_SLASH_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Count separator comparisons at their point of use in tests.
+fn globstar_slash(c: Option<char>) -> bool {
+    #[cfg(test)]
+    GLOBSTAR_SLASH_CHECKS.with(|checks| checks.set(checks.get() + 1));
+    c == Some('/')
+}
+
 /// Glob match by dynamic programming (no backtracking blow-up).
 fn glob_match(tokens: &[Tok], s: &str) -> bool {
     let s: Vec<char> = s.chars().take(4096).collect();
@@ -120,7 +132,7 @@ fn glob_match(tokens: &[Tok], s: &str) -> bool {
                 Some(Tok::GlobstarSlash) => {
                     // Empty, or a suffix after any slash at or beyond j. Keep that suffix
                     // result while moving left instead of scanning the remaining path again.
-                    slash_suffix |= c == Some('/') && next.get(j + 1).copied().unwrap_or(false);
+                    slash_suffix |= globstar_slash(c) && next.get(j + 1).copied().unwrap_or(false);
                     next[j] || slash_suffix
                 }
                 None => false,
@@ -545,6 +557,19 @@ pub fn diff_source_and_bundle(src: &SourceGraph, app: &AppGraph, max_rows: usize
 mod tests {
     use super::*;
     use craft_anything_testkit::electron as fx;
+
+    #[test]
+    fn globstar_slash_checks_each_path_position_at_most_once() {
+        let tokens = tokenize_glob("**/notes.txt").unwrap();
+        for (path, expected) in [("docs/drafts/readme.md", false), ("notes.txt", true), ("docs/notes.txt", true)] {
+            GLOBSTAR_SLASH_CHECKS.with(|checks| checks.set(0));
+            assert_eq!(glob_match(&tokens, path), expected);
+            let checks = GLOBSTAR_SLASH_CHECKS.with(|checks| checks.get());
+            // One GlobstarSlash token, with one extra position for the empty suffix.
+            let positions = path.chars().count() + 1;
+            assert!(checks > 0 && checks <= positions, "{path}: checked {checks} separators for {positions} positions");
+        }
+    }
 
     #[test]
     fn gitignore_rules() {
