@@ -8,7 +8,7 @@ efecto: "codigo"
 tipo_tarea: "desarrollo_normal"
 madurez: "lista"
 depende_de: []
-close_check: {"cmd": "bash -c 'output=$(cargo test --offline -p craft-anything-ai builder_decided_question_is_persisted_as_answered_card 2>&1); status=$?; printf '\"'\"'%s\\n'\"'\"' \"$output\"; test \"$status\" -eq 0 && grep -Eq \"test result: ok[.] [1-9][0-9]* passed\" <<< \"$output\"'", "expect": "exit_zero"}
+close_check: {"cmd": "bash -c 'output=$(cargo +stable test --offline -p craft-anything-ai builder_decided_question_is_persisted_as_answered_card 2>&1); status=$?; printf '\"'\"'%s\\n'\"'\"' \"$output\"; test \"$status\" -eq 0 && grep -Eq \"test result: ok[.] [1-9][0-9]* passed\" <<< \"$output\"'", "expect": "exit_zero"}
 owns: ["crates/ai/src/rebuild/feed.rs", "crates/ai/src/rebuild/tools.rs", "crates/engine/src/feed.rs", "crates/ui-egui/src/builders.rs", "tasks/backlog/JANOS-R2-9-B190AAFEC717.md"]
 roadmap_group: "R2.9"
 roadmap_line: 2242

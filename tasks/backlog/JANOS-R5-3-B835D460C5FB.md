@@ -8,7 +8,7 @@ efecto: "codigo"
 tipo_tarea: "desarrollo_normal"
 madurez: "lista"
 depende_de: []
-close_check: {"cmd": "bash -c 'output=$(cargo test --offline -p craft-anything-engine build_command_timeout_defaults_to_twenty_minutes 2>&1); status=$?; printf '\"'\"'%s\\n'\"'\"' \"$output\"; test \"$status\" -eq 0 && grep -Eq \"test result: ok[.] [1-9][0-9]* passed\" <<< \"$output\"'", "expect": "exit_zero"}
+close_check: {"cmd": "bash -c 'output=$(cargo +stable test --offline -p craft-anything-engine build_command_timeout_defaults_to_twenty_minutes 2>&1); status=$?; printf '\"'\"'%s\\n'\"'\"' \"$output\"; test \"$status\" -eq 0 && grep -Eq \"test result: ok[.] [1-9][0-9]* passed\" <<< \"$output\"'", "expect": "exit_zero"}
 owns: ["crates/ai/src/cli_agents/grants.rs", "crates/ai/src/cli_agents/mod.rs", "crates/engine/src/tools/build_tools.rs", "tasks/backlog/JANOS-R5-3-B835D460C5FB.md"]
 roadmap_group: "R5.3"
 roadmap_line: 604

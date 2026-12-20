@@ -8,7 +8,7 @@ efecto: "codigo"
 tipo_tarea: "desarrollo_normal"
 madurez: "lista"
 depende_de: []
-close_check: {"cmd": "bash -c 'output=$(cargo test --offline -p craft-anything-analysis duplicate_symbols_pair_only_when_bytes_match 2>&1); status=$?; printf '\"'\"'%s\\n'\"'\"' \"$output\"; test \"$status\" -eq 0 && grep -Eq \"test result: ok[.] [1-9][0-9]* passed\" <<< \"$output\"'", "expect": "exit_zero"}
+close_check: {"cmd": "bash -c 'output=$(cargo +stable test --offline -p craft-anything-analysis duplicate_symbols_pair_only_when_bytes_match 2>&1); status=$?; printf '\"'\"'%s\\n'\"'\"' \"$output\"; test \"$status\" -eq 0 && grep -Eq \"test result: ok[.] [1-9][0-9]* passed\" <<< \"$output\"'", "expect": "exit_zero"}
 owns: ["crates/analysis/src/function_match.rs", "crates/analysis/tests/**", "tasks/backlog/JANOS-R5-7-B44DD35CB357.md"]
 roadmap_group: "R5.7"
 roadmap_line: 1104

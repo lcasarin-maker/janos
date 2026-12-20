@@ -8,7 +8,7 @@ efecto: "codigo"
 tipo_tarea: "delicado"
 madurez: "lista"
 depende_de: []
-close_check: {"cmd": "bash -c 'output=$(cargo test --offline -p craft-anything-ai provider_request_rejects_excess_aggregate_image_bytes 2>&1); status=$?; printf '\"'\"'%s\\n'\"'\"' \"$output\"; test \"$status\" -eq 0 && grep -Eq \"test result: ok[.] [1-9][0-9]* passed\" <<< \"$output\"'", "expect": "exit_zero"}
+close_check: {"cmd": "bash -c 'output=$(cargo +stable test --offline -p craft-anything-ai provider_request_rejects_excess_aggregate_image_bytes 2>&1); status=$?; printf '\"'\"'%s\\n'\"'\"' \"$output\"; test \"$status\" -eq 0 && grep -Eq \"test result: ok[.] [1-9][0-9]* passed\" <<< \"$output\"'", "expect": "exit_zero"}
 owns: ["crates/ai/src/agent.rs", "crates/ai/src/anthropic.rs", "crates/ai/src/model.rs", "crates/ai/src/openai.rs", "tasks/backlog/JANOS-R5-4-83A9CDA476F1.md"]
 roadmap_group: "R5.4"
 roadmap_line: 869

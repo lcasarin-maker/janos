@@ -8,7 +8,7 @@ efecto: "codigo"
 tipo_tarea: "desarrollo_normal"
 madurez: "lista"
 depende_de: []
-close_check: {"cmd": "bash -c 'output=$(cargo test --offline -p craft-anything-engine skipped_and_legacy_project_purpose_is_unknown 2>&1); status=$?; printf '\"'\"'%s\\n'\"'\"' \"$output\"; test \"$status\" -eq 0 && grep -Eq \"test result: ok[.] [1-9][0-9]* passed\" <<< \"$output\"'", "expect": "exit_zero"}
+close_check: {"cmd": "bash -c 'output=$(cargo +stable test --offline -p craft-anything-engine skipped_and_legacy_project_purpose_is_unknown 2>&1); status=$?; printf '\"'\"'%s\\n'\"'\"' \"$output\"; test \"$status\" -eq 0 && grep -Eq \"test result: ok[.] [1-9][0-9]* passed\" <<< \"$output\"'", "expect": "exit_zero"}
 owns: ["crates/ai/src/rebuild/mod.rs", "crates/engine/src/project.rs", "crates/engine/src/session.rs", "crates/ui-egui/src/approvals.rs", "crates/ui-egui/src/project.rs", "tasks/backlog/JANOS-R2-9-7FE5FB5F78D7.md"]
 roadmap_group: "R2.9"
 roadmap_line: 2161

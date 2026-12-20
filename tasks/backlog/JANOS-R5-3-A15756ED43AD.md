@@ -8,7 +8,7 @@ efecto: "codigo"
 tipo_tarea: "delicado"
 madurez: "lista"
 depende_de: []
-close_check: {"cmd": "bash -c 'output=$(cargo test --offline -p craft-anything-engine build_budget_agent_cannot_raise_limit 2>&1); status=$?; printf '\"'\"'%s\\n'\"'\"' \"$output\"; test \"$status\" -eq 0 && grep -Eq \"test result: ok[.] [1-9][0-9]* passed\" <<< \"$output\"'", "expect": "exit_zero"}
+close_check: {"cmd": "bash -c 'output=$(cargo +stable test --offline -p craft-anything-engine build_budget_agent_cannot_raise_limit 2>&1); status=$?; printf '\"'\"'%s\\n'\"'\"' \"$output\"; test \"$status\" -eq 0 && grep -Eq \"test result: ok[.] [1-9][0-9]* passed\" <<< \"$output\"'", "expect": "exit_zero"}
 owns: ["crates/ai/src/billing.rs", "crates/ai/src/rebuild/**", "crates/engine/src/tools/project_tools.rs", "tasks/backlog/JANOS-R5-3-A15756ED43AD.md"]
 roadmap_group: "R5.3"
 roadmap_line: 520

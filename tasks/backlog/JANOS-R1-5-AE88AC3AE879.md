@@ -8,7 +8,7 @@ efecto: "codigo"
 tipo_tarea: "rutinario"
 madurez: "lista"
 depende_de: []
-close_check: {"cmd": "bash -c 'output=$(cargo test --offline -p craft-anything-engine --test ghidra_memory legacy_headless_reports_ignored_heap 2>&1); status=$?; printf '\"'\"'%s\\n'\"'\"' \"$output\"; test \"$status\" -eq 0 && grep -Eq \"test result: ok[.] [1-9][0-9]* passed\" <<< \"$output\"'", "expect": "exit_zero"}
+close_check: {"cmd": "bash -c 'output=$(cargo +stable test --offline -p craft-anything-engine --test ghidra_memory legacy_headless_reports_ignored_heap 2>&1); status=$?; printf '\"'\"'%s\\n'\"'\"' \"$output\"; test \"$status\" -eq 0 && grep -Eq \"test result: ok[.] [1-9][0-9]* passed\" <<< \"$output\"'", "expect": "exit_zero"}
 owns: ["crates/engine/tests/ghidra_memory.rs", "crates/engines/src/ghidra/mod.rs", "crates/engines/src/ghidra/tests.rs", "tasks/backlog/JANOS-R1-5-AE88AC3AE879.md"]
 roadmap_group: "R1.5"
 roadmap_line: 1337
