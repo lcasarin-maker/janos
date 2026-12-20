@@ -433,6 +433,10 @@ impl Browser {
 
 /// Connect a page/renderer target's WebSocket and build a JSON-RPC client.
 pub fn connect_target(browser: &Browser, target: &Value, max_message: usize, dl: &Deadline) -> Result<CdpClient, ToolError> {
+    if browser.endpoint.browser_websocket().is_some() {
+        let id = target["id"].as_str().ok_or_else(|| ToolError::new(ErrorCode::GarbledOutput, "the target has no id"))?;
+        return cdp::browser_client(&browser.endpoint, max_message, dl)?.attach_page(id, dl);
+    }
     let ws_url = target.get("webSocketDebuggerUrl").and_then(Value::as_str).ok_or_else(|| {
         ToolError::new(ErrorCode::EngineMissing, "the target has no webSocketDebuggerUrl (another client may be attached)")
             .with_remediation("Close other DevTools clients, or pick a different target.")

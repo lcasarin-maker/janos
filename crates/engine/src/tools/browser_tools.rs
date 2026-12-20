@@ -248,13 +248,13 @@ pub struct ListTargetsParams {
     pub timeout_secs: u64,
 }
 
-fn target_row(t: &Value) -> Value {
+fn target_row(t: &Value, browser_websocket: bool) -> Value {
     json!({
         "id": t.get("id").and_then(Value::as_str).unwrap_or_default(),
         "type": t.get("type").and_then(Value::as_str).unwrap_or_default(),
         "url": web_common::sanitize_url(t.get("url").and_then(Value::as_str).unwrap_or_default()),
         "title": t.get("title").and_then(Value::as_str).unwrap_or_default(),
-        "has_debugger": t.get("webSocketDebuggerUrl").is_some(),
+        "has_debugger": browser_websocket || t.get("webSocketDebuggerUrl").is_some(),
     })
 }
 
@@ -265,7 +265,7 @@ fn web_pages_list(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolEr
     let targets = cdp::json_list(&browser.endpoint, &dl)?;
     // In the person's own browser only the study tab is listed, not their other tabs.
     let ours = |t: &&Value| browser.tab.as_deref().is_none_or(|id| t.get("id").and_then(Value::as_str) == Some(id));
-    let rows: Vec<Value> = targets.iter().filter(ours).take(2000).map(target_row).collect();
+    let rows: Vec<Value> = targets.iter().filter(ours).take(2000).map(|target| target_row(target, browser.endpoint.browser_websocket().is_some())).collect();
     let pages = rows.iter().filter(|r| r["type"] == "page").count();
     let summary = format!("{} target(s) at {} ({} page(s)); {} {}.", rows.len(), browser.endpoint.origin, pages, browser.product, browser.version);
     let ev = EvidenceBuilder::new(

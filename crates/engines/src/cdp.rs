@@ -40,11 +40,16 @@ pub struct Endpoint {
     host: String,
     port: u16,
     addr: SocketAddr,
+    browser_ws: Option<String>,
 }
 
 impl Endpoint {
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    pub fn browser_websocket(&self) -> Option<&str> {
+        self.browser_ws.as_deref()
     }
 }
 
@@ -81,7 +86,23 @@ pub fn parse_endpoint(url: &str) -> Result<Endpoint, ToolError> {
         .filter(|p| *p != 0)
         .ok_or_else(|| endpoint_err(format!("the CDP endpoint {u:?} has an invalid port")))?;
     let addr = loopback_addr(&host_raw, port)?;
-    Ok(Endpoint { origin: format!("http://{host_raw}:{port}"), host: host_raw, port, addr })
+    Ok(Endpoint { origin: format!("http://{host_raw}:{port}"), host: host_raw, port, addr, browser_ws: None })
+}
+
+/// A browser address can be an HTTP discovery origin or its explicit browser-level WebSocket.
+pub fn parse_browser_endpoint(url: &str) -> Result<Endpoint, ToolError> {
+    let Some(rest) = url.strip_prefix("ws://") else { return parse_endpoint(url) };
+    if url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) || url.contains(['@', '#']) {
+        return Err(endpoint_err("the browser WebSocket address is malformed"));
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    let mut ep = parse_endpoint(&format!("http://{authority}"))?;
+    let target = ws_target(url, &ep)?;
+    // Preserve HTTP discovery for the conventional page-level URL accepted before this route.
+    if !target.path.starts_with("/devtools/page/") {
+        ep.browser_ws = Some(url.to_string());
+    }
+    Ok(ep)
 }
 
 /// Split `host:port` honouring `[ipv6]:port`. Returns (host, optional port text).
@@ -253,11 +274,29 @@ fn get_json(ep: &Endpoint, path: &str, dl: &Deadline) -> Result<Value, ToolError
 
 /// `GET /json/version`: browser product, protocol version and the browser-level WebSocket URL.
 pub fn json_version(ep: &Endpoint, dl: &Deadline) -> Result<Value, ToolError> {
+    if let Some(ws) = ep.browser_websocket() {
+        let mut client = browser_client(ep, MAX_HTTP_RESPONSE, dl)?;
+        let version = client.call("Browser.getVersion", json!({}), None, dl);
+        client.close(dl);
+        let version = version?;
+        return Ok(json!({"Browser": version["product"], "Protocol-Version": version["protocolVersion"], "webSocketDebuggerUrl": ws}));
+    }
     get_json(ep, "/json/version", dl)
 }
 
 /// `GET /json/list`: the debuggable targets.
 pub fn json_list(ep: &Endpoint, dl: &Deadline) -> Result<Vec<Value>, ToolError> {
+    if ep.browser_websocket().is_some() {
+        let mut client = browser_client(ep, MAX_HTTP_RESPONSE, dl)?;
+        let response = client.call("Target.getTargets", json!({}), None, dl);
+        client.close(dl);
+        let response = response?;
+        let infos = response["targetInfos"].as_array().ok_or_else(|| ToolError::new(ErrorCode::GarbledOutput, "the browser sent no targetInfos array"))?;
+        return Ok(infos.iter().filter_map(|info| {
+            let id = info["targetId"].as_str().filter(|id| !id.is_empty())?;
+            Some(json!({"id": id, "type": info["type"], "url": info["url"], "title": info["title"]}))
+        }).collect());
+    }
     match get_json(ep, "/json/list", dl)? {
         Value::Array(a) => Ok(a),
         _ => Err(ToolError::new(ErrorCode::GarbledOutput, "the browser's /json/list answer was not an array")),
@@ -577,6 +616,19 @@ fn message_too_big(max: usize) -> ToolError {
 // ---------------------------------------------------------------------------------------------
 // JSON-RPC over a WsConn
 
+/// A connection to the browser itself, discovered over HTTP or directly from its supplied URL.
+pub fn browser_client(ep: &Endpoint, max_message: usize, dl: &Deadline) -> Result<CdpClient, ToolError> {
+    let address = match ep.browser_websocket() {
+        Some(ws) => ws.to_string(),
+        None => json_version(ep, dl)?["webSocketDebuggerUrl"].as_str().ok_or_else(|| {
+            ToolError::new(ErrorCode::EngineMissing, "the browser doesn't give its own debugger address (another client may be attached)")
+                .with_remediation("Close other DevTools clients of the browser and try again.")
+        })?.to_string(),
+    };
+    let conn = WsConn::connect(&ws_target(&address, ep)?, max_message, dl)?;
+    Ok(CdpClient::new(conn))
+}
+
 /// A CDP command/event channel over one WebSocket. Buffers events seen while awaiting a reply.
 pub struct CdpClient {
     conn: WsConn,
@@ -585,6 +637,8 @@ pub struct CdpClient {
     max_events: usize,
     dropped_events: u64,
     answer_dialogs: bool,
+    /// When connected through the browser, route commands and events to exactly this page session.
+    page_session: Option<String>,
 }
 
 /// The event a page's `alert`, `confirm`, `prompt` or leave-page question raises. Until it's
@@ -609,7 +663,18 @@ pub struct CdpEvent {
 
 impl CdpClient {
     pub fn new(conn: WsConn) -> Self {
-        CdpClient { conn, next_id: 1, events: VecDeque::new(), max_events: 200_000, dropped_events: 0, answer_dialogs: false }
+        CdpClient { conn, next_id: 1, events: VecDeque::new(), max_events: 200_000, dropped_events: 0, answer_dialogs: false, page_session: None }
+    }
+
+    /// Attach to a single target over a browser-level WebSocket using CDP's flat sessions.
+    pub fn attach_page(mut self, target_id: &str, dl: &Deadline) -> Result<Self, ToolError> {
+        let attached = self.call("Target.attachToTarget", json!({"targetId": target_id, "flatten": true}), None, dl)?;
+        let session = attached["sessionId"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| {
+            ToolError::new(ErrorCode::GarbledOutput, "the browser didn't return a page session")
+        })?;
+        self.events.clear();
+        self.page_session = Some(session.to_string());
+        Ok(self)
     }
 
     /// Answer every dialog the page opens by itself ([`dialog_answer`]) as soon as it's seen, so a
@@ -627,6 +692,9 @@ impl CdpClient {
 
     /// Keep an event, answering it first when it's a dialog this client answers.
     fn on_event(&mut self, v: Value) {
+        if self.page_session.as_deref().is_some_and(|id| v["sessionId"].as_str() != Some(id)) {
+            return;
+        }
         if self.answer_dialogs && v.get("method").and_then(Value::as_str) == Some(DIALOG_OPENING) {
             let id = self.next_id;
             self.next_id = self.next_id.wrapping_add(1);
@@ -653,6 +721,13 @@ impl CdpClient {
 
     /// Send a command and wait for its reply, dispatching any events seen meanwhile into the queue.
     pub fn call(&mut self, method: &str, params: Value, session_id: Option<&str>, dl: &Deadline) -> Result<Value, ToolError> {
+        let bound_session = self.page_session.clone();
+        if let (Some(bound), Some(requested)) = (bound_session.as_deref(), session_id)
+            && requested != bound
+        {
+            return Err(ToolError::invalid("the requested CDP session is not the attached page"));
+        }
+        let session_id = session_id.or(bound_session.as_deref());
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         let mut msg = json!({"id": id, "method": method, "params": params});
@@ -672,7 +747,7 @@ impl CdpClient {
                 Ok(v) => v,
                 Err(e) => return Err(ToolError::new(ErrorCode::GarbledOutput, format!("the browser sent malformed JSON: {e}"))),
             };
-            if v.get("id").and_then(Value::as_u64) == Some(id) {
+            if v.get("id").and_then(Value::as_u64) == Some(id) && bound_session.as_deref().is_none_or(|s| v["sessionId"].as_str() == Some(s)) {
                 if let Some(err) = v.get("error") {
                     let m = err.get("message").and_then(Value::as_str).unwrap_or("unknown error");
                     return Err(cdp_error(method, m).with_details(json!({"error": err})));
