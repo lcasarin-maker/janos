@@ -868,8 +868,8 @@ fn saved_result_rows(ui: &mut Ui, evidence_id: &str, operation: &str, result: &V
                         let selector = json!({"list": list, "pick": index.to_string()});
                         let selected = selection.get("row_selector") == Some(&selector);
                         let name = row_name(row).unwrap_or_else(|| row.to_string());
-                        let address = row_address(row).unwrap_or_default();
-                        let label = truncate(&format!("{}. {name} {address}", index + 1), 120);
+                        let detail = row_address(row).map_or(name.clone(), |address| format!("{name} {address}"));
+                        let label = truncate(&format!("{}. {detail}", index + 1), 120);
                         let response = ui.push_id(index, |ui| ui.add(egui::Button::selectable(selected, &label).min_size(Vec2::new(24.0, 24.0)))).inner;
                         if response.clicked() {
                             response.request_focus();
@@ -1356,6 +1356,28 @@ mod tests {
         let attachment = saved_attachment(reload.selection.as_ref().unwrap()).unwrap();
         let params = json!({"source": {"kind": "saved", "evidence_id": "ev_1"}, "show": {"kind": "row", "list": "functions", "pick": "1"}});
         assert!(attachment.for_ai().contains(&params.to_string()));
+    }
+
+    #[test]
+    fn saved_evidence_rows_can_be_selected_by_keyboard() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let selection = std::rc::Rc::new(std::cell::RefCell::new(json!({"evidence_id": "ev_1", "operation": "native_strings_browse"})));
+        let seen = selection.clone();
+        let result = json!({"strings": [{"text": "same"}, {"text": "same"}]});
+        let mut h = Harness::builder().with_size(egui::vec2(400.0, 340.0)).build_ui(move |ui| {
+            let picked = saved_result_rows(ui, "ev_1", "native_strings_browse", &result, Some(&seen.borrow()));
+            if let Some(picked) = picked {
+                *seen.borrow_mut() = picked;
+            }
+        });
+        h.get_by_label("strings (2)").click();
+        h.run_steps(5);
+        h.get_by_label("2. same").focus();
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(selection.borrow()["row_selector"], json!({"list": "strings", "pick": "1"}));
+        assert!(saved_attachment(&selection.borrow()).unwrap().for_ai().contains("\"pick\":\"1\""));
     }
 
     #[test]
