@@ -414,7 +414,7 @@ fn disabled_backend_recovery(app: &mut CraftApp, ui: &mut Ui) {
             ui.data_mut(|d| d.insert_temp(pending_id, job));
         }
         let enabled: Vec<_> = app.backends.iter().filter(|b| b.enabled).map(|b| b.name.clone()).collect();
-        widgets::dropdown("chat-recovery-backend").selected_text(tr("Choose another AI")).show_ui(ui, |ui| {
+        let choice = widgets::dropdown("chat-recovery-backend").selected_text(tr("Choose another AI")).show_ui(ui, |ui| {
             for name in enabled {
                 if widgets::menu_item(ui, false, &name).clicked() {
                     app.choose_backend(Some(name));
@@ -426,6 +426,7 @@ fn disabled_backend_recovery(app: &mut CraftApp, ui: &mut Ui) {
                 ui.close();
             }
         });
+        widgets::named(choice.response, "Choose another AI");
     });
     ui.add_space(theme::space::SM);
 }
