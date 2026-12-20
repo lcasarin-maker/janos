@@ -673,13 +673,11 @@ pub fn link_sized(ui: &mut Ui, label: &str, size: f32) -> Response {
 /// [`link`] with its text styled by the caller (an id in the mono font), and not translated.
 pub fn link_text(ui: &mut Ui, text: RichText) -> Response {
     let t = Tokens::get(ui.ctx());
-    let r = ui.add(egui::Label::new(text.color(t.accent_ink)).sense(Sense::click()));
-    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if r.hovered() {
-        let y = r.rect.bottom();
-        ui.painter().hline(r.rect.x_range(), y, Stroke::new(1.0, t.accent_ink));
-    }
-    r
+    // Keep the link in the current layout and expose its name and role even with selectable text enabled elsewhere.
+    let selectable = std::mem::replace(&mut ui.style_mut().interaction.selectable_labels, false);
+    let r = ui.add(egui::Link::new(text.color(t.accent_ink)));
+    ui.style_mut().interaction.selectable_labels = selectable;
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A [`link`] at the size of the caption it sits in.
@@ -1145,6 +1143,45 @@ pub fn open_log_button(ui: &mut Ui, path: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_link_exposes_its_name_and_supports_keyboard_and_pointer_activation() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let label = "Open local details";
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, (clicks, selectable, restored)| {
+                let _ = ui.button("Previous");
+                ui.style_mut().interaction.selectable_labels = *selectable;
+                let response = link_text(ui, RichText::new(label).strong());
+                *restored = ui.style().interaction.selectable_labels;
+                if response.clicked() {
+                    *clicks += 1;
+                }
+            },
+            (0_u32, true, false),
+        );
+        h.run();
+        let link = h.get_by_role(egui::accesskit::Role::Link);
+        assert_eq!(link.accesskit_node().label().as_deref(), Some(label));
+        assert_eq!(*h.state(), (0, true, true), "rendering preserves selectable labels and does not activate the link");
+
+        h.get_by_label("Previous").focus();
+        h.run();
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert!(h.get_by_role(egui::accesskit::Role::Link).is_focused(), "Tab reaches the text link");
+        assert_eq!(h.state().0, 0, "focus alone does not activate the link");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().0, 1, "Enter activates once");
+        h.get_by_role(egui::accesskit::Role::Link).click();
+        h.run();
+        assert_eq!(h.state().0, 2, "the pointer activates once");
+
+        h.state_mut().1 = false;
+        h.run();
+        assert_eq!(*h.state(), (2, false, false), "a previously nonselectable style is also restored");
+    }
 
     #[test]
     fn an_action_row_wraps_a_long_label_within_the_list_width() {
