@@ -457,7 +457,8 @@ fn token_pacing_honours_tokens_per_minute() {
         },
         options: serde_json::from_value(json!({"tokens_per_minute": 128})).unwrap(),
     };
-    let req = TurnRequest { system: "", messages: &[], tools: &[], effort: Effort::Low, max_tokens: 2, tag: Default::default() };
+    let req = TurnRequest { system: "", messages: &[], tools: &[], effort: Effort::Low, max_tokens: 64_000, tag: Default::default() };
+    // A normal agent turn advertises a large output ceiling even for a short reply.
     let mut first = hub.build_model(&entry).unwrap();
     let mut second = hub.build_model(&entry).unwrap();
     let result = first.model.turn(&req, &mut |_| {}, &Stop::default()).unwrap();
