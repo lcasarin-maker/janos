@@ -735,16 +735,37 @@ fn block_diffs(original: &Value, built: &Value) -> Vec<String> {
     out
 }
 
-/// Pair each state the study pictured with the build's: the same kind of control with the same
-/// label, ignoring case and spacing. The build's half is None when it has no such control or
-/// couldn't picture it. Both are `states.json` documents.
+/// Pair pictured states by a unique shared control identity, falling back to kind and label
+/// for older captures. A translated label alone cannot establish the identity of its control.
 pub fn pair_states<'a>(original: &'a Value, built: &'a Value) -> Vec<(&'a Value, Option<&'a Value>)> {
     let rows = |v: &'a Value| v.get("states").and_then(Value::as_array).into_iter().flatten().filter(|s| s.get("file").is_some());
-    let key = |s: &Value| {
-        let label = s.get("label").and_then(Value::as_str).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-        (s.get("kind").and_then(Value::as_str).unwrap_or_default().to_string(), label)
+    fn kind(s: &Value) -> &str {
+        s.get("kind").and_then(Value::as_str).unwrap_or_default()
+    }
+    fn identity(s: &Value) -> Option<&str> {
+        s.get("control_id").and_then(Value::as_str).filter(|id| !id.is_empty())
+    }
+    let label = |s: &Value| {
+        s.get("label").and_then(Value::as_str).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
     };
-    rows(original).map(|o| (o, rows(built).find(|b| key(b) == key(o)))).collect()
+    rows(original)
+        .map(|o| {
+            let stable = identity(o).and_then(|id| {
+                let matches = |s: &&Value| identity(s) == Some(id);
+                if rows(original).filter(matches).count() != 1 || rows(built).filter(matches).count() != 1 {
+                    return None;
+                }
+                rows(built).find(|b| identity(b) == Some(id) && kind(b) == kind(o))
+            });
+            let paired = stable.or_else(|| {
+                rows(built).find(|b| {
+                    kind(b) == kind(o) && label(b) == label(o)
+                        && !matches!((identity(o), identity(b)), (Some(a), Some(b)) if a != b)
+                })
+            });
+            (o, paired)
+        })
+        .collect()
 }
 
 /// The study used a saved profile and detected no password page (`capture.json`'s typed

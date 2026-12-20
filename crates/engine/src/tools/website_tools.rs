@@ -602,6 +602,8 @@ const FIND_STATES_JS: &str = r#"(() => {
   const cap = (s, n) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
   const shown = el => { const r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1) return false; const s = getComputedStyle(el); return s.visibility !== 'hidden' && s.display !== 'none'; };
   const sel = '[aria-expanded="false"], [aria-haspopup]:not([aria-haspopup="false"]), [role="tab"][aria-selected="false"], details:not([open]) > summary';
+  const idCounts = new Map();
+  for (const node of document.querySelectorAll('[id]')) idCounts.set(node.id, (idCounts.get(node.id) || 0) + 1);
   const out = [];
   for (const el of document.querySelectorAll(sel)) {
     if (out.length >= __MAX__) break;
@@ -609,7 +611,9 @@ const FIND_STATES_JS: &str = r#"(() => {
     const pop = el.getAttribute('aria-haspopup');
     const kind = el.matches('summary') ? 'section' : el.getAttribute('role') === 'tab' ? 'tab' : pop === 'dialog' ? 'dialog' : 'menu';
     el.setAttribute('data-craft-state', String(out.length));
-    out.push({index: out.length, kind, label: cap(el.innerText || el.getAttribute('aria-label') || el.getAttribute('title'), 80)});
+    const row = {index: out.length, kind, label: cap(el.innerText || el.getAttribute('aria-label') || el.getAttribute('title'), 80)};
+    if (el.id && el.id.length <= 256 && idCounts.get(el.id) === 1) row.control_id = 'id:' + el.id;
+    out.push(row);
   }
   return out;
 })()"#;
@@ -707,6 +711,9 @@ fn web_page_states_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutpu
             let after = eval(&mut client, &STATE_JS.replace("__I__", &i), &dl).unwrap_or(Value::Null);
             let changed = state_change(&before, &after);
             let mut row = json!({"index": n, "kind": c.get("kind"), "label": c.get("label"), "changed": changed});
+            if let Some(id) = c.get("control_id").and_then(Value::as_str) {
+                row["control_id"] = json!(id);
+            }
             if !changed.contains(&"address changed") {
                 let shot = client.call("Page.captureScreenshot", json!({"format": "png"}), None, &dl)?;
                 if let Some(data) = shot.get("data").and_then(Value::as_str) {
