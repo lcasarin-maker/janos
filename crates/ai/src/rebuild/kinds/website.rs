@@ -759,8 +759,8 @@ pub fn pair_states<'a>(original: &'a Value, built: &'a Value) -> Vec<(&'a Value,
         pictured(built).find(|b| identity(b) == Some(id) && kind(b) == kind(o))
     };
     let mut pairs: Vec<_> = pictured(original).map(|o| (o, stable(&o))).collect();
-    let unmatched: Vec<_> = pairs.iter().filter(|(_, b)| b.is_none()).map(|(o, _)| *o).collect();
-    let remaining: Vec<_> = pictured(built).filter(|b| !pairs.iter().any(|(_, paired)| paired.is_some_and(|p| std::ptr::eq(p, *b)))).collect();
+    let unmatched: Vec<_> = rows(original).filter(|o| !pairs.iter().any(|(p, b)| b.is_some() && std::ptr::eq(*p, *o))).collect();
+    let remaining: Vec<_> = rows(built).filter(|b| !pairs.iter().any(|(_, paired)| paired.is_some_and(|p| std::ptr::eq(p, *b)))).collect();
     for (o, b) in &mut pairs {
         if b.is_some() {
             continue;
@@ -771,6 +771,7 @@ pub fn pair_states<'a>(original: &'a Value, built: &'a Value) -> Vec<(&'a Value,
         };
         let mut candidates = remaining.iter().copied().filter(|candidate| matches(o, candidate));
         if let Some(candidate) = candidates.next()
+            && candidate.get("file").is_some()
             && candidates.next().is_none()
             && unmatched.iter().filter(|other| matches(other, candidate)).count() == 1
         {

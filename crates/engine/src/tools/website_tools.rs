@@ -676,6 +676,27 @@ fn state_change(before: &Value, after: &Value) -> Vec<&'static str> {
     out
 }
 
+/// Locate the planned control in a fresh inventory. An identifier must still be unique;
+/// controls without identifiers can be reopened only when their kind and label are unique.
+fn relocate_state(planned: &[Value], current: &[Value], control: &Value) -> Option<u64> {
+    let id = control.get("control_id").and_then(Value::as_str);
+    let matches = |row: &&Value| {
+        if let Some(id) = id {
+            return row.get("control_id").and_then(Value::as_str) == Some(id);
+        }
+        row.get("kind") == control.get("kind") && row.get("label") == control.get("label")
+    };
+    if planned.iter().filter(matches).count() != 1 {
+        return None;
+    }
+    let mut located = current.iter().filter(matches);
+    let row = located.next()?;
+    if located.next().is_some() || row.get("kind") != control.get("kind") {
+        return None;
+    }
+    row.get("index").and_then(Value::as_u64)
+}
+
 fn web_page_states_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: StatesParams = parse_params(params)?;
     if !(1..=8).contains(&p.max_states) {
@@ -700,7 +721,11 @@ fn web_page_states_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutpu
             if dl.expired() {
                 break;
             }
-            let i = c.get("index").and_then(Value::as_u64).unwrap_or(n as u64).to_string();
+            // A previous action can reload or rearrange the page. Re-discover the controls and
+            // follow identity in this inventory instead of using a stale positional marker.
+            let current = eval(&mut client, &FIND_STATES_JS.replace("__MAX__", &p.max_states.to_string()), &dl)?;
+            let Some(i) = current.as_array().and_then(|current| relocate_state(&found, current, c)) else { continue };
+            let i = i.to_string();
             ctx.report(Some(n as f32 / found.len().max(1) as f32), format!("Opening {}…", c.get("label").and_then(Value::as_str).unwrap_or("a control")));
             let before = eval(&mut client, &STATE_JS.replace("__I__", &i), &dl)?;
             let _ = eval(&mut client, &REMEMBER_TAB_JS.replace("__I__", &i), &dl);
@@ -728,8 +753,6 @@ fn web_page_states_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutpu
             press_escape(&mut client, &dl);
             if after["url"].as_str().is_some_and(|u| u != start) {
                 let _ = navigate(&mut client, &start, p.width, 900, 800, &dl)?;
-                // The page reloaded: its marks are gone, so mark the toggles again.
-                let _ = eval(&mut client, &FIND_STATES_JS.replace("__MAX__", &p.max_states.to_string()), &dl);
             } else if after["expanded"] == "true" || after["open"] == true {
                 let _ = eval(&mut client, &CLICK_STATE_JS.replace("__I__", &i), &dl);
             } else if changed.contains(&"tab selected") {
@@ -1872,6 +1895,27 @@ body{margin:0} .d{display:none} @media (min-width:800px){.d{display:block} .p{di
             assert_eq!(top_colour(&out), (label.to_string(), colour.to_vec()), "at {width} px");
         }
         let _ = e.call("web_site_close", json!({}), cli());
+    }
+
+    #[test]
+    fn remapped_state_identity_uses_only_a_unique_compatible_control() {
+        let planned = json!([
+            {"index": 0, "kind": "menu", "label": "Target", "control_id": "id:target"},
+            {"index": 1, "kind": "menu", "label": "Missing", "control_id": "id:missing"},
+            {"index": 2, "kind": "menu", "label": "Help"},
+            {"index": 3, "kind": "menu", "label": "Help"}
+        ]);
+        let current = json!([
+            {"index": 0, "kind": "menu", "label": "Help"},
+            {"index": 1, "kind": "menu", "label": "Translated", "control_id": "id:target"}
+        ]);
+        let planned = planned.as_array().unwrap();
+        let current = current.as_array().unwrap();
+        assert_eq!(relocate_state(planned, current, &planned[0]), Some(1));
+        assert_eq!(relocate_state(planned, current, &planned[1]), None);
+        assert_eq!(relocate_state(planned, current, &planned[2]), None);
+        let duplicated = vec![current[1].clone(), current[1].clone()];
+        assert_eq!(relocate_state(planned, &duplicated, &planned[0]), None);
     }
 
     /// Returning from a navigation can reorder or remove the original controls.

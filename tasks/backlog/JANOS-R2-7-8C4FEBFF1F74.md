@@ -9,7 +9,7 @@ tipo_tarea: "desarrollo_normal"
 madurez: "lista"
 depende_de: []
 close_check: {"cmd": "bash -c 'output=$(cargo +stable test --offline -p craft-anything-ai translated_control_states_pair_only_with_stable_identity 2>&1); status=$?; printf '\"'\"'%s\\n'\"'\"' \"$output\"; test \"$status\" -eq 0 && grep -Eq \"test result: ok[.] [1-9][0-9]* passed\" <<< \"$output\"'", "expect": "exit_zero"}
-owns: ["crates/ai/src/rebuild/kinds/website.rs", "crates/ai/src/rebuild/kinds/website_language.rs", "crates/ai/src/rebuild/tests.rs", "tasks/backlog/JANOS-R2-7-8C4FEBFF1F74.md"]
+owns: ["crates/ai/src/rebuild/kinds/website.rs", "crates/ai/src/rebuild/kinds/website_language.rs", "crates/ai/src/rebuild/tests.rs", "crates/engine/src/tools/website_tools.rs", "tasks/backlog/JANOS-R2-7-8C4FEBFF1F74.md"]
 roadmap_group: "R2.7"
 roadmap_line: 2006
 triage: "viable"
