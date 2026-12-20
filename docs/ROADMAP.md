@@ -836,10 +836,10 @@ been run live.
 - [x] Pictures from your own ComfyUI server: pick it as the picture model, give its address, pick a
       checkpoint from the server's list (or an API-format workflow file), and Test checks the server
       before a build spends anything; no key, no cost (claimed: ghzgod, branch feature/r5.4-comfyui-pictures)
-- [ ] A chat sent while a llama.cpp router is still loading the model ended after 31 s with "The
+- [x] A chat sent while a llama.cpp router is still loading the model ended after 31 s with "The
       answer stream ended early." and no next step (seen once live, 27B model); say the server may
       still be loading it and to try again in a minute
-      — claimed: yashpatadiya1724-cmyk, branch bugfix/r5.4-stream-loading-remediation
+      — claimed: yashpatadiya1724-cmyk, branch bugfix/r5.4-stream-loading-remediation — PR #1040
 - [x] An AI on this computer (Ollama, LM Studio) that can't be reached, or that took a request and
       didn't start answering, is told apart: "Couldn't reach Ollama (local)" for a server that was
       reached and "check your internet connection" for one on this computer misled, and an answer
