@@ -91,7 +91,9 @@ fn write_entry(file: &mut File, entry: &Entry) {
 /// while. Returns what to tell the person, as [`sweep`] does.
 pub fn sweep_at_startup(config_dir: &Path, adapters: &AgentAdapters) -> Vec<String> {
     let logs = crate::failure_log::dir_in(config_dir);
-    sweep(&dir_in(&logs), adapters)
+    let mut said = sweep(&dir_in(&logs), adapters);
+    said.insert(0, "OpenCode sessions from versions before 0.5.1 may not have sweep records and can remain unfinished. Inspect with opencode session list; delete a specific session with opencode session delete <id>.".to_owned());
+    said
 }
 
 /// Delete the session of every record no running turn holds. Returns what to tell the person:
@@ -243,13 +245,24 @@ mod tests {
         assert_eq!(records(&dir), 0);
     }
 
+    #[test]
+    fn sweep_reports_untracked_legacy_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let (adapters, asked) = adapters(false);
+        let messages = sweep_at_startup(dir.path(), &adapters);
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].contains("opencode session list"));
+        assert!(messages[0].contains("opencode session delete <id>"));
+        assert!(asked.lock().unwrap_or_else(PoisonError::into_inner).is_empty());
+    }
+
     /// The desktop app's start-up sweep finds the records under its config folder's logs and
-    /// deletes what the previous process left behind; with no folder it says nothing.
+    /// deletes what the previous process left behind.
     #[test]
     fn a_startup_sweep_deletes_leftovers_in_the_config_folder() {
         let d = tempfile::tempdir().unwrap();
         let (a, asked) = adapters(false);
-        assert!(sweep_at_startup(d.path(), &a).is_empty(), "nothing there yet");
+        assert_eq!(sweep_at_startup(d.path(), &a).len(), 1);
         let records_dir = dir_in(&crate::failure_log::dir_in(d.path()));
         drop(Held::record(&records_dir, &Entry::new("test-sweep", "agent-cli", None, "ses_startup")).unwrap());
         // A sweep can find the record still locked while another test's child runs, and count no
@@ -257,13 +270,13 @@ mod tests {
         let mut said = Vec::new();
         for _ in 0..100 {
             said = sweep_at_startup(d.path(), &a);
-            if !said.is_empty() {
+            if said.len() > 1 {
                 break;
             }
             assert_eq!(records(&records_dir), 1, "kept for the next sweep");
         }
         assert_eq!(*asked.lock().unwrap_or_else(PoisonError::into_inner), [("agent-cli".into(), "ses_startup".into(), None)]);
-        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said.len(), 2, "{said:?}");
         assert_eq!(records(&records_dir), 0);
     }
 
@@ -275,7 +288,7 @@ mod tests {
         let records_dir = dir_in(&crate::failure_log::dir_in(d.path()));
         drop(Held::record(&records_dir, &Entry::new("test-sweep", "agent-cli", None, "ses_stuck_startup")).unwrap());
         for _ in 0..100 {
-            if sweep_at_startup(d.path(), &a).is_empty() {
+            if sweep_at_startup(d.path(), &a).len() == 1 {
                 let asked = asked.lock().unwrap_or_else(PoisonError::into_inner);
                 if asked.len() == 1 {
                     break;

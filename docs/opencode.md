@@ -140,6 +140,10 @@ Anything ends; if Craft Anything is killed mid-turn, the desktop app sweeps the 
 starts, and the next agent turn or `craft-anything-cli uninstall` does too. A delete that
 keeps failing is given up after three tries, with the command to run by hand.
 
+The sweep can only find sessions recorded by Craft Anything. OpenCode sessions left by versions
+before 0.5.1 may have no record and can remain unfinished. Review them with `opencode session
+list`; remove only a session you recognize with `opencode session delete <id>`.
+
 Model discovery uses `opencode api model.list --param location[directory]=...` (the V2
 `GET /api/model` operation). This keeps credentials and configuration resolution inside OpenCode.
 Global `--server` and `--standalone` arguments are shared with discovery. Without a `--server`,
