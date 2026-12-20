@@ -214,6 +214,47 @@ mod tests {
     }
 
     #[test]
+    fn enum_controls_are_named_by_their_schema_fields() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let form = fields(&json!({
+            "type": "object",
+            "properties": {
+                "first": {"type": "string", "enum": ["fast", "deep"]},
+                "second": {"type": "string", "enum": ["fast", "deep"]}
+            }
+        }));
+        for (initial, displayed) in [("fast", "fast"), ("", "—")] {
+            let values = BTreeMap::from([("first".into(), initial.to_owned()), ("second".into(), initial.to_owned())]);
+            let form = form.clone();
+            let mut fonts = false;
+            let mut harness = Harness::builder().build_ui_state(
+                move |ui, values| {
+                    if !std::mem::replace(&mut fonts, true) {
+                        theme::install_fonts(ui.ctx());
+                        ui.ctx().request_repaint();
+                        return;
+                    }
+                    show(ui, &form, values);
+                },
+                values,
+            );
+            harness.run_steps(3);
+            for field in ["first", "second"] {
+                let node = harness.get_by_role_and_label(Role::ComboBox, field);
+                assert_eq!(node.value().as_deref(), Some(displayed));
+            }
+            harness.get_by_role_and_label(Role::ComboBox, "first").focus();
+            harness.run_steps(3);
+            assert!(harness.get_by_role_and_label(Role::ComboBox, "first").is_focused());
+            harness.key_press(egui::Key::Tab);
+            harness.run_steps(3);
+            assert!(harness.get_by_role_and_label(Role::ComboBox, "second").is_focused());
+        }
+    }
+
+    #[test]
     fn fields_and_values_follow_the_schema() {
         let f = fields(&schema());
         assert_eq!(f[0].name, "path");
