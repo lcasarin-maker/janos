@@ -3271,7 +3271,7 @@ Owner: open · Status: in progress
 Owner: open · Status: in progress
 - [x] Read Python 3.14 marshal TYPE_SLICE (`:`) as a non-sequence value (`Value::Other`) instead of a 3-element sequence, so slice constants are no longer mistaken for tuples.
       — claimed: Chr0mium24, branch bugfix/r3.12-python-3-14-slices-type-slice-are-exposed-as
-- [ ] Read released Python 3.15 bytecode and its marshal frozen-dictionary constants,
+- [x] Read released Python 3.15 bytecode and its marshal frozen-dictionary constants,
       preserving the pre-release boundary and bounded code inventory (#2365).
       — claimed: Afloat16, branch feature/r3.12-python315-bytecode
 - [x] Compare memory maximums, shared flags, memory address widths, and table maximums in WebAssembly imports and exports.
@@ -3279,7 +3279,7 @@ Owner: open · Status: in progress
 - [ ] Match `**/` ignore rules without repeatedly scanning each remaining path suffix,
       preserving nested, escaped and negated rule behavior (#2364).
       — claimed: Afloat16, branch bugfix/r3.12-globstar-path-scan
-- [ ] Move an owned keyed archive's object table into the archive and NIB readers without duplicating every parsed payload.
+- [x] Move an owned keyed archive's object table into the archive and NIB readers without duplicating every parsed payload.
       — claimed: Afloat16, branch bugfix/r3.12-keyed-archive-object-copy, issue [#2366](https://github.com/storytold/craft-anything/issues/2366)
 - [x] Keep source-to-bundle comparisons uncertain when source-map inventories are truncated, preserving positive matches and reporting partial tool evidence.
       — claimed: Afloat16, branch bugfix/r3.12-source-map-comparison-uncertainty-20261111
@@ -4436,7 +4436,7 @@ Owner: open · Status: in progress
       summary reports the cut lengths as totals; report complete counts, mark `rows_capped`, and add
       partial coverage.
       — claimed: AlexJoaquimPereira, branch bugfix/r3.12-compare-row-totals
-- [ ] `app_graphs_compare` and `js_exports_compare` drop the loaded graph's analysis limitations
+- [x] `app_graphs_compare` and `js_exports_compare` drop the loaded graph's analysis limitations
       (a malformed source map, a truncated inventory, dynamic IPC names), so a comparison reads as
       complete when a side was partial; carry each side's limitations into the comparison evidence
       with left/right labels.
