@@ -75,3 +75,16 @@ Las PR amplias #416 y #503 siguen abiertas. El mantenedor incorporó sus objetiv
 | `JANOS-R2-12-322282D4D1CE` | [#503](https://github.com/storytold/craft-anything/pull/503) | Referencia a la propuesta de proveedores de activos, selección/modelos, límites, contabilidad, pruebas live y compatibilidad. |
 | `JANOS-R2-12-E311070C8180` | [#503](https://github.com/storytold/craft-anything/pull/503) | Referencia a la propuesta de proveedores de activos, selección/modelos, límites, contabilidad, pruebas live y compatibilidad. |
 | `JANOS-R2-4-1564B5910F3E` | [#2750](https://github.com/storytold/craft-anything/pull/2750) | PR abierta de alcance exacto: captura de la ventana de una aplicación Wayland mediante el portal de capturas. Referencia sin claim ni cierre local. |
+
+## 2026-12-20 · Quinta tanda
+
+Recibos verificados a las 06:51 UTC. El issue #3127 estaba `OPEN`, sin asignados y sin claim registrado.
+
+| Ficha local | Issue upstream | Alcance de correspondencia |
+|---|---|---|
+| `JANOS-R5-7-204385D8C691` | [#3127](https://github.com/storytold/craft-anything/issues/3127) | Propuesta de una prueba de rebuild en Windows con un pin Frozen todavía en ejecución. Su acreditación local queda pendiente. |
+
+| Ficha local | Contribución upstream | Alcance de correspondencia |
+|---|---|---|
+| `JANOS-R2-9-8CB3CB6B875C` | [Comentario en #847](https://github.com/storytold/craft-anything/issues/847#issuecomment-7882167376) | Paridad en macOS entre el menú Edit → Paste y el atajo de teclado cuando el portapapeles contiene sólo una imagen. Pendiente de comprobar en producto. |
+| `JANOS-R2-9-2CF34A199314` | [Comentario en #50](https://github.com/storytold/craft-anything/issues/50#issuecomment-7882167982) | Verificación residual de texto vietnamita con la fuente predeterminada y sin instalar un paquete adicional, dentro de R2.9. Pendiente de comprobación local. |
