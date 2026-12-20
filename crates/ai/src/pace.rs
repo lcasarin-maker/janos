@@ -181,6 +181,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn token_pacing_honours_tokens_per_minute_after_unwinding() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        struct Panics;
+        impl ChatModel for Panics {
+            fn turn(&mut self, _: &TurnRequest<'_>, _: &mut dyn FnMut(Delta), _: &Stop) -> Result<TurnResult, ToolError> {
+                panic!("abandoned model turn");
+            }
+            fn model(&self) -> String { "m".into() }
+        }
+
+        let req = TurnRequest { system: "", messages: &[], tools: &[], effort: Effort::Low, max_tokens: 4, tag: Default::default() };
+        let backend = "pace-token-abandoned-before-send";
+        NEXT.lock().unwrap_or_else(PoisonError::into_inner).insert(backend.into(), Instant::now() + Duration::from_secs(60));
+        let mut before = Paced { inner: Box::new(Refuses), backend: backend.into(), gap: Duration::from_secs(60), tokens_per_minute: Some(10) };
+        assert!(catch_unwind(AssertUnwindSafe(|| before.turn(&req, &mut |_| panic!("abandoned before sending"), &Stop::default()))).is_err());
+        assert!(TOKEN_USES.lock().unwrap_or_else(PoisonError::into_inner).get(backend).is_none_or(Vec::is_empty));
+
+        let backend = "pace-token-abandoned-after-send";
+        let mut after = Paced { inner: Box::new(Panics), backend: backend.into(), gap: Duration::ZERO, tokens_per_minute: Some(10) };
+        assert!(catch_unwind(AssertUnwindSafe(|| after.turn(&req, &mut |_| {}, &Stop::default()))).is_err());
+        let table = TOKEN_USES.lock().unwrap_or_else(PoisonError::into_inner);
+        let uses = &table[backend];
+        assert_eq!(uses.len(), 1);
+        assert!(uses[0].completed.is_some(), "an abandoned send must expire from the rolling window");
+        assert_eq!(uses[0].tokens, 4, "a sent request keeps its estimate when real usage is unknown");
+    }
+
     /// Send one request; what it said in the feed while it waited.
     fn ask(backend: &str, gap: Duration, stop: &Stop) -> Vec<String> {
         let mut paced = Paced { inner: Box::new(Refuses), backend: backend.into(), gap, tokens_per_minute: None };
