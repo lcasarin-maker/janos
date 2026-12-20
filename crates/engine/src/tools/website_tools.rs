@@ -718,13 +718,17 @@ fn web_page_states_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutpu
         let found = found.as_array().cloned().unwrap_or_default();
         // Preserve the full planned inventory even when a control cannot be opened or pictured.
         // A skipped homonym must still prevent an ambiguous label match between captures.
-        let mut states = found.iter().enumerate().map(|(n, c)| {
-            let mut row = json!({"index": n, "kind": c.get("kind"), "label": c.get("label"), "changed": [], "opened": false});
-            if let Some(id) = c.get("control_id").and_then(Value::as_str) {
-                row["control_id"] = json!(id);
-            }
-            row
-        }).collect::<Vec<_>>();
+        let mut states = found
+            .iter()
+            .enumerate()
+            .map(|(n, c)| {
+                let mut row = json!({"index": n, "kind": c.get("kind"), "label": c.get("label"), "changed": [], "opened": false});
+                if let Some(id) = c.get("control_id").and_then(Value::as_str) {
+                    row["control_id"] = json!(id);
+                }
+                row
+            })
+            .collect::<Vec<_>>();
         for (n, c) in found.iter().enumerate() {
             if dl.expired() {
                 break;

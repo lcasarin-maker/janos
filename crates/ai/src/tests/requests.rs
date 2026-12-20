@@ -466,12 +466,16 @@ fn token_pacing_honours_tokens_per_minute() {
         assert_eq!(result.usage.input_tokens + result.usage.output_tokens, 128, "actual usage must replace the estimate");
         let stop = Stop::default();
         let mut waited = false;
-        let result = second.model.turn(&req, &mut |delta| {
-            if matches!(delta, Delta::Status(message) if message.contains("tokens-per-minute")) {
-                waited = true;
-                stop.stop();
-            }
-        }, &stop);
+        let result = second.model.turn(
+            &req,
+            &mut |delta| {
+                if matches!(delta, Delta::Status(message) if message.contains("tokens-per-minute")) {
+                    waited = true;
+                    stop.stop();
+                }
+            },
+            &stop,
+        );
         assert!(waited, "the next conversation must wait for the shared token budget");
         assert_eq!(result.unwrap_err().code, ToolError::cancelled().code);
         assert_eq!(seen.lock().unwrap().len(), 1, "cancellation while waiting sends no second request");

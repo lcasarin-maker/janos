@@ -746,9 +746,7 @@ pub fn pair_states<'a>(original: &'a Value, built: &'a Value) -> Vec<(&'a Value,
     fn identity(s: &Value) -> Option<&str> {
         s.get("control_id").and_then(Value::as_str).filter(|id| !id.is_empty())
     }
-    let label = |s: &Value| {
-        s.get("label").and_then(Value::as_str).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
-    };
+    let label = |s: &Value| s.get("label").and_then(Value::as_str).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     let pictured = |v: &'a Value| rows(v).filter(|s| s.get("file").is_some());
     let stable = |o: &&Value| {
         let id = identity(o)?;
@@ -765,10 +763,7 @@ pub fn pair_states<'a>(original: &'a Value, built: &'a Value) -> Vec<(&'a Value,
         if b.is_some() {
             continue;
         }
-        let matches = |a: &Value, b: &Value| {
-            kind(a) == kind(b) && label(a) == label(b)
-                && !matches!((identity(a), identity(b)), (Some(a), Some(b)) if a != b)
-        };
+        let matches = |a: &Value, b: &Value| kind(a) == kind(b) && label(a) == label(b) && !matches!((identity(a), identity(b)), (Some(a), Some(b)) if a != b);
         let mut candidates = remaining.iter().copied().filter(|candidate| matches(o, candidate));
         if let Some(candidate) = candidates.next()
             && candidate.get("file").is_some()

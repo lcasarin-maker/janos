@@ -49,13 +49,7 @@ impl Drop for Reservation<'_> {
 
 /// Wait for a token budget shared by all models using the backend name. The estimate is reserved
 /// before releasing the lock, so two conversations cannot spend the same remaining budget.
-fn reserve_tokens<'a>(
-    backend: &'a str,
-    estimate: u64,
-    limit: u64,
-    on_delta: &mut dyn FnMut(Delta),
-    stop: &Stop,
-) -> Result<Reservation<'a>, ToolError> {
+fn reserve_tokens<'a>(backend: &'a str, estimate: u64, limit: u64, on_delta: &mut dyn FnMut(Delta), stop: &Stop) -> Result<Reservation<'a>, ToolError> {
     let mut held = None;
     loop {
         if stop.is_stopped() {
@@ -89,8 +83,8 @@ fn finish_tokens(backend: &str, id: u64, result: Option<&TurnResult>, sent: bool
     } else if let Some(entry) = uses.iter_mut().find(|entry| entry.id == id) {
         if let Some(result) = result {
             let usage = result.usage;
-            let reported = usage.input_tokens.saturating_add(usage.output_tokens)
-                .saturating_add(usage.cache_read_tokens).saturating_add(usage.cache_write_tokens);
+            let reported =
+                usage.input_tokens.saturating_add(usage.output_tokens).saturating_add(usage.cache_read_tokens).saturating_add(usage.cache_write_tokens);
             if reported > 0 {
                 entry.tokens = reported;
             }
@@ -126,11 +120,11 @@ impl ChatModel for Paced {
         // Reserve tokens before booking the request's start. Otherwise requests held by the token
         // budget can run together after their previously booked request slots have passed.
         let reservation = if let Some(limit) = self.tokens_per_minute {
-            let input = crate::context::estimate_tokens(req.messages)
-                .saturating_add(crate::context::estimate_overhead(req.system, req.tools));
+            let input = crate::context::estimate_tokens(req.messages).saturating_add(crate::context::estimate_overhead(req.system, req.tools));
             if input > limit {
                 return Err(ToolError::invalid(format!(
-                    "The estimated input uses {input} tokens, above {}'s tokens-per-minute budget of {limit}.", self.backend
+                    "The estimated input uses {input} tokens, above {}'s tokens-per-minute budget of {limit}.",
+                    self.backend
                 )));
             }
             // The requested output ceiling can exceed the minute's budget. Reserve the entire
@@ -215,7 +209,9 @@ mod tests {
             fn turn(&mut self, _: &TurnRequest<'_>, _: &mut dyn FnMut(Delta), _: &Stop) -> Result<TurnResult, ToolError> {
                 panic!("abandoned model turn");
             }
-            fn model(&self) -> String { "m".into() }
+            fn model(&self) -> String {
+                "m".into()
+            }
         }
 
         let req = TurnRequest { system: "", messages: &[], tools: &[], effort: Effort::Low, max_tokens: 4, tag: Default::default() };
@@ -239,9 +235,10 @@ mod tests {
     fn token_pacing_honours_tokens_per_minute_after_expiring_usage() {
         let backend = "pace-token-expired-usage";
         let now = Instant::now();
-        TOKEN_USES.lock().unwrap_or_else(PoisonError::into_inner).insert(backend.into(), vec![
-            TokenUse { id: TOKEN_ID.fetch_add(1, Ordering::Relaxed), tokens: 128, completed: Some(now) },
-        ]);
+        TOKEN_USES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(backend.into(), vec![TokenUse { id: TOKEN_ID.fetch_add(1, Ordering::Relaxed), tokens: 128, completed: Some(now) }]);
         let stop = Stop::default();
         let held = reserve_tokens(backend, 1, 127, &mut |_| stop.stop(), &stop);
         assert!(held.is_err(), "usage above the budget must hold even a tiny request");

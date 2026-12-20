@@ -1235,8 +1235,11 @@ pub(crate) fn key_controls(app: &mut CraftApp, ui: &mut Ui, d: &Detected, card: 
     };
     let environment = crate::detect_tabs::uses_environment_picker(d);
     let environment_key = environment && key.is_empty();
-    let ask = (model_pick::key_looks_real(&key) || environment_key)
-        .then(|| Ask { kind: d.suggestion.kind, base_url: d.suggestion.base_url.clone(), key: key.clone() });
+    let ask = (model_pick::key_looks_real(&key) || environment_key).then(|| Ask {
+        kind: d.suggestion.kind,
+        base_url: d.suggestion.base_url.clone(),
+        key: key.clone(),
+    });
     let listing = ask.is_some();
     let slot = Slot::Card(name.clone());
     model_pick::drive(app, ui, &slot, ask, &d.suggestion.model, model_pick::Start::Chat);
@@ -1245,17 +1248,9 @@ pub(crate) fn key_controls(app: &mut CraftApp, ui: &mut Ui, d: &Detected, card: 
     let height = widgets::control_height();
     // Keep the model picker and button centred; stack them if a narrow card cannot fit both.
     let size = theme::ControlSize::Medium;
-    let button = if environment_key {
-        if card.first_run { "Use this" } else { "Add" }
-    } else {
-        card.connect
-    };
+    let button = if environment_key { if card.first_run { "Use this" } else { "Add" } } else { card.connect };
     let choice = model_pick::choice_mut(app, &slot);
-    let can_connect = if environment {
-        listing && !choice.loading() && !choice.chosen().is_empty()
-    } else {
-        !key.is_empty()
-    };
+    let can_connect = if environment { listing && !choice.loading() && !choice.chosen().is_empty() } else { !key.is_empty() };
     let button_width = widgets::label_galley(ui, &tr(button), size.text(), Tokens::get(ui.ctx()).text).size().x + 2.0 * size.pad_x();
     let gap = ui.spacing().item_spacing.x;
     let narrow = listing && ui.available_width() < button_width + gap + 80.0;
