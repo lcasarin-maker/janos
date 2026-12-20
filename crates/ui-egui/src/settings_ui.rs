@@ -2838,6 +2838,52 @@ mod model_options_tests {
         assert_eq!(app.model_tuning["Copilot test"].error, None);
     }
 
+    #[test]
+    fn openrouter_environment_key_opens_model_picker() {
+        use craft_anything_ai::{BackendConfig, BackendKind, Detected};
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Experienced, true));
+        let d = Detected {
+            suggestion: BackendConfig {
+                name: "OpenRouter".into(),
+                kind: BackendKind::Openrouter,
+                model: "fixture/default".into(),
+                base_url: None,
+                ssh_host: None,
+                enabled: true,
+            },
+            reason: "Environment key detected".into(),
+            needs_key: false,
+        };
+        // Seed the answer for this request without making a listing request or reading a key.
+        let ask = Ask { kind: d.suggestion.kind, base_url: None, key: String::new() };
+        let mut choice = model_pick::ModelChoice::default();
+        choice.step(0.0, Some(ask.clone()));
+        choice.step(1.0, Some(ask));
+        choice.apply(Ok(vec!["fixture/default".into(), "fixture/selected".into()]));
+        choice.picked = "fixture/selected".into();
+        app.card_models.insert(d.suggestion.name.clone(), choice);
+        app.backends.clear();
+        app.detected = Some(vec![d]);
+        let mut ready = false;
+        let mut h = Harness::builder().with_size(egui::vec2(720.0, 900.0)).build_ui_state(
+            move |ui, app: &mut CraftApp| {
+                if !ready {
+                    CraftApp::setup_context(ui.ctx());
+                    ready = true;
+                    return;
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| ai(app, ui));
+            },
+            app,
+        );
+        h.run_steps(3);
+        assert!(h.query_by_label("Model").is_some(), "a detected environment key still needs a model picker");
+        assert_eq!(h.state().card_models["OpenRouter"].chosen(), "fixture/selected");
+        assert!(h.state().jobs.list.is_empty(), "the fixture supplied the model list");
+    }
+
     /// #1358: an API provider detected from an environment variable still offers a labelled key
     /// field and distinct button in Settings → AI so a person can paste a different key instead of
     /// using the environment's, while local servers and harnesses do not show a key field.
