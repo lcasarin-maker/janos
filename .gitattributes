@@ -5,3 +5,8 @@
 *.ico binary
 *.icns binary
 *.ttf binary
+
+# Third-party dependencies vendored with documented local patches.
+vendor/egui-wgpu/** linguist-vendored
+vendor/wgpu-hal/** linguist-vendored
+vendor/winit/** linguist-vendored
