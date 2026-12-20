@@ -44,3 +44,14 @@ e6b561895d9b8fdb976a621dd7362a92a7372375
 ```
 
 Los blobs de `openai.rs` y árboles completos del crate AI coinciden. El diff entre ambas revisiones se limita a UI, documentación y fichas/evidencias; no hay cambios en los insumos de compilación de AI. El cierre aporta sólo documentación. Una integración posterior con cambios materiales en AI reconfirmará la misma prueba en su suite agrupada.
+
+## Reconfirmación sobre el producto del lote siguiente
+
+Candidato `5a5991d9ba484ef139642d603a55afbb4ff9acb0`, prueba nombrada en `/tmp/janos-wave-green-reconciled-20261220.log:453`:
+
+```text
+test openai::tests::early_stream_end_is_reported_with_remediation ... ok
+test result: ok. 969 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 84.63s
+```
+
+AI 985 PASS, 4 ignored, sin fallos. Se conserva el antecedente anterior y se confirma el cambio absorbido en el nuevo candidato. Véase [comandos y hashes de la validación agrupada](../JANOS-R5-7-B44DD35CB357/batch-validation.md).

@@ -791,7 +791,7 @@ been run live.
       — PR #1841; claimed: rudycelekli, branch feature/r5.4-request-rate-setting
 - [x] Say in the feed when a build is waiting for its turn (#668)
       — claimed: justinjohn0306, branch feature/r5.4-say-when-a-request-waits
-- [ ] A tokens-per-minute limit isn't covered by the request pacing (#668)
+- [x] A tokens-per-minute limit isn't covered by the request pacing (#668)
 - [x] Show the request rate of an API backend and where the time of each request goes: a title bar
       label, a list of recent requests, records in the project journal and `project_ai_requests_show`.
       It measures only (`project_ai_requests_show` reads a project's records; tests against
@@ -830,7 +830,7 @@ been run live.
       its models load from its model list, a custom model or alias can be typed, and Test checks it
       before adding; key cards pick their model from the service's list instead of a fixed one, and
       each added AI has a Test button (claimed: ghzgod, branch feature/r5.4-endpoint-models)
-- [ ] An OpenRouter card that is ready because `OPENROUTER_API_KEY` is set adds the default model
+- [x] An OpenRouter card that is ready because `OPENROUTER_API_KEY` is set adds the default model
       with no picker; offer the service's model list there too, read with the environment key
       (found in review of #845; the saved row's Change… picks one after adding)
 - [x] Pictures from your own ComfyUI server: pick it as the picture model, give its address, pick a
@@ -1101,7 +1101,7 @@ yet, and the quick start is how every new person begins.
       instantiating crate kept, and calls are compared the same way: the same two `cargo` builds
       now pair 14,036 (13,356 by name), with masked-bytes pairs down from 888 to 233
       — claimed: chordpli, branch bugfix/r5.7-rust-hash-free-names
-- [ ] After that, 1,347 of the 1,630 name groups left ambiguous hold one symbol at several
+- [x] After that, 1,347 of the 1,630 name groups left ambiguous hold one symbol at several
       addresses in one build (a local copy per codegen unit): pair copies whose bytes agree, or
       say they're copies. `hex_encode` → `_git_oid_tostr` is now a low-confidence structure pair
       (the new build inlined `hex_encode`)
@@ -2003,7 +2003,7 @@ Owner: open · Status: in progress
       missing original-language evidence cannot turn it off. A matching declaration does not
       show that the words were translated
       — claimed: Afloat16, branch feature/r2.7-requested-website-language-20261120
-- [ ] Pair translated opened menu and pop-up states without assuming their labels are unchanged:
+- [x] Pair translated opened menu and pop-up states without assuming their labels are unchanged:
       `pair_states` currently requires the original label even when the page language was
       explicitly changed. Preserve evidence of which control opened; do not pair by guesswork.
 
@@ -2813,7 +2813,7 @@ Gaps found while using the app for real projects.
       anything again, and "Ask about this" on a record attaches it to the next chat message, so the
       AI reads it with `core_evidence_browse` and looks further (#57)
       - claimed: ilijachrchev, branch feature/57-browse-deep-findings
-- [ ] Ask about one row inside a saved record (one function of a saved functions list, one
+- [x] Ask about one row inside a saved record (one function of a saved functions list, one
       string), not only the whole record (#57)
 - [x] The local builder's core tool list (`LOCAL_BUILDER_CORE`, `crates/ai/src/agent.rs`) names
       `rebuild_words`, `assets_spent` and `assets_note`, which are functions, not tools. Drop them,
@@ -2840,7 +2840,7 @@ to the project next.
       free loopback port of its own until it's closed; a served pin isn't removed
       (`a_pinned_website_is_served_from_its_copy_on_a_port_of_its_own`)
       — in PR #2239
-- [ ] A pinned website keeps one address: each open takes a free port, so what the browser keeps
+- [x] A pinned website keeps one address: each open takes a free port, so what the browser keeps
       for a site (its storage, a sign-in) doesn't carry over to the next time it's opened
 - [ ] A pin started before the app restarted shows as running (keep its process id and start
       time in the pin, and check both), and can be stopped
