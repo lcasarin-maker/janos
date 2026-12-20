@@ -64,7 +64,8 @@ pub fn pictured_states(ws: &Workspace) -> Result<Vec<String>, ToolError> {
         out.extend(v.get("states").and_then(Value::as_array).into_iter().flatten().filter_map(|s| {
             let file = s.get("file").and_then(Value::as_str)?;
             let label = s.get("label").and_then(Value::as_str).filter(|l| !l.is_empty()).unwrap_or("a control");
-            Some(format!("{dir}/{file} ({label}, {}{width})", s.get("kind").and_then(Value::as_str).unwrap_or("menu")))
+            let identity = s.get("control_id").and_then(Value::as_str).map(|id| format!(", control identity {}", json!(id))).unwrap_or_default();
+            Some(format!("{dir}/{file} ({label}, {}{width}{identity})", s.get("kind").and_then(Value::as_str).unwrap_or("menu")))
         }));
     }
     Ok(out)
@@ -259,7 +260,7 @@ impl TargetKind for WebsiteKind {
         });
         if !states.is_empty() {
             out.push(format!(
-                "Its menus, pop-ups and tabs were opened one at a time and photographed in capture/ (on a computer, and on a phone where its controls differ, such as a menu button): {}. Make them open and look the same way at each width.",
+                "Its menus, pop-ups and tabs were opened one at a time and photographed in capture/ (on a computer, and on a phone where its controls differ, such as a menu button): {}. Make them open and look the same way at each width. Where a pictured control has a recorded DOM id (control identity starting with id:), preserve that id on its counterpart even when translating its label.",
                 states.join(", ")
             ));
         }
@@ -738,7 +739,7 @@ fn block_diffs(original: &Value, built: &Value) -> Vec<String> {
 /// Pair pictured states by a unique shared control identity, falling back to kind and label
 /// for older captures. A translated label alone cannot establish the identity of its control.
 pub fn pair_states<'a>(original: &'a Value, built: &'a Value) -> Vec<(&'a Value, Option<&'a Value>)> {
-    let rows = |v: &'a Value| v.get("states").and_then(Value::as_array).into_iter().flatten().filter(|s| s.get("file").is_some());
+    let rows = |v: &'a Value| v.get("states").and_then(Value::as_array).into_iter().flatten();
     fn kind(s: &Value) -> &str {
         s.get("kind").and_then(Value::as_str).unwrap_or_default()
     }
@@ -748,24 +749,36 @@ pub fn pair_states<'a>(original: &'a Value, built: &'a Value) -> Vec<(&'a Value,
     let label = |s: &Value| {
         s.get("label").and_then(Value::as_str).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
     };
-    rows(original)
-        .map(|o| {
-            let stable = identity(o).and_then(|id| {
-                let matches = |s: &&Value| identity(s) == Some(id);
-                if rows(original).filter(matches).count() != 1 || rows(built).filter(matches).count() != 1 {
-                    return None;
-                }
-                rows(built).find(|b| identity(b) == Some(id) && kind(b) == kind(o))
-            });
-            let paired = stable.or_else(|| {
-                rows(built).find(|b| {
-                    kind(b) == kind(o) && label(b) == label(o)
-                        && !matches!((identity(o), identity(b)), (Some(a), Some(b)) if a != b)
-                })
-            });
-            (o, paired)
-        })
-        .collect()
+    let pictured = |v: &'a Value| rows(v).filter(|s| s.get("file").is_some());
+    let stable = |o: &&Value| {
+        let id = identity(o)?;
+        let matches = |s: &&Value| identity(s) == Some(id);
+        if rows(original).filter(matches).count() != 1 || rows(built).filter(matches).count() != 1 {
+            return None;
+        }
+        pictured(built).find(|b| identity(b) == Some(id) && kind(b) == kind(o))
+    };
+    let mut pairs: Vec<_> = pictured(original).map(|o| (o, stable(&o))).collect();
+    let unmatched: Vec<_> = pairs.iter().filter(|(_, b)| b.is_none()).map(|(o, _)| *o).collect();
+    let remaining: Vec<_> = pictured(built).filter(|b| !pairs.iter().any(|(_, paired)| paired.is_some_and(|p| std::ptr::eq(p, *b)))).collect();
+    for (o, b) in &mut pairs {
+        if b.is_some() {
+            continue;
+        }
+        let matches = |s: &&Value| {
+            kind(s) == kind(o) && label(s) == label(o)
+                && !matches!((identity(s), identity(o)), (Some(a), Some(b)) if a != b)
+        };
+        if unmatched.iter().copied().filter(matches).count() == 1 {
+            let mut candidates = remaining.iter().copied().filter(matches);
+            if let Some(candidate) = candidates.next()
+                && candidates.next().is_none()
+            {
+                *b = Some(candidate);
+            }
+        }
+    }
+    pairs
 }
 
 /// The study used a saved profile and detected no password page (`capture.json`'s typed
