@@ -2025,6 +2025,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn local_prompt_over_context_is_refused_before_request() {
+        let host = Arc::new(FakeHost { calls: Mutex::default(), journal: Mutex::default() });
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let model = Windowed {
+            inner: Scripted {
+                turns: VecDeque::from([turn(vec![Block::Text { text: "unexpected request".into() }], StopReason::EndTurn)]),
+                seen: seen.clone(),
+            },
+            asks: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
+            window: Some(8192),
+        };
+        let slot = ModelSlot {
+            name: "Local".into(),
+            model: Box::new(model),
+            local: true,
+            effort: None,
+            max_turns: 3,
+            context_tokens: 0,
+            tools: Default::default(),
+        };
+        let mut conversation = ApiConversation::start(host, vec![slot], LoopConfig::default()).unwrap();
+        conversation.send(&"large prompt ".repeat(8192));
+        let events = drain_until_done(&mut conversation, |_, _| {});
+        assert!(seen.lock().unwrap().is_empty(), "an oversized prompt must never be sent");
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::Error { message, .. } if message.contains("8192") && message.contains("context"))));
+    }
+
+    #[test]
     fn a_server_is_asked_for_its_window_until_it_names_one() {
         for (window, asks) in [(Some(65_536), 2), (None, WINDOW_ASKS as usize)] {
             let host = Arc::new(FakeHost { calls: Mutex::default(), journal: Mutex::default() });
