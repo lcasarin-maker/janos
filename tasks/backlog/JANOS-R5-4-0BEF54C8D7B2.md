@@ -27,6 +27,6 @@ pace.rs y BackendOptions solo muestran requests_per_minute; no TPM.
 
 ## Criterio de cierre
 
-Limitar tokens en ventana de minuto con reserva/medición y respetar cancelación.
+Limitar el ritmo de tokens estimados y medidos en una ventana de minuto mediante reserva y conciliación, respetando cancelación y abandono de turnos. Un techo de salida mayor al presupuesto reserva la ventana completa; la medición real puede excederla y demora solicitudes posteriores hasta que expire ese uso. El ritmo no modifica el techo de salida del proveedor.
 
 La prueba focal propuesta debe existir y fallar en la base antes de acreditar el candidato.

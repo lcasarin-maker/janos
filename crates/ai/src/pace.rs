@@ -56,11 +56,6 @@ fn reserve_tokens<'a>(
     on_delta: &mut dyn FnMut(Delta),
     stop: &Stop,
 ) -> Result<Reservation<'a>, ToolError> {
-    if estimate > limit {
-        return Err(ToolError::invalid(format!(
-            "The estimated request uses {estimate} tokens, above {backend}'s tokens-per-minute limit of {limit}."
-        )));
-    }
     let mut held = None;
     loop {
         if stop.is_stopped() {
@@ -131,9 +126,16 @@ impl ChatModel for Paced {
         // Reserve tokens before booking the request's start. Otherwise requests held by the token
         // budget can run together after their previously booked request slots have passed.
         let reservation = if let Some(limit) = self.tokens_per_minute {
-            let estimate = crate::context::estimate_tokens(req.messages)
-                .saturating_add(crate::context::estimate_overhead(req.system, req.tools))
-                .saturating_add(u64::from(req.max_tokens)).max(1);
+            let input = crate::context::estimate_tokens(req.messages)
+                .saturating_add(crate::context::estimate_overhead(req.system, req.tools));
+            if input > limit {
+                return Err(ToolError::invalid(format!(
+                    "The estimated input uses {input} tokens, above {}'s tokens-per-minute budget of {limit}.", self.backend
+                )));
+            }
+            // The requested output ceiling can exceed the minute's budget. Reserve the entire
+            // window in that case, then account for actual usage without changing the request.
+            let estimate = input.saturating_add(u64::from(req.max_tokens)).max(1).min(limit);
             Some(reserve_tokens(&self.backend, estimate, limit, on_delta, stop)?)
         } else {
             None
