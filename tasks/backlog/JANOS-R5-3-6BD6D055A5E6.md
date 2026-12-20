@@ -8,7 +8,7 @@ efecto: "codigo"
 tipo_tarea: "desarrollo_normal"
 madurez: "idea"
 depende_de: []
-close_check: {"cmd": "echo COULD_NOT_RUN: criterio ejecutable pendiente; exit 2", "expect": "exit_zero"}
+close_check: {"cmd": "echo COULD_NOT_RUN: Falta el log histórico que identifica la ruta que produjo 41 intentos; las pruebas existentes no demuestran ese nexo.; exit 2", "expect": "exit_zero"}
 owns: ["crates/ai/src/rebuild/mod.rs", "crates/ai/src/rebuild/stall_tests.rs", "tasks/backlog/JANOS-R5-3-6BD6D055A5E6.md"]
 roadmap_group: "R5.3"
 roadmap_line: 454
@@ -23,10 +23,10 @@ triage: "unclear"
 
 ## Triaje
 
-Hay pruebas de límites persistentes/reintentos en crates/ai/src/rebuild/stall_tests.rs; no identifican por sí solas los 41 intentos de 0.2.0.
+Falta el log histórico que identifica la ruta que produjo 41 intentos; las pruebas existentes no demuestran ese nexo.
 
 ## Criterio de cierre
 
-Reconciliar log histórico y demostrar que camino que produjo 41 no puede repetir hoy.
+No safe positive test command yet: present retry tests cover current policies but do not tie the 41 attempts at ~38 s to a current path. First recover/reconcile the historical trace and identify the repeating caller; then add a discriminating regression asserting the caller cannot produce attempt 4+ (and preserve positive behavior for the allowed retries).
 
 Falta acreditar un comando de cierre. Conserva la ficha abierta hasta contar con la evidencia requerida.

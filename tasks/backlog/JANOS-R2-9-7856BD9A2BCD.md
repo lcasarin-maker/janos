@@ -6,9 +6,9 @@ status: "open"
 severity: "P2"
 efecto: "codigo"
 tipo_tarea: "desarrollo_normal"
-madurez: "idea"
+madurez: "lista"
 depende_de: []
-close_check: {"cmd": "echo COULD_NOT_RUN: criterio ejecutable pendiente; exit 2", "expect": "exit_zero"}
+close_check: {"cmd": "set -o pipefail; (out=$(cargo +stable test --offline -p craft-anything-ai retry_after_stopped_turn_keeps_requested_stack -- --nocapture 2>&1); rc=$?; printf \"%s\\n\" \"$out\"; [ \"$rc\" -eq 0 ] && printf \"%s\\n\" \"$out\" | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\")", "expect": "exit_zero"}
 owns: ["crates/ai/src/rebuild/mod.rs", "crates/ai/src/rebuild/stacks.rs", "crates/ai/src/rebuild/tests.rs", "tasks/backlog/JANOS-R2-9-7856BD9A2BCD.md"]
 roadmap_group: "R2.9"
 roadmap_line: 2711
@@ -27,6 +27,10 @@ Reintento sin mensaje tras cambio de stack y turno interrumpido es simulable.
 
 ## Criterio de cierre
 
-Fixture cambio de stack, interrupción y retry conserva stack solicitado o deducido de archivos.
+Tras detenerse o fallar un turno, reintentar sin mensaje conserva el stack solicitado, o lo infiere de los archivos existentes.
 
-Falta acreditar un comando de cierre. Conserva la ficha abierta hasta contar con la evidencia requerida.
+## Prueba focal propuesta
+
+Solicitar stack diferente, interrumpir o fallar el turno y reintentar sin mensaje; verificar stack y comandos del nuevo intento.
+
+Las pruebas indicadas en `close_check` aún deben implementarse. El comando falla si no se ejecuta al menos una prueba para cada filtro. Registra el rojo conductual en la base y el verde del candidato.

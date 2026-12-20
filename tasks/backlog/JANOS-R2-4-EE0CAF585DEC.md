@@ -8,7 +8,7 @@ efecto: "codigo"
 tipo_tarea: "desarrollo_normal"
 madurez: "idea"
 depende_de: []
-close_check: {"cmd": "echo COULD_NOT_RUN: criterio ejecutable pendiente; exit 2", "expect": "exit_zero"}
+close_check: {"cmd": "echo COULD_NOT_RUN: Falta decidir contrato AT-SPI y cobertura en Linux; el roadmap sólo nombra la capacidad.; exit 2", "expect": "exit_zero"}
 owns: ["tasks/backlog/JANOS-R2-4-EE0CAF585DEC.md"]
 roadmap_group: "R2.4"
 roadmap_line: 1862
@@ -23,10 +23,10 @@ triage: "unclear"
 
 ## Triaje
 
-Definir contrato AT-SPI y evidencia de accesibilidad en sesión gráfica Linux; el roadmap no fija forma ni cobertura.
+Falta decidir contrato AT-SPI y cobertura en Linux; el roadmap sólo nombra la capacidad.
 
 ## Criterio de cierre
 
-Definir contrato AT-SPI y evidencia de accesibilidad en sesión gráfica Linux; el roadmap no fija forma ni cobertura.
+Define the Linux AT-SPI contract, supported roles/properties, session assumptions, and deterministic positive evidence before code paths or a command can be named.
 
 Falta acreditar un comando de cierre. Conserva la ficha abierta hasta contar con la evidencia requerida.

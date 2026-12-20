@@ -6,9 +6,9 @@ status: "open"
 severity: "P2"
 efecto: "codigo"
 tipo_tarea: "delicado"
-madurez: "idea"
+madurez: "lista"
 depende_de: []
-close_check: {"cmd": "echo COULD_NOT_RUN: criterio ejecutable pendiente; exit 2", "expect": "exit_zero"}
+close_check: {"cmd": "set -o pipefail; (out=$(cargo +stable test --offline -p craft-anything-engine standin_check_restarts_only_app_standins -- --nocapture 2>&1); rc=$?; printf \"%s\\n\" \"$out\"; [ \"$rc\" -eq 0 ] && printf \"%s\\n\" \"$out\" | grep -Eq \"test result: ok[.] [1-9][0-9]* passed\")", "expect": "exit_zero"}
 owns: ["crates/ai/src/rebuild/stand_in.rs", "crates/engine/src/tools/standin_tools.rs", "crates/platform/src/standin_server.rs", "tasks/backlog/JANOS-R3-11-6B37FC0E12E9.md"]
 roadmap_group: "R3.11"
 roadmap_line: 3036
@@ -27,6 +27,10 @@ Reinicio de replay entre build y check puede reproducirse con servidores locales
 
 ## Criterio de cierre
 
-Solicitudes del builder avanzan timeline y check inicia estado baseline sin alterar otro stand-in.
+Los requests de prueba del builder avanzan solo el timeline del stand-in arrancado por su MCP; al iniciar el check, cada stand-in iniciado por la app se reinicia al comienzo de la captura. Estado de otro stand-in/sesión permanece intacto; segundo request devuelve la respuesta inicial de nuevo.
 
-Falta acreditar un comando de cierre. Conserva la ficha abierta hasta contar con la evidencia requerida.
+## Prueba focal propuesta
+
+El comando de `close_check` exige salida satisfactoria y al menos una prueba pasada; si el filtro aún no existe, el cierre falla en la línea base hasta implementar la prueba focal descrita por el criterio.
+
+No se ejecutó Cargo en esta pasada.

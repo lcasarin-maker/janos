@@ -8,7 +8,7 @@ efecto: "codigo"
 tipo_tarea: "arquitectura_critica"
 madurez: "idea"
 depende_de: []
-close_check: {"cmd": "echo COULD_NOT_RUN: criterio ejecutable pendiente; exit 2", "expect": "exit_zero"}
+close_check: {"cmd": "echo COULD_NOT_RUN: Falta definir reglas separadas para seis semánticas del stand-in; no hay criterio único positivo.; exit 2", "expect": "exit_zero"}
 owns: ["crates/analysis/src/standin.rs", "crates/platform/src/standin_server.rs", "tasks/backlog/JANOS-R3-11-35AC95FBE6F1.md"]
 roadmap_group: "R3.11"
 roadmap_line: 3029
@@ -23,10 +23,10 @@ triage: "unclear"
 
 ## Triaje
 
-Agrupa numerosas limitaciones semánticas independientes; solución integral requiere especificar política reproducible.
+Falta definir reglas separadas para seis semánticas del stand-in; no hay criterio único positivo.
 
 ## Criterio de cierre
 
-Criterios separados para matching, timeline, rutas relacionadas, clientes, límites de respuestas y operaciones GraphQL.
+Split and specify independent matching, timeline, related-path propagation, multi-client isolation, response retention limit, and GraphQL operation semantics. Add positive fixtures for each chosen rule before integration.
 
 Falta acreditar un comando de cierre. Conserva la ficha abierta hasta contar con la evidencia requerida.

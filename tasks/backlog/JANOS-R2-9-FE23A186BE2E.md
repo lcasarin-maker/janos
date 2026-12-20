@@ -6,10 +6,10 @@ status: "open"
 severity: "P1"
 efecto: "codigo"
 tipo_tarea: "delicado"
-madurez: "idea"
+madurez: "lista"
 depende_de: []
-close_check: {"cmd": "echo COULD_NOT_RUN: criterio ejecutable pendiente; exit 2", "expect": "exit_zero"}
-owns: ["crates/ai/src/rebuild/mod.rs", "crates/engine/src/session.rs", "tasks/backlog/JANOS-R2-9-FE23A186BE2E.md"]
+close_check: {"cmd": "set -o pipefail; (out=$(cargo +stable test --offline -p craft-anything-ai running_job_does_not_write_evidence_to_new_project -- --nocapture 2>&1); rc=$?; printf \"%s\\n\" \"$out\"; [ \"$rc\" -eq 0 ] && printf \"%s\\n\" \"$out\" | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\")", "expect": "exit_zero"}
+owns: ["crates/ai/src/rebuild/mod.rs", "crates/engine/src/session.rs", "crates/ai/src/rebuild/tests.rs", "tasks/backlog/JANOS-R2-9-FE23A186BE2E.md"]
 roadmap_group: "R2.9"
 roadmap_line: 2299
 triage: "viable"
@@ -27,6 +27,10 @@ La apertura cambia ledger y targets; fijar una identidad de proyecto por trabajo
 
 ## Criterio de cierre
 
-Trabajo iniciado en A y continuado tras abrir B conserva evidencia en A o termina con error sin escritura en B.
+Una tarea iniciada en A nunca escribe su evidencia en B después de cambiar de proyecto: vincularla a A o detenerla al cambiar.
 
-Falta acreditar un comando de cierre. Conserva la ficha abierta hasta contar con la evidencia requerida.
+## Prueba focal propuesta
+
+Pausar trabajo de A, cambiar a B y reanudar; verificar ausencia de escritura en B y resultado coherente con la alternativa elegida.
+
+Las pruebas indicadas en `close_check` aún deben implementarse. El comando falla si no se ejecuta al menos una prueba para cada filtro. Registra el rojo conductual en la base y el verde del candidato.

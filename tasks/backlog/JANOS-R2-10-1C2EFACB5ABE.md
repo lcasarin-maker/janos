@@ -6,9 +6,9 @@ status: "open"
 severity: "P2"
 efecto: "codigo"
 tipo_tarea: "delicado"
-madurez: "idea"
+madurez: "lista"
 depende_de: []
-close_check: {"cmd": "echo COULD_NOT_RUN: criterio ejecutable pendiente; exit 2", "expect": "exit_zero"}
+close_check: {"cmd": "set -o pipefail; (out=$(cargo +stable test --offline -p craft-anything-engine a_pin_recovers_process_only_when_pid_and_start_time_match -- --nocapture 2>&1); rc=$?; printf \"%s\\n\" \"$out\"; [ \"$rc\" -eq 0 ] && printf \"%s\\n\" \"$out\" | grep -Eq \"test result: ok[.] [1-9][0-9]* passed\")", "expect": "exit_zero"}
 owns: ["crates/engine/src/pins.rs", "crates/engine/src/tools/pin_tools.rs", "tasks/backlog/JANOS-R2-10-1C2EFACB5ABE.md"]
 roadmap_group: "R2.10"
 roadmap_line: 2845
@@ -27,6 +27,10 @@ Recuperación PID y tiempo de inicio es local con proceso controlado.
 
 ## Criterio de cierre
 
-Pin reaparece tras reinicio, PID reutilizado no se confunde y stop solo mata proceso verificado.
+Al iniciar un pin de programa se guarda PID y hora de inicio del proceso; al reabrir la app solo lo marca running si coinciden ambos. project_pin_stop detiene ese proceso verificado y nunca un proceso ajeno con PID reutilizado; registros antiguos sin identidad se reportan como estado desconocido/no running.
 
-Falta acreditar un comando de cierre. Conserva la ficha abierta hasta contar con la evidencia requerida.
+## Prueba focal propuesta
+
+El comando de `close_check` exige salida satisfactoria y al menos una prueba pasada; si el filtro aún no existe, el cierre falla en la línea base hasta implementar la prueba focal descrita por el criterio.
+
+No se ejecutó Cargo en esta pasada.

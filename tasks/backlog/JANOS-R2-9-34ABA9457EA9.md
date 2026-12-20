@@ -6,10 +6,10 @@ status: "open"
 severity: "P3"
 efecto: "codigo"
 tipo_tarea: "desarrollo_normal"
-madurez: "idea"
+madurez: "lista"
 depende_de: []
-close_check: {"cmd": "echo COULD_NOT_RUN: criterio ejecutable pendiente; exit 2", "expect": "exit_zero"}
-owns: ["crates/engine/src/tools/evidence_groups.rs", "crates/ui-egui/src/evidence_ui.rs", "tasks/backlog/JANOS-R2-9-34ABA9457EA9.md"]
+close_check: {"cmd": "set -o pipefail; (out=$(cargo +stable test --offline -p craft-anything-engine saved_evidence_rows -- --nocapture 2>&1); rc=$?; printf \"%s\\n\" \"$out\"; [ \"$rc\" -eq 0 ] && printf \"%s\\n\" \"$out\" | grep -Eq \"test result: ok[.] [1-9][0-9]* passed\")", "expect": "exit_zero"}
+owns: ["crates/engine/src/tools/native_formats.rs", "crates/engine/src/tools/evidence_groups.rs", "crates/ui-egui/src/state.rs", "crates/ui-egui/src/workbench.rs", "tasks/backlog/JANOS-R2-9-34ABA9457EA9.md"]
 roadmap_group: "R2.9"
 roadmap_line: 2816
 triage: "viable"
@@ -27,6 +27,10 @@ Seleccionar fila de registro es comportamiento local; necesita comprobar esquema
 
 ## Criterio de cierre
 
-Una pregunta sobre función/string usa identificador persistente de fila en lugar de registro completo.
+Al adjuntar una fila de una lista guardada, la conversación identifica el evidence_id, operación y selector persistente de fila; core_evidence_browse devuelve solo esa función/string (con paginación y cobertura coherentes), no todo el registro. Las filas seleccionadas mantienen selección cuando se recarga la interfaz.
 
-Falta acreditar un comando de cierre. Conserva la ficha abierta hasta contar con la evidencia requerida.
+## Prueba focal propuesta
+
+El comando de `close_check` exige salida satisfactoria y al menos una prueba pasada; si el filtro aún no existe, el cierre falla en la línea base hasta implementar la prueba focal descrita por el criterio.
+
+No se ejecutó Cargo en esta pasada.

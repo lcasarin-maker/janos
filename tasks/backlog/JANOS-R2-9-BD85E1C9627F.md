@@ -6,9 +6,9 @@ status: "open"
 severity: "P2"
 efecto: "codigo"
 tipo_tarea: "delicado"
-madurez: "idea"
+madurez: "lista"
 depende_de: []
-close_check: {"cmd": "echo COULD_NOT_RUN: criterio ejecutable pendiente; exit 2", "expect": "exit_zero"}
+close_check: {"cmd": "set -o pipefail; (out=$(cargo +stable test --offline -p craft-anything window_pixels_respect_texture_limit -- --nocapture 2>&1); rc=$?; printf \"%s\\n\" \"$out\"; [ \"$rc\" -eq 0 ] && printf \"%s\\n\" \"$out\" | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\")", "expect": "exit_zero"}
 owns: ["apps/craft-anything/src/main.rs", "crates/ui-egui/src/lib.rs", "tasks/backlog/JANOS-R2-9-BD85E1C9627F.md"]
 roadmap_group: "R2.9"
 roadmap_line: 2408
@@ -27,6 +27,10 @@ main.rs eleva límite wgpu pero falta comprobar tamaños restaurados/redimension
 
 ## Criterio de cierre
 
-Fixture límite de textura, restauración y resize sobredimensionados quedan limitados a píxeles admitidos.
+Limitar las dimensiones físicas restauradas y redimensionadas al máximo de textura admitido por la GPU, considerando escala.
 
-Falta acreditar un comando de cierre. Conserva la ficha abierta hasta contar con la evidencia requerida.
+## Prueba focal propuesta
+
+Con límite y escala sintéticos, restaurar y redimensionar por encima del máximo; verificar ambas dimensiones físicas dentro del límite.
+
+Las pruebas indicadas en `close_check` aún deben implementarse. El comando falla si no se ejecuta al menos una prueba para cada filtro. Registra el rojo conductual en la base y el verde del candidato.

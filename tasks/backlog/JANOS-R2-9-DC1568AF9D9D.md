@@ -6,10 +6,10 @@ status: "open"
 severity: "P2"
 efecto: "codigo"
 tipo_tarea: "delicado"
-madurez: "idea"
+madurez: "lista"
 depende_de: []
-close_check: {"cmd": "echo COULD_NOT_RUN: criterio ejecutable pendiente; exit 2", "expect": "exit_zero"}
-owns: ["apps/craft-anything-cli/src/main.rs", "crates/ai/src/rebuild/study.rs", "crates/engine/src/tools/website_tools.rs", "crates/ui-egui/src/project.rs", "tasks/backlog/JANOS-R2-9-DC1568AF9D9D.md"]
+close_check: {"cmd": "set -o pipefail; (out=$(cargo +stable test --offline -p craft-anything-ai study_receives_selected_browser_endpoint -- --nocapture 2>&1); rc=$?; printf \"%s\\n\" \"$out\"; [ \"$rc\" -eq 0 ] && printf \"%s\\n\" \"$out\" | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\") && (out=$(cargo +stable test --offline -p craft-anything-cli cli_rebuild_uses_selected_browser_endpoint -- --nocapture 2>&1); rc=$?; printf \"%s\\n\" \"$out\"; [ \"$rc\" -eq 0 ] && printf \"%s\\n\" \"$out\" | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\") && (out=$(cargo +stable test --offline -p craft-anything-ui-egui ui_rebuild_uses_selected_browser_endpoint -- --nocapture 2>&1); rc=$?; printf \"%s\\n\" \"$out\"; [ \"$rc\" -eq 0 ] && printf \"%s\\n\" \"$out\" | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\")", "expect": "exit_zero"}
+owns: ["apps/craft-anything-cli/src/rebuild_cmd.rs", "crates/ai/src/rebuild/study.rs", "crates/ai/src/rebuild/mod.rs", "crates/engine/src/tools/website_tools.rs", "crates/ui-egui/src/lib.rs", "tasks/backlog/JANOS-R2-9-DC1568AF9D9D.md"]
 roadmap_group: "R2.9"
 roadmap_line: 2674
 triage: "viable"
@@ -27,6 +27,10 @@ CDP de browser propio ya soportado en web_site_open; propagar por build app y CL
 
 ## Criterio de cierre
 
-Fixture CDP loopback recibe estudio por app y CLI; endpoint no autorizado se rechaza.
+Ofrecer estudiar con navegador propio en aplicación y CLI y propagar cdp_endpoint hasta Study, conservando las guardas existentes.
 
-Falta acreditar un comando de cierre. Conserva la ficha abierta hasta contar con la evidencia requerida.
+## Prueba focal propuesta
+
+En una prueba sin navegador real seleccionar un endpoint en la entrada y verificar que llega a la apertura de Study; cubrir entradas CLI y UI en sus módulos. Añadir casos separados para CLI y UI; cada uno debe ejecutar al menos una prueba.
+
+Las pruebas indicadas en `close_check` aún deben implementarse. El comando falla si no se ejecuta al menos una prueba para cada filtro. Registra el rojo conductual en la base y el verde del candidato.
