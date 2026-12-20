@@ -32,3 +32,13 @@ El harness establece backends vacíos y resultado vacío de discovery. Marca dis
 ## Estado
 
 Nominal de absorción 1/1 en suite de componente UI aprobada. Sin ejecución histórica roja. La ficha sigue bloqueada y el close_check centinela se conserva. Pendientes revisión de evidencia, conciliación upstream, escaneo afectado e integración.
+
+## Preparación de absorción local (pendiente de ejecutar)
+
+El commit fusionado #773 `686f3429e1b50a6969a85c6e2a2828a1f38540cd` es ancestro de `6c26f08d10a7245bc03c481fbacea622db4faafb`. Cuerpo completo de `with_nothing_to_build_with_start_offers_what_was_found_instead_of_a_dead_end` idéntico a U. El nominal aparece también en el log del candidato local B9C, línea 2930. B9C modifica rutas UI comunes, por lo que el resultado no se atribuye automáticamente a main; la propia suite UI del grupo lo confirmará. No hay modificación de producto para esta ficha. Close_check preparado, no ejecutado.
+
+Log previo `/tmp/janos-priority-b9c-validation-20261221.components.log`, SHA256 `25fe87d4b145022a941466669b39c0d8b8e2ad64014097cf1eac9aa8a9be791e`. Se conserva su resultado global y no se declara PASS de suite en main por el nominal.
+
+Candidato de producto local `a4b0ba840248ddb1aca8df81b33b889519e3447c`. Validación del grupo local y escaneo de integración pendientes.
+
+Revisión independiente: el candidato local histórico `5a5991d9ba484ef139642d603a55afbb4ff9acb0` ya ejecutó el nominal (línea 3564, `test with_nothing_to_build_with_start_offers_what_was_found_instead_of_a_dead_end ... ok`). Smoke, rutas de la prueba y Cargo.lock permanecen idénticos a la base local. Log `/tmp/janos-wave-green-reconciled-20261220.log`, SHA256 `61332458371684ce60e78569bb274646b3678b7c02b7d77f6be9a413520212ad` (la línea 4 registra `cargo +stable test --offline --no-fail-fast -p craft-anything-analysis -p craft-anything-ai -p craft-anything-engine -p craft-anything-platform -p craft-anything-ui-egui -- --test-threads=1`). Evidencia nominal reutilizable según revisión, cierre pendiente de integración.

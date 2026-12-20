@@ -114,3 +114,9 @@ El nominal de nombres de pantallas principales aporta evidencia de regresión de
 ## Criterio global pendiente
 
 Quedan B (altura compacta) y cinco criterios sin acreditar: tamaños de enlaces, dimensiones de la barra de título, padding asimétrico, fuentes en DMG de macOS y contraste de controles ([#3129](https://github.com/storytold/craft-anything/issues/3129), abierta). A acredita sólo el residual de nombres en formularios dinámicos. La suite de componente está completada. La integración autorizada, el close_check global y el estado de ficha continúan pendientes.
+
+## Preparación de absorción local (pendiente de ejecutar)
+
+Base local `6c26f08d10a7245bc03c481fbacea622db4faafb` y U comparten blob `6f35bbe62881a10cf26ff8120bb2cb6bb2bd5bc8` de schema_form.rs. Rojo local `a9277d5bedd2cb0a263a398515ac729672f22faf` aplica la prueba 70e5959c; verde `a4b0ba840248ddb1aca8df81b33b889519e3447c` aplica el fix original 9829dd34 con el mismo test. No hay nuevas dependencias. La instalación de fuentes local usa FontDefinitions síncrona propia de theme::install_fonts y el harness existente; no hay proveedor craft-ui asíncrono ni modificación de su política. Debe usarse la provisión de fuentes normal del repositorio. El rojo local necesita fallar por nombres ausentes o equivalencia causal, no por fuentes/compilación. Alcance exclusivo A; ficha agregada permanece abierta.
+
+Candidato de producto local `a4b0ba840248ddb1aca8df81b33b889519e3447c`. Validación local y escaneo de integración pendientes.

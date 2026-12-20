@@ -88,3 +88,13 @@ La comprobación nominal usa apertura, listado y clasificación habituales con t
 - `/tmp/janos-83a-upstream-validation-20261221.receipts` (líneas 24–25) — SHA256 `53fb42eb44354b7db31a18ca5373ef3d7428a08b40cdb6517b00143270570c4a`.
 
 La suite UI está completada. Pendientes la integración autorizada en la rama local y comprobación final de cierre. Los estados de ficha y backlog permanecen intactos.
+
+## Preparación de absorción local (pendiente de ejecutar)
+
+El commit fusionado #1490 `11d0042272d7b141b965e0257df2b7fb5374a222` es ancestro de `6c26f08d10a7245bc03c481fbacea622db4faafb`. Los blobs `target.rs` (`570ee8f08f82b4f962fdbbc9bfb65c388379e62a`) y `tools/session_tools.rs` (`9617b3e71c2e5ef5cceb234a34f62a3555661c6f`) coinciden con U. El mismo nominal Engine consta en el log local B9C línea 1872, con diferencias en Engine limitadas a questions.rs y sin cambio de dependencias. Su traslado de evidencia requiere dictamen. El nuevo control UI local `6f758fe8677b8abe81db6592e9dd7d6fe4a400b7` aplica el hunk de `00a1891cdc398a2de725feb3042e727b03986d1a` sin cambios, usando el harness habitual de egui 0.36. Es absorción, sin rojo histórico acreditado. Close_check de dos nominales preparado, no ejecutado.
+
+Log previo `/tmp/janos-priority-b9c-validation-20261221.components.log`, SHA256 `25fe87d4b145022a941466669b39c0d8b8e2ad64014097cf1eac9aa8a9be791e`. Se conserva su resultado global y no se declara PASS de suite en main por el nominal.
+
+Candidato de producto local `a4b0ba840248ddb1aca8df81b33b889519e3447c`. Validación del candidato UI local y escaneo de integración pendientes.
+
+El candidato local histórico `5a5991d9ba484ef139642d603a55afbb4ff9acb0` también ejecutó el nominal Engine (línea 2349, `test tools::session_tools::tests::text_targets_are_named_in_open_list_and_triage ... ok`). Los blobs de target.rs, session_tools.rs y Cargo.lock no cambiaron entre ese candidato y la base local. Log `/tmp/janos-wave-green-reconciled-20261220.log`, SHA256 `61332458371684ce60e78569bb274646b3678b7c02b7d77f6be9a413520212ad`, mismo comando agrupado documentado en el recibo 143E. El cierre sigue pendiente del nominal UI local y el escaneo.
