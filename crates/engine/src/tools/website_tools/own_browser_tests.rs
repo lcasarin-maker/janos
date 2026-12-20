@@ -16,12 +16,17 @@ struct Seen {
     closed: Vec<String>,
     /// Refuse to close tabs, as a browser that stopped answering would.
     refuse_close: bool,
+    websocket_only: bool,
 }
 
 fn own_browser() -> (String, Arc<Mutex<Seen>>) {
+    own_browser_with_discovery(true)
+}
+
+fn own_browser_with_discovery(http_discovery: bool) -> (String, Arc<Mutex<Seen>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let seen = Arc::new(Mutex::new(Seen::default()));
+    let seen = Arc::new(Mutex::new(Seen { websocket_only: !http_discovery, ..Seen::default() }));
     let shared = seen.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -29,12 +34,17 @@ fn own_browser() -> (String, Arc<Mutex<Seen>>) {
             std::thread::spawn(move || serve(stream, port, &seen));
         }
     });
-    (format!("http://127.0.0.1:{port}"), seen)
+    let endpoint = if http_discovery { format!("http://127.0.0.1:{port}") } else { format!("ws://127.0.0.1:{port}/devtools/browser/B") };
+    (endpoint, seen)
 }
 
 fn serve(mut stream: TcpStream, port: u16, seen: &Mutex<Seen>) {
     let (path, key) = read_request(&mut stream);
     let ws = |p: &str| format!("ws://127.0.0.1:{port}{p}");
+    if seen.lock().unwrap().websocket_only && path.starts_with("/json/") {
+        let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    }
     let body = match path.as_str() {
         "/json/version" => json!({"Browser": "Chrome/150", "Protocol-Version": "1.3", "webSocketDebuggerUrl": ws("/devtools/browser/B")}),
         "/json/list" => {
@@ -84,6 +94,10 @@ fn serve_ws(stream: &mut TcpStream, path: &str, seen: &Mutex<Seen>) {
             s.browser_calls.push(method.clone());
             match method.as_str() {
                 "Target.createTarget" => s.created = true,
+                "Target.attachToTarget" => {
+                    assert_eq!(req["params"]["flatten"], true);
+                    s.tabs_connected.push(req["params"]["targetId"].as_str().unwrap().to_string());
+                }
                 "Target.closeTarget" if !s.refuse_close => s.closed.push(req["params"]["targetId"].as_str().unwrap_or_default().to_string()),
                 _ => {}
             }
@@ -93,14 +107,34 @@ fn serve_ws(stream: &mut TcpStream, path: &str, seen: &Mutex<Seen>) {
             continue;
         }
         let result = match method.as_str() {
+            "Browser.getVersion" => json!({"product": "Chrome/150", "protocolVersion": "1.3"}),
+            "Target.getTargets" => {
+                let s = seen.lock().unwrap();
+                let mut tabs = vec![json!({"targetId": "PAGE1", "type": "page", "url": "https://mail.test/inbox", "title": "Inbox"})];
+                if s.created && !s.closed.iter().any(|c| c == "NEW1") {
+                    tabs.push(json!({"targetId": "NEW1", "type": "page", "url": "about:blank", "title": ""}));
+                }
+                json!({"targetInfos": tabs})
+            }
+            "Target.attachToTarget" => {
+                assert_eq!(req["params"]["targetId"], "NEW1", "only the study tab is attached");
+                json!({"sessionId": "STUDY_SESSION"})
+            }
             "Target.createTarget" => json!({"targetId": "NEW1"}),
             "Target.closeTarget" => json!({"success": true}),
             "Runtime.evaluate" => json!({"result": {"value": {"url": "https://app.test/home?code=abc", "title": "Home", "width": 1440, "height": 900}}}),
             _ => json!({}),
         };
-        ws_write(stream, &json!({"id": req["id"], "result": result}).to_string());
+        let mut reply = json!({"id": req["id"], "result": result});
+        let mut event = json!({"method": "Page.loadEventFired", "params": {}});
+        if seen.lock().unwrap().websocket_only && !method.starts_with("Browser.") && !method.starts_with("Target.") {
+            assert_eq!(req["sessionId"], "STUDY_SESSION", "page commands must reach our session");
+            reply["sessionId"] = req["sessionId"].clone();
+            event["sessionId"] = req["sessionId"].clone();
+        }
+        ws_write(stream, &reply.to_string());
         if method == "Page.navigate" {
-            ws_write(stream, &json!({"method": "Page.loadEventFired", "params": {}}).to_string());
+            ws_write(stream, &event.to_string());
         }
     }
 }
@@ -216,4 +250,24 @@ fn the_persons_browser_must_be_on_this_computer() {
     }
     let err = call(&e, "web_site_open", json!({"url": "https://app.test/", "cdp_endpoint": "9222", "signed_in": true})).unwrap_err();
     assert!(err.message.contains("cdp_endpoint"), "{err:?}");
+}
+
+/// A browser-level WebSocket suffices even when the browser serves no HTTP discovery.
+#[test]
+fn own_browser_websocket_without_json_list() {
+    let (endpoint, seen) = own_browser_with_discovery(false);
+    let e = engine();
+    let out = call(&e, "web_site_open", json!({"url": "https://app.test/home", "cdp_endpoint": endpoint, "settle_ms": 0, "timeout_secs": 20})).unwrap();
+    assert_eq!(out["result"]["url"], "https://app.test/home", "{out}");
+    let listed = call(&e, "web_pages_list", json!({})).unwrap();
+    let ids: Vec<&str> = listed["result"]["targets"].as_array().unwrap().iter().filter_map(|t| t["id"].as_str()).collect();
+    assert_eq!(ids, ["NEW1"]);
+    let err = call(&e, "web_page_show", json!({"target_id": "PAGE1"})).unwrap_err();
+    assert!(err.message.contains("another tab of your own browser"));
+    let err = call(&e, "web_site_open", json!({"url": "https://app.test/", "cdp_endpoint": "ws://192.0.2.1:9222/devtools/browser/B"})).unwrap_err();
+    assert_eq!(err.code, craft_anything_evidence::ErrorCode::BadSettings);
+    assert_eq!(call(&e, "web_site_close", json!({})).unwrap()["result"]["closed"], true);
+    let s = seen.lock().unwrap();
+    assert!(!s.tabs_connected.is_empty() && s.tabs_connected.iter().all(|id| id == "NEW1"));
+    assert_eq!(s.closed, ["NEW1"]);
 }
