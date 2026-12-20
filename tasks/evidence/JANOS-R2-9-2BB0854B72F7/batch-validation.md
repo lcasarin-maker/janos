@@ -168,4 +168,4 @@ Positivo en la suite verde, línea 161:
 test schema_form::tests::enum_controls_are_named_by_their_schema_fields ... ok
 ```
 
-El delta local acredita A, limitado a nombres accesibles del formulario dinámico. B permanece suspendido por el control negativo inesperadamente verde anterior; los otros criterios de la ficha siguen pendientes. Escaneo afectado e integración pendientes, ficha abierta.
+El delta local acredita A, limitado a nombres accesibles del formulario dinámico. B permanece suspendido por el control negativo inesperadamente verde anterior; los otros criterios de la ficha siguen pendientes. El escaneo afectado sobre `21b52f27e91e04ec31bd529663e2f4d7042344ea` terminó rc1 por deuda pendiente: 9/9 fichas cerradas verificadas, 2 abiertas positivas y una abierta con fallo esperado, cero CNR. Véanse [comando y recibos](../JANOS-R3-11-62D1930F4E17/batch-validation.md#escaneo-afectado-de-integración-completado). La única ficha abierta con fallo esperado es 2BB; el centinela agregado continúa reflejando criterios restantes. Integración pendiente del delta A; la ficha permanece abierta.

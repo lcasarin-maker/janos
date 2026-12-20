@@ -98,3 +98,7 @@ test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 ```
 
 Los blobs `js_source.rs` sin instrumento y `gitignore_pattern_rules.rs` coinciden con los de la base. La suite Analysis anterior registró 298 PASS, 0 FAIL, 0 ignored. El árbol Analysis local actual tiene diferencias ajenas a esta ficha respecto de aquel candidato. El escaneo afectado propuesto comprobará los siete nominales y en particular la prueba instrumental nueva en el grafo local, sin repetir una suite completa adicional.
+
+## Escaneo afectado de integración completado
+
+El candidato exacto `21b52f27e91e04ec31bd529663e2f4d7042344ea` ejecutó el close_check compuesto de 7AAB sobre grafo local. Resultado del escaneo rc1 por deuda pendiente, 9/9 fichas cerradas verificadas, 2 abiertas en PASS (7AAB y 62D), una abierta con fallo esperado (2BB), cero CNR. El JSON contiene expresamente la ruta de 7AAB en `open_passing`. El comando, resúmenes y SHA-256 de los tres recibos constan en [la evidencia del escaneo](../JANOS-R3-11-62D1930F4E17/batch-validation.md#escaneo-afectado-de-integración-completado). La comprobación de 7AAB exige y acredita 1/1 instrumental y 6/6 semánticas, sin atribuir salida individual al escaneo. La cobertura es afectada, no nocturna. Se conserva el producto exacto; cierre formal preparado e integración pendiente.

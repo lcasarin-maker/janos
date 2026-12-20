@@ -3159,7 +3159,7 @@ Owner: open · Status: in progress
       and for the `.md` tried `core_overview_show` ("Unknown file magic"), then triage, then
       `core_text_read`. All three quoted the file exactly; none used a byte or string search
       — claimed: chordpli, branch test/r3.11-text-read-live-chat
-- [ ] A text file is still "A file we don't recognise yet" everywhere but triage's answer: the
+- [x] A text file is still "A file we don't recognise yet" everywhere but triage's answer: the
       target's kind stays `unknown`, so `core_targets_list` and triage's `description` say so, and
       Codex tried `core_overview_show` on a `.md` before triage. Give text its own target kind (or
       description) so the list and the app call it text — claimed: Martin-Aziz, branch bugfix/r3.11-text-target-kind
@@ -3277,7 +3277,7 @@ Owner: open · Status: in progress
       — claimed: Afloat16, branch feature/r3.12-python315-bytecode
 - [x] Compare memory maximums, shared flags, memory address widths, and table maximums in WebAssembly imports and exports.
       — claimed: Afloat16, branch bugfix/r3.12-wasm-resource-signatures (#2355)
-- [ ] Match `**/` ignore rules without repeatedly scanning each remaining path suffix,
+- [x] Match `**/` ignore rules without repeatedly scanning each remaining path suffix,
       preserving nested, escaped and negated rule behavior (#2364).
       — claimed: Afloat16, branch bugfix/r3.12-globstar-path-scan
 - [x] Move an owned keyed archive's object table into the archive and NIB readers without duplicating every parsed payload.

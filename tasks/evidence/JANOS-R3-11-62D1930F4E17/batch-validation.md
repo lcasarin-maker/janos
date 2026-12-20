@@ -123,4 +123,35 @@ Nominal de la vía de presentación Text en la sección smoke, línea 471:
 test opening_a_text_file_shows_its_kind_in_the_workbench ... ok
 ```
 
-La fixture local abre texto sintético y binario con la misma extensión y verifica el cambio de clasificación mostrado en Workbench. `crates/ui-egui/tests/smoke.rs` en el verde tiene blob `e4b80c5d7a734406bc7ab149232b4b0345c326e2`. La suite confirma la presentación en la versión local; se reutiliza el control Engine ya conciliado para la clasificación. Escaneo afectado, cierre e integración pendientes.
+La fixture local abre texto sintético y binario con la misma extensión y verifica el cambio de clasificación mostrado en Workbench. `crates/ui-egui/tests/smoke.rs` en el verde tiene blob `e4b80c5d7a734406bc7ab149232b4b0345c326e2`. La suite confirma la presentación en la versión local; se reutiliza el control Engine ya conciliado para la clasificación. Escaneo afectado completado en el apartado siguiente. Integración pendiente.
+
+## Escaneo afectado de integración completado
+
+Candidato exacto medido `21b52f27e91e04ec31bd529663e2f4d7042344ea`, árbol `7344271b1d17a1fdc4f7b01c38a40c6f2b3c889e`. Base `6c26f08d10a7245bc03c481fbacea622db4faafb`, pin de fuentes `b076417b5880bd4154bd22f00695b1d28c6bea83`. Ejecución 2026-12-20 06:47:44–07:03:31 (UTC−06:00), rc1 por deuda pendiente, árbol limpio.
+
+```sh
+python3 ~/projects/delfos/skills/debt/scan.py --afectado 6c26f08d10a7245bc03c481fbacea622db4faafb --paralelo 4 --timeout-close-check 900 --json-summary /tmp/janos-local-absorption-affected-summary-20261220.json
+```
+
+Extracto literal del resumen, líneas 230–238:
+
+```text
+  close_check de fichas             0 por cierres que ya no pasan  (12 fichas con close_check, 0 sin close_check)
+       2 PASA CON LA FICHA ABIERTA (no suman: la ficha ya cuenta; o está hecha y hay que cerrarla verificando, o el close_check no mide su sujeto)
+           JANOS-R3-11-62D1930F4E17  (tasks/backlog/JANOS-R3-11-62D1930F4E17.md)
+           JANOS-R3-12-7AABF741BFEE  (tasks/backlog/JANOS-R3-12-7AABF741BFEE.md)
+       0 CERRADA QUE YA NO PASA (suman, una por ficha)
+       1 abiertas con close_check que falla como se espera (solo se cuentan); 0 sin poder medirse (van a COULD_NOT_RUN)
+  temis backlog_verifier        ES la fuente «close_check de fichas»: 9 done (9 verificadas, 0 fallidas, 0 sin medir)
+  auditoría nativa de cierres   ES la fuente «close_check de fichas»: 9 done (9 verificadas, 0 fallidas, 0 sin medir)
+```
+
+Recibos SHA-256:
+
+- `/tmp/janos-local-absorption-affected-20261220.log` — `41b562cbd734a9f498f9e1a0ff0d51eac9c54812d26d9dd9dfe44a1524d60d9c`.
+- `/tmp/janos-local-absorption-affected-20261220.receipts` — `c11d9d6ee66edb091031e42d87a3dc12aae4db6cb84a14d23b2469c2c2119c8e`.
+- `/tmp/janos-local-absorption-affected-summary-20261220.json` — `fed17e9b25e8ab7bf9fc079b9a108251667a6c3e0c213769a1c9edde669b1f45`.
+
+El JSON identifica 62D y 7AAB como las dos fichas abiertas que pasan, sin cierres fallidos ni controles sin medir. La única ficha abierta que falla según la selección es 2BB, cuyo centinela refleja criterio agregado incompleto. Las 213 diferidas al nocturno y una omitida delimitan la cobertura. Total pendiente 203 en el instante medido, antes de formalizar 62D y 7AAB y agregar el cierre documental F96 (evaluado por separado). El escaneo publica resúmenes por ficha; no se le atribuye stdout individual de los nominales.
+
+62D acredita la comprobación compuesta del Engine y presentación UI local. Cierre formal preparado en un descendiente documental, sin modificación de producto o de los comandos. Integración pendiente.

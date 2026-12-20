@@ -71,4 +71,4 @@ Nominal de humo de builder en la sección smoke, línea 523:
 test with_nothing_to_build_with_start_offers_what_was_found_instead_of_a_dead_end ... ok
 ```
 
-La suite local confirma el resultado histórico de esta fixture sin discovery real, desde la aplicación habitual. El escaneo afectado y la integración permanecen pendientes.
+La suite local confirma el resultado histórico de esta fixture sin discovery real, desde la aplicación habitual. El escaneo afectado sobre `21b52f27e91e04ec31bd529663e2f4d7042344ea` terminó rc1 por deuda pendiente: 9/9 fichas cerradas verificadas, 2 abiertas positivas y una abierta con fallo esperado, cero CNR. Véanse [comando y recibos](../JANOS-R3-11-62D1930F4E17/batch-validation.md#escaneo-afectado-de-integración-completado). Esta ficha estaba entre las nueve cerradas verificadas. Integración pendiente.
