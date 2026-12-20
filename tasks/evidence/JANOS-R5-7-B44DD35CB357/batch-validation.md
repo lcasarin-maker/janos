@@ -155,3 +155,26 @@ Código de salida 101. Se alcanzaron Analysis y Platform y el conjunto de cinco 
 | crates/engine/tests/ghidra_memory.rs | b871468e0eabb416348ac0ab780c8fd93ae00c63 |
 
 Se conserva rc 101 de Clippy y rc 1 de fmt/secrets globales por deuda ajena preexistente. Queda acreditado el delta propio, con las correcciones focales revisadas y comprobadas, sin nuevos diagnósticos ni nuevos avisos HOME y sin modificar reglas de lint. Layers, locks y wasm conservan las salidas positivas descritas. Sigue pendiente el escaneo de integración afectado.
+
+## Escaneo afectado conciliado de integración
+
+Candidato evaluado `12b91dffe606f9bb537e5e332504207eacee1752`, árbol `87acab0b5e994cb2206b6d04c93e5f6d62d1e2ea`. Se amplió la base al antecedente del lote de seis ya integrado, `a9ac111b20fcd83f86ebbdb1c4e7cf483f13240f`, para conciliar su escaneo interrumpido por SIGTERM (rc 143) con una única ventana de integración de este lote, sin duplicar aquella ejecución ni las suites de componente vigentes. Comando bajo `heavy_job.py`, un único candado canónico; en la evidencia se representa HOME como variable, y el log íntegro conserva el comando literal:
+
+```text
++ python3 ${HOME}/projects/delfos/skills/debt/scan.py --afectado a9ac111b20fcd83f86ebbdb1c4e7cf483f13240f --paralelo 4 --timeout-close-check 900 --json-summary /tmp/janos-wave-affected-20261220.json
+       1 omitidas por no estar afectadas
+       158 sin clasificar / diferidas al nocturno (cobertura parcial)
+  close_check de fichas             0 por cierres que ya no pasan  (67 fichas con close_check, 0 sin close_check)
+       2 PASA CON LA FICHA ABIERTA (no suman: la ficha ya cuenta; o está hecha y hay que cerrarla verificando, o el close_check no mide su sujeto)
+           JANOS-R2-10-60D2AC3B14CA  (tasks/backlog/JANOS-R2-10-60D2AC3B14CA.md)
+           JANOS-R2-9-5D2A295A0D69  (tasks/backlog/JANOS-R2-9-5D2A295A0D69.md)
+       0 CERRADA QUE YA NO PASA (suman, una por ficha)
+       50 abiertas con close_check que falla como se espera (solo se cuentan); 0 sin poder medirse (van a COULD_NOT_RUN)
+  temis backlog_verifier        ES la fuente «close_check de fichas»: 15 done (15 verificadas, 0 fallidas, 0 sin medir)
+  auditoría nativa de cierres   ES la fuente «close_check de fichas»: 15 done (15 verificadas, 0 fallidas, 0 sin medir)
+  cierre sin efecto                 0   (tasks/done sin efecto real ejercitado ni ficha -ACTIVAR- enlazada)
+  COULD_NOT_RUN                    0   (fuentes o archivos sin medir)
+  TOTAL PENDIENTE (sin duplicar)  209
+```
+
+Salida 1 atribuida a 209 fichas pendientes, con 15 cierres medidos positivos y cero cierres fallidos. Los dos abiertos que pasan requieren triaje de sus criterios independientes y permanecen abiertos. Cobertura afectada parcial: 158 diferidos y una omitida conforme al algoritmo de selección. Log íntegro `/tmp/janos-wave-affected-20261220.log`, SHA-256 `6ef8bff0f97c12b14f89b4fcd77f1a28b3c3c66b388a74241e36db6878877a41`; resumen JSON `/tmp/janos-wave-affected-20261220.json`, SHA-256 `f867f9b27c93b524c66371eee2f7138fe1ad95889d5a35378a48447755cc52eb`, con `closed_failing=[]` y `could_not_run=[]`. Se verificó el árbol limpio tras finalizar y se liberó el candado. Este último registro sólo añade documentación de los resultados.
