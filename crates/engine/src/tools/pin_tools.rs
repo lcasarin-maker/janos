@@ -591,6 +591,32 @@ mod tests {
         call("project_pin_delete", json!({"project": ws.root, "pin": first, "confirm": true})).unwrap();
     }
 
+    #[test]
+    fn a_pinned_website_reuses_its_origin_after_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Site", "a page", TargetRef::None).unwrap();
+        let dist = ws.app_dir().join("dist");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("index.html"), "pinned build").unwrap();
+        let opts = || CallOptions::new(Caller::Cli).with_consent(Consent::Granted);
+        let (pin, url) = {
+            let e = Engine::new(crate::testing::session());
+            let pin = e.call("project_pin_create", json!({"project": ws.root}), opts()).unwrap().to_json()["result"]["pin"]["id"].clone();
+            let result = e.call("project_pin_open", json!({"project": ws.root, "pin": pin}), opts()).unwrap().to_json();
+            (pin, result["result"]["url"].as_str().unwrap().to_owned())
+        };
+        let address = url.trim_start_matches("http://").trim_end_matches('/');
+        let occupied = std::net::TcpListener::bind(address).unwrap();
+        let e = Engine::new(crate::testing::session());
+        let error = e.call("project_pin_open", json!({"project": ws.root, "pin": pin}), opts()).unwrap_err();
+        assert!(error.message.contains("port"), "{error:?}");
+        drop(occupied);
+
+        let reopened = e.call("project_pin_open", json!({"project": ws.root, "pin": pin}), opts()).unwrap().to_json();
+        assert_eq!(reopened["result"]["url"], url);
+        assert!(fetch(&url).ends_with("pinned build"));
+    }
+
     /// A CLI run ends its session with the command, so `wait` keeps a pinned website served for
     /// as long as the call goes on, and stops serving it once the call is cancelled.
     #[test]
