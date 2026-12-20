@@ -87,6 +87,15 @@
         "$ref": "#/$defs/CheckResult"
       }
     },
+    "command_ceiling_secs": {
+      "description": "The person's ceiling for a build command; none uses the default in Settings.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
     "created_ms": {
       "type": "integer",
       "format": "uint64",

@@ -9,7 +9,7 @@ tipo_tarea: "desarrollo_normal"
 madurez: "lista"
 depende_de: []
 close_check: {"cmd": "bash -c 'output=$(cargo +stable test --offline -p craft-anything-engine build_command_timeout_defaults_to_twenty_minutes 2>&1); status=$?; printf '\"'\"'%s\\n'\"'\"' \"$output\"; test \"$status\" -eq 0 && grep -Eq \"test result: ok[.] [1-9][0-9]* passed\" <<< \"$output\"'", "expect": "exit_zero"}
-owns: ["crates/ai/src/cli_agents/grants.rs", "crates/ai/src/cli_agents/mod.rs", "crates/engine/src/tools/build_tools.rs", "crates/engine/src/settings.rs", "crates/engine/src/workspace.rs", "crates/ai/src/rebuild/mod.rs", "crates/ui-egui/src/demo.rs", "tasks/backlog/JANOS-R5-3-B835D460C5FB.md"]
+owns: ["crates/ai/src/cli_agents/grants.rs", "crates/ai/src/cli_agents/mod.rs", "crates/engine/src/tools/build_tools.rs", "crates/engine/src/settings.rs", "crates/engine/src/workspace.rs", "docs/schemas/craft.schema.json", "crates/ai/src/rebuild/mod.rs", "crates/ui-egui/src/demo.rs", "tasks/backlog/JANOS-R5-3-B835D460C5FB.md"]
 roadmap_group: "R5.3"
 roadmap_line: 604
 triage: "viable"
@@ -36,3 +36,5 @@ La prueba focal propuesta debe existir y fallar en la base antes de acreditar el
 El techo predeterminado persistente vive en Settings (7200 s); el proyecto puede sustituirlo en `craft.json`, hasta 28800 s. Ambos alimentan el ejecutor host y el lanzamiento del builder Claude Code. Se amplían las rutas por la propagación del valor y la compatibilidad de los constructores de `Manifest`. El diseño de interfaz para elegir límites corresponde a la ficha separada del roadmap. La tabla distingue el límite configurado por el host de los agentes cuya integración sólo acredita avisos de ejecución prolongada. El entorno remoto explícito conserva el techo de Claude Code.
 
 Validación pendiente: prueba focal de `build_command_timeout_defaults_to_twenty_minutes` (engine) y de `an_agent_over_ssh_gets_its_effort_on_the_other_computer` (AI), más `the_table_shows_every_adapter_and_the_plain_one` (AI), suites agrupadas por componente.
+
+OWNS ampliado con `docs/schemas/craft.schema.json` para publicar el esquema derivado del nuevo campo opcional `Manifest.command_ceiling_secs`. Se corrige el fallo de `workspace::tests::the_published_schema_is_current` detectado en la validación agrupada. Se verifica con el binario ya compilado, sin otra compilación del producto.
