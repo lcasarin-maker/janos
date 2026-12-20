@@ -386,7 +386,7 @@ pub struct WsConn {
 impl WsConn {
     /// Open a WebSocket to `target`, performing the HTTP upgrade handshake, bounded by `dl`.
     pub fn connect(target: &WsTarget, max_message: usize, dl: &Deadline) -> Result<WsConn, ToolError> {
-        let ep = Endpoint { origin: String::new(), host: target.host_header.clone(), port: target.addr.port(), addr: target.addr };
+        let ep = Endpoint { origin: String::new(), host: target.host_header.clone(), port: target.addr.port(), addr: target.addr, browser_ws: None };
         let mut stream = connect_tcp(&ep, dl)?;
         let mut key_bytes = [0u8; 16];
         fill_random(&mut key_bytes);
