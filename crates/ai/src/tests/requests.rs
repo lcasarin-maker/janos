@@ -455,14 +455,14 @@ fn token_pacing_honours_tokens_per_minute() {
             ssh_host: None,
             enabled: true,
         },
-        options: serde_json::from_value(json!({"tokens_per_minute": 128})).unwrap(),
+        options: serde_json::from_value(json!({"tokens_per_minute": 127})).unwrap(),
     };
     let req = TurnRequest { system: "", messages: &[], tools: &[], effort: Effort::Low, max_tokens: 64_000, tag: Default::default() };
     // A normal agent turn advertises a large output ceiling even for a short reply.
     let mut first = hub.build_model(&entry).unwrap();
     let mut second = hub.build_model(&entry).unwrap();
     let result = first.model.turn(&req, &mut |_| {}, &Stop::default()).unwrap();
-    assert_eq!(result.usage.input_tokens + result.usage.output_tokens, 128);
+    assert_eq!(result.usage.input_tokens + result.usage.output_tokens, 128, "actual usage can exceed the estimate and must still be counted");
     let stop = Stop::default();
     let mut waited = false;
     let result = second.model.turn(&req, &mut |delta| {
