@@ -2896,6 +2896,21 @@ mod model_options_tests {
         assert!(h.query_by_label("Model").is_some(), "a detected environment key still needs a model picker");
         assert_eq!(h.state().card_models["OpenRouter"].chosen(), "fixture/selected");
         assert!(h.state().jobs.list.is_empty(), "the fixture supplied the model list");
+
+        // Adding this hosted API backend persists the configuration locally. It does not call
+        // the provider, and the fixture has neither a real nor a pasted key.
+        h.get_by_label("Add").click();
+        h.run();
+        let started = std::time::Instant::now();
+        while !h.state().jobs.list.is_empty() && started.elapsed() < std::time::Duration::from_secs(5) {
+            for finished in h.state_mut().jobs.poll() {
+                h.state_mut().handle_done(finished);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let saved = h.state().hub.backends().into_iter().find(|b| b.name == "OpenRouter").expect("backend saved");
+        assert_eq!(saved.model, "fixture/selected");
+        assert!(!h.state().hub.saved_backend_key("OpenRouter").unwrap());
     }
 
     /// #1358: an API provider detected from an environment variable still offers a labelled key
