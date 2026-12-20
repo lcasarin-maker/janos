@@ -170,3 +170,23 @@ Correspondencias con trabajo upstream existente. Las comprobaciones de producto 
 | `JANOS-R2-9-9836A9993789` | [#1788](https://github.com/storytold/craft-anything/issues/1788), [#2534](https://github.com/storytold/craft-anything/issues/2534) | Ya contemplan la propuesta de utilizar fotogramas de vídeo; queda el criterio de compatibilidad de códecs y licencias del decodificador. |
 | `JANOS-R2-9-2CF1FE94367C` | [#571](https://github.com/storytold/craft-anything/issues/571) | La comprobación con escritorio de dos GPU y portátil Intel/NVIDIA ya fue solicitada. |
 | `JANOS-R5-1-0C19B3190A2E` | [#1929](https://github.com/storytold/craft-anything/issues/1929) | Existen diagnóstico y workaround; falta acreditar que GNOME retira la indicación de arranque al lanzar la aplicación. |
+
+## 2026-12-20 · Referencias adicionales verificadas
+
+Correspondencias de ideas con issues y PR preexistentes. Se conserva el estado local de cada ficha y el acumulado de publicaciones.
+
+| Ficha local | Referencia upstream | Estado verificado y alcance |
+|---|---|---|
+| `JANOS-R2-2-4070ADFDB818` | [#259](https://github.com/storytold/craft-anything/issues/259) | `OPEN`, reporte de Windows. Falta comprobar la ruta de Claude.app en macOS. |
+| `JANOS-R2-9-CBA5A6CDA4FB` | [#810](https://github.com/storytold/craft-anything/issues/810) | `OPEN`. Falta reproducir el fallo de inicio de Brave Helper en macOS y comprobar el arranque. |
+| `JANOS-R5-3-CEE6E205F3A8` | [#736](https://github.com/storytold/craft-anything/issues/736) | `OPEN`. Pendiente acreditar la parada de Gemini CLI en Windows ante una construcción vacía y el efecto de Try again. |
+| `JANOS-R5-4-D76624328B7C` | [#140](https://github.com/storytold/craft-anything/issues/140) | `CLOSED`. Falta probar el selector de Bionic y LM Studio en producto actual e identificar cualquier condición residual. |
+| `JANOS-R5-3-E552CA172AA0` | [#2431](https://github.com/storytold/craft-anything/issues/2431) | `OPEN`. Faltan el log del turno vacío al reanudar Claude Code en Windows, la causa del uso cero y la prueba correctiva. |
+| `JANOS-R5-5-35BCAB9D7999` | [#2504](https://github.com/storytold/craft-anything/issues/2504) | `OPEN`. Pendiente verificar en OpenRouter real el marcado de modelos gratuitos y la ejecución o aviso al alcanzar el límite diario. |
+| `JANOS-R5-5-118149308AE7` | [#1585](https://github.com/storytold/craft-anything/issues/1585) | `CLOSED`. Falta comprobar continuidad en un build real de Claude tras compactación y reanudación. |
+| `JANOS-R5-7-F605AA273F36` | [#686](https://github.com/storytold/craft-anything/pull/686), [#969](https://github.com/storytold/craft-anything/pull/969), [#174](https://github.com/storytold/craft-anything/issues/174) | PR #686 y #969 cerradas, issue #174 `CLOSED`. Referencias a edición in situ, adjuntar carpeta y diagnóstico. Aún faltan builds de extremo a extremo por ambas vías. |
+| `JANOS-R2-2-EF32AE320B55` | [#2708](https://github.com/storytold/craft-anything/issues/2708) | `OPEN`. Referencia a ZCode headless en Windows; se mantienen las pruebas de integración real y detección en las otras plataformas del criterio local. |
+| `JANOS-R5-4-18AEB51785B7` | [#3047](https://github.com/storytold/craft-anything/pull/3047), [#751](https://github.com/storytold/craft-anything/pull/751) | PR #3047 `OPEN` y #751 cerrada. Referencias sobre modelos pequeños y diagnóstico de proyecto anidado; falta comparar rondas y plantilla en un build real. |
+| `JANOS-R5-4-313452723626` | [#751](https://github.com/storytold/craft-anything/pull/751) | PR cerrada. Referencia al diagnóstico de proyecto anidado; falta demostrar que el agente corrige el resultado sin perder archivos. |
+| `JANOS-R2-9-286E263F6BF7` | [#1438](https://github.com/storytold/craft-anything/issues/1438), [#981](https://github.com/storytold/craft-anything/issues/981) | Ambos `OPEN`. Referencias al check congelado; falta corroborar la finalización o recuperación del self-test de Windows con una reproducción real. |
+| `JANOS-R5-7-21F2AFFBF6BE` | [#1438](https://github.com/storytold/craft-anything/issues/1438), [#981](https://github.com/storytold/craft-anything/issues/981) | Ambos `OPEN`. Falta acreditar feed, timeout, pausa y estado Needs you durante un build real de Windows con Codex y Godot. |
