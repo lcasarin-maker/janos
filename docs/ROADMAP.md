@@ -2467,9 +2467,9 @@ Gaps found while using the app for real projects.
 
 - [x] The Advanced console's status stays clear of its tabs when the console is narrow
       — claimed: justinjohn0306, branch bugfix/r2.9-console-status-overlap
-- [ ] Keep the builder-availability smoke regression independent of live agent discovery.
+- [x] Keep the builder-availability smoke regression independent of live agent discovery.
       — claimed: Afloat16, branch test/r2.9-builder-discovery-fixture-20261104
-      Test fixture implemented with controlled discovery; automated validation remains pending.
+      The controlled-discovery fixture passed local grouped validation.
 - [x] macOS: a menu bar with the app's own actions (open a file or folder, new project, settings,
       Simple / Advanced, Clean room / Deep, the command palette, help); the system's menu bar
       showed only the app menu
