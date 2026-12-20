@@ -110,3 +110,48 @@ COMMAND_EXIT=0
 - Secrets: 52 avisos sobre rutas HOME en evidencia documental. Se identificaron 51 incidencias en 11 archivos cuyos blobs coinciden con la base. El único hallazgo nuevo, en `tasks/evidence/JANOS-R5-4-B2EB5297AE4C/validation.md:18`, fue saneado por Terra en `5d4b39611b4ba380d5754ad5c8773e37b06943c5`, incorporado como `59e71b288ce13b516ef202a2ec4af30e5ff8ab0d`. El comando previo literal permanece en su JSON externo y la evidencia usa `${HOME}`. Se cotejaron todas las líneas añadidas de base a este candidato: `new_home_literals 0`.
 
 Candidato de correcciones `59e71b288ce13b516ef202a2ec4af30e5ff8ab0d`, árbol `fbae94848e51a4d196f917b978e7907d84a3ca0a`. Revisión independiente Codex aprobó composición y cambios de formato sin nueva necesidad de suite funcional. Sigue pendiente la comprobación focal de formato/Clippy y el escaneo antes de integrar.
+
+## Guardas focales y conciliación final
+
+Primera ventana focal en `bbce66856ad407b465c728a303d4192a8f43d577`, log íntegro `/tmp/janos-wave-focal-gates-20261220.log`, SHA-256 `2c944949aa34668de22396375678ee143010f4f1f419a2cef39fcd790674e0c8`. Rustfmt sobre las 18 rutas Rust del diff de producto (la lista literal está en la línea 7 del log) con `rustfmt +stable --check --edition 2024 --config skip_children=true` terminó rc 1. Los 14 bloques restantes (11 de AI rebuild/tests y 3 de Engine pins) coinciden íntegramente con los bloques del diagnóstico previo y sus líneas originales están en la base: `remaining_hunks=14 previously_observed_exact_base_hunks=14 new_hunks=0`. Secrets focal comparó las líneas añadidas con la base, rc 0, `added_lines=1260 new_home_literals=0`. Clippy focal:
+
+```text
+$ cargo +stable clippy --offline --no-deps -p craft-anything-analysis -p craft-anything-ai -p craft-anything-engine -p craft-anything-platform -p craft-anything-ui-egui --all-targets -- -D warnings
+error: field assignment outside of initializer for an instance created with Default::default()
+    --> crates/ui-egui/src/workbench.rs:1354:9
+GATE_RESULT focal-clippy 101
+```
+
+Se corrigió el inicializador de los dos campos de estado de la prueba de 34ABA en el árbol de Luna, commit `cb0abd60f94733c8448e25d7f10bc1f34de0215c`, incorporado a verde como `618b59d75df85f4c33887162a5362585f02b26d7`, árbol `3b58fefafafa0167c9415fd245e68f07f03745b5`. La revisión independiente aprobó el delta: conserva los valores, valores por defecto y la aserción previamente acreditada. No modifica el código de producción.
+
+Segunda ventana focal sobre `618b59d7`, log `/tmp/janos-wave-focal-gates-reconciled-20261220.log`, SHA-256 `cb2b6a7094e90661dae843ccd30d9abb80900410d8028174bd7f326eefe872fc`.
+
+```text
+$ rustfmt +stable --check --edition 2024 --config skip_children=true crates/ui-egui/src/workbench.rs
+GATE_RESULT fmt-workbench 0
+$ cargo +stable clippy --offline --no-deps -p craft-anything-analysis -p craft-anything-ai -p craft-anything-engine -p craft-anything-platform -p craft-anything-ui-egui --all-targets -- -D warnings
+error: the loop variable `index` is used to index `output`
+    --> crates/ai/src/cli_agents/mod.rs:4541:22
+GATE_RESULT focal-clippy 101
+```
+
+La huella Cargo `test-lib-craft_anything_ui_egui.json` se generó en esta ejecución; el diagnóstico del test propio no reapareció. El aborto de los dos primeros Clippy dejó otros targets sin terminar. La pasada discriminante con `--keep-going` conservó los objetivos ya acreditados y permitió alcanzar los restantes. Log `/tmp/janos-wave-focal-clippy-complete-20261220.log`, SHA-256 `9c51a28e63f8cca12cdacff5a9b458153c47e1d46a1c3e8570ac8dad17dd2029`.
+
+```text
++ cargo +stable clippy --offline --keep-going --no-deps -p craft-anything-analysis -p craft-anything-ai -p craft-anything-engine -p craft-anything-platform -p craft-anything-ui-egui --all-targets -- -D warnings
+error: the loop variable `index` is used to index `output`
+    --> crates/ai/src/cli_agents/mod.rs:4541:22
+error: use of a disallowed type `std::sync::Mutex`
+  --> crates/engine/tests/ghidra_memory.rs:86:24
+error: use of a disallowed type `std::sync::Mutex`
+   --> crates/engine/tests/ghidra_memory.rs:114:20
+```
+
+Código de salida 101. Se alcanzaron Analysis y Platform y el conjunto de cinco paquetes, sin nuevos diagnósticos. Los tres diagnósticos corresponden a blobs íntegros idénticos entre base y candidato:
+
+| Ruta | Blob base y candidato |
+| --- | --- |
+| crates/ai/src/cli_agents/mod.rs | 6e9abf740e70447f5ed919eb89ae020aecac1ddf |
+| crates/engine/tests/ghidra_memory.rs | b871468e0eabb416348ac0ab780c8fd93ae00c63 |
+
+Se conserva rc 101 de Clippy y rc 1 de fmt/secrets globales por deuda ajena preexistente. Queda acreditado el delta propio, con las correcciones focales revisadas y comprobadas, sin nuevos diagnósticos ni nuevos avisos HOME y sin modificar reglas de lint. Layers, locks y wasm conservan las salidas positivas descritas. Sigue pendiente el escaneo de integración afectado.
