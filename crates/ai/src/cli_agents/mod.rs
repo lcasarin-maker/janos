@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::Duration;
@@ -1546,6 +1546,9 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
     let parser = Arc::new(Mutex::new(StreamParser::new(adapter.clone())));
     let (p2, tx2, tx_err, lost2, failure2) = (parser.clone(), tx.clone(), tx.clone(), lost.clone(), failure.clone());
     let (stderr_parser, stderr_lost) = (parser.clone(), lost.clone());
+    let stderr_output_lines = Arc::new(AtomicUsize::new(0));
+    let stderr_truncated = Arc::new(AtomicBool::new(false));
+    let (stderr_output_lines2, stderr_truncated2) = (stderr_output_lines.clone(), stderr_truncated.clone());
     let failed_tools = Arc::new(AtomicBool::new(false));
     let (failed_tools2, failed_tools3) = (failed_tools.clone(), failed_tools.clone());
     let stop2 = stop.clone();
@@ -1619,7 +1622,11 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
                 let _ = tx_err.send(event);
             }
             if !l.trim().is_empty() {
-                let _ = tx_err.send(AgentEvent::Output { text: l.to_string() });
+                if stderr_output_lines2.fetch_add(1, Ordering::SeqCst) < 200 {
+                    let _ = tx_err.send(AgentEvent::Output { text: l.to_string() });
+                } else if !stderr_truncated2.swap(true, Ordering::SeqCst) {
+                    let _ = tx_err.send(AgentEvent::Output { text: "stderr output truncated after 200 lines".into() });
+                }
             }
         })
         .remediation(format!("Install {}, or choose its program in Settings → AI.", display_for(&agent)));
@@ -4499,6 +4506,33 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
         let mut output: Vec<_> = receiver.try_iter().collect();
         output.push(done);
         output
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stderr_feed_is_bounded_and_late_signals_are_parsed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("codex");
+        let script = "#!/bin/sh\nif [ \"$2\" = \"--help\" ]; then echo --json; exit 0; fi\ni=0; while [ $i -lt 400 ]; do echo noise-$i >&2; i=$((i+1)); done\necho 'Error: thread/resume: thread/resume failed: no rollout found for thread id missing-thread (code -32600)' >&2\nexit 1\n";
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = BackendConfig { name: "Codex".into(), kind: BackendKind::AgentCli, model: "codex".into(), base_url: None, ssh_host: None, enabled: true };
+        let options = BackendOptions { command: Some(program.display().to_string()), ..Default::default() };
+        let spec = CliSpec::new(config, options, false, None);
+        let events = run_once(&spec);
+        let output: Vec<_> = events.iter().filter_map(|event| match event {
+            AgentEvent::Output { text } => Some(text.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(output.len(), 201, "stderr feed did not preserve its capped output: {output:?}");
+        for index in 0..200 {
+            assert_eq!(output[index], format!("noise-{index}"));
+        }
+        assert!(!output.contains(&"noise-200"));
+        assert_eq!(output.iter().filter(|line| **line == "stderr output truncated after 200 lines").count(), 1, "{output:?}");
+        assert!(events.iter().any(|event| matches!(event, AgentEvent::Error { message, .. } if message.contains("earlier conversation about this project")), "late stderr signal was not parsed: {events:?}");
+        assert!(matches!(events.last(), Some(AgentEvent::TurnDone { .. })), "missing final turn event: {events:?}");
     }
 
     /// Deep mode cannot shield what runs on another computer, nor the ssh client here, so a
