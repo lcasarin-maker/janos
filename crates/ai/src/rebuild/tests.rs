@@ -4152,6 +4152,14 @@ fn translated_control_states_pair_only_with_stable_identity_unpictured_homonyms(
     ]});
     assert!(pair_states(&pictured, &ambiguous)[0].1.is_none());
     assert!(pair_states(&ambiguous, &pictured)[0].1.is_none());
+    let identified = json!({"states": [
+        {"kind": "menu", "label": "Help", "control_id": "id:help", "file": "one.png"},
+        {"kind": "menu", "label": "Help", "control_id": "id:other", "opened": false, "changed": []}
+    ]});
+    // The old capture has no identifier, so both original controls could match its picture.
+    assert!(pair_states(&identified, &pictured)[0].1.is_none());
+    let built = json!({"states": [{"kind": "menu", "label": "Ayuda", "control_id": "id:help", "file": "one.png"}]});
+    assert_eq!(pair_states(&identified, &built)[0].1, Some(&built["states"][0]));
 }
 
 #[test]

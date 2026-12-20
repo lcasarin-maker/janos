@@ -716,7 +716,15 @@ fn web_page_states_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutpu
         let start = eval(&mut client, "location.href", &dl)?.as_str().unwrap_or_default().to_string();
         let found = eval(&mut client, &FIND_STATES_JS.replace("__MAX__", &p.max_states.to_string()), &dl)?;
         let found = found.as_array().cloned().unwrap_or_default();
-        let mut states = Vec::new();
+        // Preserve the full planned inventory even when a control cannot be opened or pictured.
+        // A skipped homonym must still prevent an ambiguous label match between captures.
+        let mut states = found.iter().enumerate().map(|(n, c)| {
+            let mut row = json!({"index": n, "kind": c.get("kind"), "label": c.get("label"), "changed": [], "opened": false});
+            if let Some(id) = c.get("control_id").and_then(Value::as_str) {
+                row["control_id"] = json!(id);
+            }
+            row
+        }).collect::<Vec<_>>();
         for (n, c) in found.iter().enumerate() {
             if dl.expired() {
                 break;
@@ -735,10 +743,9 @@ fn web_page_states_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutpu
             settle(&mut client, 700)?;
             let after = eval(&mut client, &STATE_JS.replace("__I__", &i), &dl).unwrap_or(Value::Null);
             let changed = state_change(&before, &after);
-            let mut row = json!({"index": n, "kind": c.get("kind"), "label": c.get("label"), "changed": changed});
-            if let Some(id) = c.get("control_id").and_then(Value::as_str) {
-                row["control_id"] = json!(id);
-            }
+            let row = &mut states[n];
+            row["changed"] = json!(changed);
+            row["opened"] = json!(true);
             if !changed.contains(&"address changed") {
                 let shot = client.call("Page.captureScreenshot", json!({"format": "png"}), None, &dl)?;
                 if let Some(data) = shot.get("data").and_then(Value::as_str) {
@@ -759,7 +766,6 @@ fn web_page_states_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutpu
                 let _ = eval(&mut client, &RESELECT_TAB_JS.replace("__I__", &i), &dl);
             }
             settle(&mut client, 300)?;
-            states.push(row);
         }
         Ok((start, states, found.len()))
     })();
@@ -769,10 +775,11 @@ fn web_page_states_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutpu
     write_new_file(&out, &["states.json".into()], &json_bytes).map_err(ToolError::invalid)?;
     let shown = shown_url(&start);
     let pictured = states.iter().filter(|s| s.get("file").is_some()).count();
+    let opened = states.iter().filter(|s| s["opened"] == true).count();
     let summary = if found == 0 {
         format!("{shown} has no menus, pop-ups, tabs or collapsed sections to open.")
     } else {
-        format!("Opened {} of {found} control(s) on {shown}; {pictured} pictured in {}.", states.len(), out.display())
+        format!("Opened {} of {found} control(s) on {shown}; {pictured} pictured in {}.", opened, out.display())
     };
     let browser = site.handle();
     let ev = EvidenceBuilder::new(
@@ -786,7 +793,7 @@ fn web_page_states_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutpu
     .confidence(Confidence::Observed)
     .authority(Authority::OurRun)
     .limitation(Limitation::new("first_controls", "Only the first controls found are opened, one at a time; menus inside menus and hover-only menus are not."))
-    .coverage(Coverage::complete(states.len() as u64))
+    .coverage(Coverage::complete(opened as u64))
     .location(Location::new("url", start))
     .build()?;
     Ok(ToolOutput::evidence(ev))
@@ -1944,7 +1951,11 @@ for (const b of document.querySelectorAll('[data-panel]')) b.onclick = () => {
         e.call("web_page_states_capture", json!({"output_directory": out.display().to_string(), "max_states": 4}), cli()).unwrap();
         let rows: Value = serde_json::from_str(&std::fs::read_to_string(out.join("states.json")).unwrap()).unwrap();
         let rows = rows["states"].as_array().unwrap();
-        assert!(!rows.iter().any(|row| row["label"] == "Removed"));
+        let removed = rows.iter().find(|row| row["label"] == "Removed").expect("skipped original control remains in the inventory");
+        assert_eq!(removed["control_id"], "id:removed");
+        assert_eq!(removed["opened"], false);
+        assert!(removed.get("file").is_none());
+        assert!(removed.get("sha256").is_none());
         for (label, id, colour) in [("Target", "id:target", [255, 0, 0]), ("Other", "id:other", [0, 0, 255])] {
             let row = rows.iter().find(|row| row["label"] == label).expect("control captured after navigation");
             assert_eq!(row["control_id"], id);
