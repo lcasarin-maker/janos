@@ -4531,7 +4531,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
         }
         assert!(!output.contains(&"noise-200"));
         assert_eq!(output.iter().filter(|line| **line == "stderr output truncated after 200 lines").count(), 1, "{output:?}");
-        assert!(events.iter().any(|event| matches!(event, AgentEvent::Error { message, .. } if message.contains("earlier conversation about this project")), "late stderr signal was not parsed: {events:?}");
+        assert!(events.iter().any(|event| matches!(event, AgentEvent::Error { message, .. } if message.contains("earlier conversation about this project"))), "late stderr signal was not parsed: {events:?}");
         assert!(matches!(events.last(), Some(AgentEvent::TurnDone { .. })), "missing final turn event: {events:?}");
     }
 
