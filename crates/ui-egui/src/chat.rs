@@ -782,6 +782,35 @@ fn code_block(ui: &mut Ui, code: &str, t: &Tokens) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn recovery_dropdown_has_an_accessible_name_and_keeps_its_prompt() {
+        use craft_anything_engine::Mode;
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
+
+        let mut app = crate::demo::app(crate::demo::engine(Mode::Beginner, true));
+        // A disabled entry in the in-memory display fixture; no configuration is changed.
+        app.backends[0].enabled = false;
+        app.state.backend = Some(app.backends[0].name.clone());
+        let mut fonts_ready = false;
+        let mut harness = Harness::builder().build_ui_state(
+            move |ui, app| {
+                if !std::mem::replace(&mut fonts_ready, true) {
+                    theme::install_fonts(ui.ctx());
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                disabled_backend_recovery(app, ui);
+            },
+            app,
+        );
+        harness.run_steps(3);
+        let prompt = tr("Choose another AI");
+        let node = harness.get_by_role(Role::ComboBox);
+        assert_eq!(node.value().as_deref(), Some(prompt.as_str()));
+        assert_eq!(node.accesskit_node().label().as_deref(), Some(prompt.as_str()), "the recovery selector has its own accessible name");
+    }
+
     /// #825: the person's message and the answer each have a button that copies all of it.
     #[test]
     fn a_message_is_copied_whole() {
