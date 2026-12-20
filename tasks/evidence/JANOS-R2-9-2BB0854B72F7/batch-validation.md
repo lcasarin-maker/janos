@@ -169,3 +169,58 @@ test schema_form::tests::enum_controls_are_named_by_their_schema_fields ... ok
 ```
 
 El delta local acredita A, limitado a nombres accesibles del formulario dinámico. B permanece suspendido por el control negativo inesperadamente verde anterior; los otros criterios de la ficha siguen pendientes. El escaneo afectado sobre `21b52f27e91e04ec31bd529663e2f4d7042344ea` terminó rc1 por deuda pendiente: 9/9 fichas cerradas verificadas, 2 abiertas positivas y una abierta con fallo esperado, cero CNR. Véanse [comando y recibos](../JANOS-R3-11-62D1930F4E17/batch-validation.md#escaneo-afectado-de-integración-completado). La única ficha abierta con fallo esperado es 2BB; el centinela agregado continúa reflejando criterios restantes. Integración pendiente del delta A; la ficha permanece abierta.
+
+## Apéndice: D. Márgenes asimétricos (candidato local)
+
+Ejecutado 2026-12-20. Verde `17186027e18f11cf7781d366a37d9d1d760ff19f`, árbol `29a6248db6da2b7b2c8bac9867adb1d1e0d749d5`; rojo test-only `d6e47340bcac57069ae8029373abd2f94df68d67`, árbol `689cdb44c8b1ed1c5259ff1bbc01e90d6152448a`. Pin de fuentes `b076417b5880bd4154bd22f00695b1d28c6bea83`, lock `01433e4475ac4563a4276c4a46c0e972d86fa613` en ambos. Este grupo incluye también la corrección independiente de enlaces accesibles.
+
+### D. Control discriminante sobre el candidato rojo
+
+```sh
+cargo +stable test --offline --locked -p craft-anything-ui-egui --lib -- --exact widgets::tests::a_text_link_exposes_its_name_and_supports_keyboard_and_pointer_activation theme::tests::screens_take_sizes_and_colours_from_the_scale --test-threads=1 --nocapture
+```
+
+Cargo rc101, dos pruebas fallidas. Salida literal del nominal D (extracto de líneas 27–35) y del resumen:
+
+```text
+test theme::tests::screens_take_sizes_and_colours_from_the_scale ...
+use the theme's scale (`space`, `pad`, the text sizes, `Tokens`):
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 242 filtered out; finished in 0.02s
+```
+
+La aserción identifica seis márgenes asimétricos literales en `workbench.rs`, `sidebar.rs` y `prompt_box.rs`. El instrumento inicial consignó rc4 por su adjudicación nominal; la revisión independiente confirmó que ambos rojos fueron causales. El recibo verde registra `RED_ADJUDICATION value=INDEPENDENT_REVIEW_BOTH_RED_CAUSAL` y `original_wrapper_rc=4 original_cargo_rc=101`.
+
+- Log `/tmp/janos-main3bc-ui-validation-20261220.red.log`, SHA-256 `3830d2a7e897b08b077559bf76bcdf624250e7b0be41631848940411176ef312`.
+- Recibo `/tmp/janos-main3bc-ui-validation-20261220.receipts`, SHA-256 `f70aea295d93706ab3c769d4abe50a4665f5f6f5001596dfdc56b10e279a267f`.
+
+### D. Positivo y suite de componente
+
+```sh
+cargo +stable test --offline --locked -p craft-anything-ui-egui --no-fail-fast -- --test-threads=1
+```
+
+rc0. Las 16 líneas de resumen suman 453 PASS, 0 fallos y 1 ignored; una ejecución hija aparece también en la sección de biblioteca. Las 15 secciones superiores suman 452 PASS únicos, 0 fallos y 1 ignored. Los 11 nominales del grupo pasan. Resultado literal del nominal D, línea 216:
+
+```text
+test theme::tests::screens_take_sizes_and_colours_from_the_scale ... ok
+```
+
+- Log `/tmp/janos-main3bc-ui-validation-green-20261220.suite.log`, SHA-256 `91b5046816e313417dd985c8707e1851f595852a4d010a9a3d2fb47bc775fb50`.
+- Recibo `/tmp/janos-main3bc-ui-validation-green-20261220.receipts`, SHA-256 `266adc7668f7424ed0d512231f56ac366d80707220943aa99fcc5497fb6c51ac`.
+
+El mismo recibo registra `FINISH suite=0 nominals=0 fmt=1 layers=0 locks=0 secrets=0 clean=0` y `FMT baseline=38 current=38 matched=38 novel=0`. La comparación de formato atribuye los 38 avisos a la base; su comprobación global mantiene rc1.
+
+### Alcance acreditado de D
+
+En `theme.rs` se amplía el control existente para detectar márgenes literales en las pantallas inspeccionadas y se concentran las seis agrupaciones de valores en tokens usados por `theme::pad`. El diff preserva exactamente las entradas de los cuatro márgenes (izquierda, derecha, superior, inferior):
+
+| Escena | Antes y después |
+|---|---|
+| Prompt | 16, 10, 14, 10 |
+| Adjunto del prompt | 8, 2, 2, 2 |
+| Sidebar vacío | 12, 8, 2, 2 |
+| Rail del workbench | 4, 8, 10, 8 |
+| Inspector del workbench | 8, 10, 10, 8 |
+| Consola del workbench | 8, 10, 4, 8 |
+
+El rojo y el verde acreditan la eliminación de esos márgenes dispersos y la regresión del uso de tokens en las pantallas inspeccionadas. La equivalencia de entradas y de aplicación a cada frame está comprobada por lectura del diff. Queda pendiente una medición comparativa de geometría o validación visual de esas escenas. La integración del candidato sigue pendiente. El criterio global de 2BB y su centinela permanecen abiertos; este apéndice sólo documenta el avance de D y conserva el estado de los otros criterios.
