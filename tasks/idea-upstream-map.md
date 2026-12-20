@@ -43,3 +43,16 @@ Consulta de lectura a GitHub a las 06:41 UTC. Los cuatro issues estaban `OPEN`, 
 | Ficha local | Contribución upstream | Alcance de correspondencia |
 |---|---|---|
 | `JANOS-R5-5-BD6A87F81608` | [Comentario en #769](https://github.com/storytold/craft-anything/issues/769#issuecomment-7882039968) | Aporte al issue existente sobre revisión de traducciones del aviso de sustitución del builder. La revisión humana de los catálogos sigue pendiente. |
+
+## 2026-12-20 · Una idea adicional y dos comentarios
+
+Recibos verificados en esta tanda a las 06:43 UTC. El issue #3126 estaba `OPEN`, sin asignados; no hay claim registrado.
+
+| Ficha local | Issue upstream | Alcance de correspondencia |
+|---|---|---|
+| `JANOS-R2-10-7FD998BD30B8` | [#3126](https://github.com/storytold/craft-anything/issues/3126) | Parcial: llevar al frente una ventana nativa de un pin ya en ejecución en Windows/Linux. Identificar y enfocar también la ventana de un proceso hijo sigue en el criterio local. |
+
+| Ficha local | Contribución upstream | Alcance de correspondencia |
+|---|---|---|
+| `JANOS-R5-4-00FDDC918841` | [Comentario en #73](https://github.com/storytold/craft-anything/issues/73#issuecomment-7882049990) | Verificación residual de detección de LM Studio con puertos configurados no predeterminados. La comprobación de su configuración en los tres sistemas operativos queda pendiente. |
+| `JANOS-R1-6-36300096198F` | [Comentario en #1077](https://github.com/storytold/craft-anything/issues/1077#issuecomment-7882050596) | Verificar con Unity Hub en ejecución y distinguirlo de la detección de editores existente en #1467. La acreditación local sigue pendiente. |
