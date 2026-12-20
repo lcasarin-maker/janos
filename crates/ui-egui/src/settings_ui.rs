@@ -327,7 +327,7 @@ fn general(app: &mut CraftApp, ui: &mut Ui) {
     }
     one_control(ui, "When a folder you pick has files", "Whether they're the app to edit in place, or material the app starts from beside them.", |ui| {
         let current = crate::folders::EXISTING_CHOICES.iter().find(|(_, v)| *v == app.settings.existing_files).map_or("Ask each time", |(l, _)| *l);
-        widgets::combo(ui, widgets::dropdown("existing-files"), ui.spacing().combo_width, tr(current), |ui| {
+        settings_dropdown(ui, SettingsDropdown::ExistingFiles, tr(current), |ui| {
             for (label, value) in crate::folders::EXISTING_CHOICES {
                 if widgets::menu_item(ui, app.settings.existing_files == value, tr(label)).clicked() {
                     app.settings.existing_files = value;
@@ -407,7 +407,7 @@ fn language(app: &mut CraftApp, ui: &mut Ui) {
     one_control(ui, "Language", "", |ui| {
         let selected = (!app.settings.language.trim().is_empty()).then(|| crate::i18n::language_from_tag(&app.settings.language).unwrap_or("en"));
         let current = LANGUAGES.iter().find(|l| Some(l.code) == selected).map(|l| l.name).unwrap_or("System");
-        widgets::combo(ui, widgets::dropdown("lang"), ui.spacing().combo_width, tr(current), |ui| {
+        let combo = widgets::combo(ui, widgets::dropdown("lang"), ui.spacing().combo_width, tr(current), |ui| {
             if widgets::menu_item(ui, app.settings.language.trim().is_empty(), tr("System")).clicked() {
                 app.settings.language.clear();
                 crate::i18n::set_language("");
@@ -421,6 +421,7 @@ fn language(app: &mut CraftApp, ui: &mut Ui) {
                 }
             }
         });
+        widgets::named(combo.response, "Language");
     });
 }
 
@@ -538,13 +539,47 @@ fn billing_words(billing: Billing, tr: impl Fn(&str) -> String) -> (String, Stri
     }
 }
 
+#[derive(Clone, Copy)]
+enum SettingsDropdown<'a> {
+    ExistingFiles,
+    Model(&'a str),
+    Effort(&'a str),
+    Context(&'a str),
+    PictureModel,
+}
+
+fn settings_dropdown(ui: &mut Ui, kind: SettingsDropdown<'_>, selected: impl Into<egui::WidgetText>, menu: impl FnOnce(&mut Ui)) -> egui::Response {
+    let combo = match kind {
+        SettingsDropdown::ExistingFiles => widgets::dropdown("existing-files"),
+        SettingsDropdown::Model(backend) => widgets::dropdown(("model", backend)).width(ui.available_size_before_wrap().x).truncate(),
+        SettingsDropdown::Effort(backend) => widgets::dropdown(("effort", backend)),
+        SettingsDropdown::Context(backend) => widgets::dropdown(("model-context", backend)),
+        SettingsDropdown::PictureModel => widgets::dropdown("image-model"),
+    };
+    let response = if matches!(kind, SettingsDropdown::ExistingFiles) {
+        widgets::combo(ui, combo, ui.spacing().combo_width, selected, menu).response
+    } else {
+        combo.selected_text(selected).show_ui(ui, menu).response
+    };
+    widgets::named(
+        response,
+        match kind {
+            SettingsDropdown::ExistingFiles => "When a folder you pick has files",
+            SettingsDropdown::Model(_) => "Model",
+            SettingsDropdown::Effort(_) => "Effort:",
+            SettingsDropdown::Context(_) => "Context window",
+            SettingsDropdown::PictureModel => "Picture model",
+        },
+    )
+}
+
 /// Keep both selectors in place while their model-specific choices load or fail. Loading is
 /// scheduled after drawing, and a failed lookup stays visible until explicitly retried.
 fn model_options_loading(ui: &mut Ui, backend: &str) {
     ui.add_enabled_ui(false, |ui| {
         controls(ui, |ui| {
             ui.label(tr("Context window"));
-            widgets::dropdown(("model-context", backend)).selected_text(tr("Default")).show_ui(ui, |_| {});
+            settings_dropdown(ui, SettingsDropdown::Context(backend), tr("Default"), |_| {});
         });
     });
 }
@@ -760,18 +795,14 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                                             m.to_string()
                                         }
                                     };
-                                    let r = widgets::dropdown(("model", &b.name))
-                                        .width(ui.available_size_before_wrap().x)
-                                        .selected_text(shown(&picked))
-                                        .truncate()
-                                        .show_ui(ui, |ui| {
-                                            for m in models {
-                                                if widgets::menu_item_truncated(ui, *m == picked, shown(m)).on_hover_text(m).clicked() && *m != picked {
-                                                    chosen_model = Some((b.name.clone(), m.clone()));
-                                                }
+                                    let r = settings_dropdown(ui, SettingsDropdown::Model(&b.name), shown(&picked), |ui| {
+                                        for m in models {
+                                            if widgets::menu_item_truncated(ui, *m == picked, shown(m)).on_hover_text(m).clicked() && *m != picked {
+                                                chosen_model = Some((b.name.clone(), m.clone()));
                                             }
-                                        });
-                                    r.response.on_hover_text(&picked);
+                                        }
+                                    });
+                                    r.on_hover_text(&picked);
                                     if widgets::caption_link(ui, "Cancel").clicked() {
                                         close_picker = true;
                                     }
@@ -780,7 +811,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                             if !effort_levels.is_empty() {
                                 ui.label(RichText::new(tr("Effort:")).color(t.text_faint).size(theme::CAPTION));
                                 let shown = effort.map_or("default", craft_anything_ai::Effort::as_str);
-                                widgets::dropdown(("effort", &b.name)).selected_text(shown).show_ui(ui, |ui| {
+                                settings_dropdown(ui, SettingsDropdown::Effort(&b.name), shown, |ui| {
                                     // Claude always has a level; an OpenAI-style API is sent none until one is chosen.
                                     let unset = (effort_levels != craft_anything_ai::Effort::ALL).then_some(None);
                                     for e in unset.into_iter().chain(effort_levels.iter().map(|&e| Some(e))) {
@@ -805,7 +836,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                                             .and_then(|value| choices.context.iter().find(|choice| choice.value == value))
                                             .map(|choice| tr(&choice.label))
                                             .unwrap_or_else(|| tr("Default"));
-                                        widgets::dropdown(("model-context", &b.name)).selected_text(label).show_ui(ui, |ui| {
+                                        settings_dropdown(ui, SettingsDropdown::Context(&b.name), label, |ui| {
                                             changed |= widgets::menu_choice(ui, &mut draft.context, None, tr("Default"));
                                             for choice in &choices.context {
                                                 changed |= widgets::menu_choice(ui, &mut draft.context, Some(choice.value), tr(&choice.label));
@@ -1533,7 +1564,7 @@ fn builds(app: &mut CraftApp, ui: &mut Ui) {
     let table = craft_anything_engines::assets::Catalogue::built_in();
     one_control(ui, "Picture model", "What pictures and textures are made with.", |ui| {
         let current = table.image_model(a.image_model.as_deref()).or_else(|_| table.image_model(None)).map(|m| m.name.clone()).unwrap_or_default();
-        widgets::dropdown("image-model").selected_text(current).show_ui(ui, |ui| {
+        settings_dropdown(ui, SettingsDropdown::PictureModel, current, |ui| {
             for m in table.images() {
                 let cost = m.cost(craft_anything_engines::assets::Shape::Square);
                 let label = if cost > 0.0 {
@@ -1849,6 +1880,122 @@ mod tests {
     use super::*;
     use crate::{Done, builders::AgentModelPicker, demo, jobs::Finished};
     use craft_anything_ai::{BackendConfig, BackendKind};
+
+    fn assert_settings_dropdown_named(kind: SettingsDropdown<'static>, name: &str) {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
+
+        let mut fonts_ready = false;
+        let mut harness = Harness::builder().build_ui(move |ui| {
+            if !std::mem::replace(&mut fonts_ready, true) {
+                theme::install_fonts(ui.ctx());
+                ui.ctx().request_repaint();
+                return;
+            }
+            let _ = ui.button("Previous control");
+            settings_dropdown(ui, kind, "Current value", |_| panic!("focusing the selector must not open its menu"));
+        });
+        harness.run_steps(3);
+        let label = tr(name);
+        let node = harness.get_by_role(Role::ComboBox);
+        assert_eq!(node.value().as_deref(), Some("Current value"));
+        assert_eq!(node.accesskit_node().label().as_deref(), Some(label.as_str()));
+        harness.get_by_label("Previous control").focus();
+        harness.run_steps(3);
+        harness.key_press(egui::Key::Tab);
+        harness.run_steps(3);
+        assert!(harness.get_by_role_and_label(Role::ComboBox, &label).is_focused());
+    }
+
+    #[test]
+    fn settings_dropdown_existing_files_has_an_accessible_name() {
+        assert_settings_dropdown_named(SettingsDropdown::ExistingFiles, "When a folder you pick has files");
+    }
+
+    #[test]
+    fn settings_dropdown_model_has_an_accessible_name() {
+        assert_settings_dropdown_named(SettingsDropdown::Model("fixture"), "Model");
+    }
+
+    #[test]
+    fn settings_dropdown_effort_has_an_accessible_name() {
+        assert_settings_dropdown_named(SettingsDropdown::Effort("fixture"), "Effort:");
+    }
+
+    #[test]
+    fn settings_dropdown_context_has_an_accessible_name() {
+        assert_settings_dropdown_named(SettingsDropdown::Context("fixture"), "Context window");
+    }
+
+    #[test]
+    fn settings_dropdown_picture_model_has_an_accessible_name() {
+        assert_settings_dropdown_named(SettingsDropdown::PictureModel, "Picture model");
+    }
+
+    #[test]
+    fn settings_dropdown_loading_context_is_named_and_disabled() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
+
+        let mut fonts_ready = false;
+        let mut harness = Harness::builder().build_ui(move |ui| {
+            if !std::mem::replace(&mut fonts_ready, true) {
+                theme::install_fonts(ui.ctx());
+                ui.ctx().request_repaint();
+                return;
+            }
+            let _ = ui.button("Previous control");
+            model_options_loading(ui, "fixture");
+            let _ = ui.button("Next control");
+        });
+        harness.run_steps(3);
+        let label = tr("Context window");
+        let node = harness.get_by_role(Role::ComboBox);
+        assert_eq!(node.value().as_deref(), Some(tr("Default").as_str()));
+        assert_eq!(node.accesskit_node().label().as_deref(), Some(label.as_str()));
+        assert!(node.accesskit_node().is_disabled());
+        harness.get_by_label("Previous control").focus();
+        harness.run_steps(3);
+        harness.key_press(egui::Key::Tab);
+        harness.run_steps(3);
+        assert!(harness.get_by_label("Next control").is_focused());
+        assert!(!harness.get_by_role_and_label(Role::ComboBox, &label).is_focused());
+    }
+
+    #[test]
+    fn general_language_combobox_names_its_setting_and_keeps_its_value() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
+
+        for (initial, displayed) in [("", "System"), ("en", "English")] {
+            let mut app = demo::app(demo::engine(Mode::Beginner, true));
+            app.settings.language = initial.into();
+            let mut fonts_ready = false;
+            let mut harness = Harness::builder().build_ui_state(
+                move |ui, app| {
+                    if !std::mem::replace(&mut fonts_ready, true) {
+                        theme::install_fonts(ui.ctx());
+                        ui.ctx().request_repaint();
+                        return;
+                    }
+                    let _ = ui.button("Previous control");
+                    language(app, ui);
+                },
+                app,
+            );
+            harness.run_steps(3);
+            let label = tr("Language");
+            let node = harness.get_by_role(Role::ComboBox);
+            assert_eq!(node.value().as_deref(), Some(tr(displayed).as_str()));
+            assert_eq!(node.accesskit_node().label().as_deref(), Some(label.as_str()), "the language selector has its own accessible name");
+            harness.get_by_label("Previous control").focus();
+            harness.run_steps(3);
+            harness.key_press(egui::Key::Tab);
+            harness.run_steps(3);
+            assert!(harness.get_by_role_and_label(Role::ComboBox, &label).is_focused());
+            assert_eq!(harness.state().settings.language, initial, "focus alone does not change the language");
+        }
+    }
 
     /// The command typed for an SSH agent is what gets added and checked; another account keeps the
     /// configured command, and a local agent has none.
