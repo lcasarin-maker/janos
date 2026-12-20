@@ -56,3 +56,21 @@ Recibos verificados en esta tanda a las 06:43 UTC. El issue #3126 estaba `OPEN`,
 |---|---|---|
 | `JANOS-R5-4-00FDDC918841` | [Comentario en #73](https://github.com/storytold/craft-anything/issues/73#issuecomment-7882049990) | Verificación residual de detección de LM Studio con puertos configurados no predeterminados. La comprobación de su configuración en los tres sistemas operativos queda pendiente. |
 | `JANOS-R1-6-36300096198F` | [Comentario en #1077](https://github.com/storytold/craft-anything/issues/1077#issuecomment-7882050596) | Verificar con Unity Hub en ejecución y distinguirlo de la detección de editores existente en #1467. La acreditación local sigue pendiente. |
+
+## 2026-12-20 · Referencias de PR abiertas
+
+Las PR amplias #416 y #503 siguen abiertas. El mantenedor incorporó sus objetivos a R2.11 y R2.12 y solicitó desglosar el trabajo. Las referencias permiten evitar publicaciones redundantes; no constituyen claims, implementación acreditada ni cierre local.
+
+| Ficha local | PR upstream | Alcance |
+|---|---|---|
+| `JANOS-R2-11-20967385E446` | [#416](https://github.com/storytold/craft-anything/pull/416) | Referencia a la propuesta de ejecución y persistencia de goals (incluye pausas, exclusión y tiempo activo). |
+| `JANOS-R2-11-5083B0D0902F` | [#416](https://github.com/storytold/craft-anything/pull/416) | Referencia a la propuesta de ejecución y persistencia de goals (incluye pausas, exclusión y tiempo activo). |
+| `JANOS-R2-11-8E52FAE4BAF9` | [#416](https://github.com/storytold/craft-anything/pull/416) | Referencia a la propuesta de ejecución y persistencia de goals (incluye pausas, exclusión y tiempo activo). |
+| `JANOS-R2-11-C435E6171EBC` | [#416](https://github.com/storytold/craft-anything/pull/416) | Referencia a la propuesta de ejecución y persistencia de goals (incluye pausas, exclusión y tiempo activo). |
+| `JANOS-R2-11-CEC472B90DEA` | [#416](https://github.com/storytold/craft-anything/pull/416) | Referencia a la propuesta de ejecución y persistencia de goals (incluye pausas, exclusión y tiempo activo). |
+| `JANOS-R2-12-FEE3CD4F0E45` | [#503](https://github.com/storytold/craft-anything/pull/503) | Referencia a la propuesta de proveedores de activos, selección/modelos, límites, contabilidad, pruebas live y compatibilidad. |
+| `JANOS-R2-12-101654D256BA` | [#503](https://github.com/storytold/craft-anything/pull/503) | Referencia a la propuesta de proveedores de activos, selección/modelos, límites, contabilidad, pruebas live y compatibilidad. |
+| `JANOS-R2-12-6AEE04CDB3A0` | [#503](https://github.com/storytold/craft-anything/pull/503) | Referencia a la propuesta de proveedores de activos, selección/modelos, límites, contabilidad, pruebas live y compatibilidad. |
+| `JANOS-R2-12-8BF08B294B7A` | [#503](https://github.com/storytold/craft-anything/pull/503) | Referencia a la propuesta de proveedores de activos, selección/modelos, límites, contabilidad, pruebas live y compatibilidad. |
+| `JANOS-R2-12-322282D4D1CE` | [#503](https://github.com/storytold/craft-anything/pull/503) | Referencia a la propuesta de proveedores de activos, selección/modelos, límites, contabilidad, pruebas live y compatibilidad. |
+| `JANOS-R2-12-E311070C8180` | [#503](https://github.com/storytold/craft-anything/pull/503) | Referencia a la propuesta de proveedores de activos, selección/modelos, límites, contabilidad, pruebas live y compatibilidad. |
