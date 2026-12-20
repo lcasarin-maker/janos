@@ -714,6 +714,25 @@ impl AgentLoop {
         context_budget_from(configured, refused, read, slot.is_some_and(|s| s.local))
     }
 
+    /// Refuse requests that cannot fit a known local window, even after trimming.
+    fn local_prompt_error(&self, system: &str, messages: &[Msg], tools: &[ToolDef]) -> Option<ToolError> {
+        let slot = self.chain.get(self.current)?;
+        if !slot.local {
+            return None;
+        }
+        let window = self
+            .server_windows
+            .get(&self.current)
+            .copied()
+            .or_else(|| self.read_windows.get(&self.current).and_then(|(_, window)| *window))?;
+        let size = context::estimate_tokens(messages).saturating_add(context::estimate_overhead(system, tools));
+        let budget = window - window / 4;
+        (size > budget).then(|| {
+            ToolError::invalid(format!("Estimated prompt of {size} tokens exceeds the input budget of {budget} for the local context window of {window} tokens."))
+                .with_remediation("Use a larger loaded context window or shorten the prompt and tool list.")
+        })
+    }
+
     /// Ask the current backend's server how large its context window is, so the budget fits the
     /// model instead of a guess: up to [`WINDOW_ASKS`] times, until it names one.
     fn ask_window(&mut self) {
@@ -765,6 +784,10 @@ impl AgentLoop {
         let cut = context::cut_point(&self.history)?;
         self.emit(AgentEvent::Status { text: "Making room: summarising the earlier work…".into() });
         let messages = context::with_summary_request(&self.history[..cut]);
+        if let Some(error) = self.local_prompt_error(system, &messages, &[]) {
+            self.host.journal("error", json!({"kind": "summary", "message": error.message}));
+            return None;
+        }
         let tag = self.tag().new_request(RequestType::Summary).held_for(std::mem::take(&mut self.held));
         let req = TurnRequest { system, messages: &messages, tools: &[], effort: Effort::Low, max_tokens: crate::anthropic::MAX_TOKENS, tag };
         let (stop, events) = (self.stop.clone(), self.events.clone());
@@ -852,22 +875,27 @@ impl AgentLoop {
             let mut tag = self.tag().held_for(std::mem::take(&mut self.held));
             tag.retry = std::mem::take(&mut self.resend);
             let req = TurnRequest { system, messages: &self.history, tools, effort: self.effort(), max_tokens: crate::anthropic::MAX_TOKENS, tag };
+            let prompt_error = self.local_prompt_error(system, &self.history, tools);
             let slot = self.chain.get_mut(self.current)?;
             *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = Asked { backend: slot.name.clone(), got_429: false };
-            let r = slot.model.turn(
-                &req,
-                &mut |d| match d {
-                    Delta::Text(t) => {
-                        produced = true;
-                        let _ = events.send(AgentEvent::TextDelta { text: t });
-                    }
-                    Delta::Status(text) => {
-                        let _ = events.send(AgentEvent::Status { text });
-                    }
-                    Delta::Thinking(_) => {}
-                },
-                &stop,
-            );
+            let r = if let Some(error) = prompt_error {
+                Err(error)
+            } else {
+                slot.model.turn(
+                    &req,
+                    &mut |d| match d {
+                        Delta::Text(t) => {
+                            produced = true;
+                            let _ = events.send(AgentEvent::TextDelta { text: t });
+                        }
+                        Delta::Status(text) => {
+                            let _ = events.send(AgentEvent::Status { text });
+                        }
+                        Delta::Thinking(_) => {}
+                    },
+                    &stop,
+                )
+            };
             match r {
                 Ok(r) => return Some(r),
                 Err(e) if e.code == ErrorCode::Cancelled => {
