@@ -26,6 +26,17 @@ impl Given {
     }
 }
 
+/// What limits an adapter's own shell commands (separate from our MCP build command).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellLimit {
+    /// The host configures the agent's shell ceiling.
+    Host,
+    /// The adapter has a confirmed independent ceiling.
+    Agent,
+    /// No confirmed ceiling; the run supplies long-step feed notices only.
+    FeedOnly,
+}
+
 /// What one adapter's builder gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Grants {
@@ -40,6 +51,7 @@ pub struct Grants {
     pub mid_turn_notes: Given,
     /// The message doesn't go through argv, so its length isn't the command line's limit.
     pub long_message: Given,
+    pub shell_limit: ShellLimit,
 }
 
 /// How a run reaches the agent by default: its arguments and environment, or an ACP session.
@@ -59,35 +71,36 @@ struct Declared {
     tool_server: Given,
     approvals: Given,
     mid_turn_notes: Given,
+    shell_limit: ShellLimit,
 }
 
 /// The table, one row per built-in adapter and the plain one. An ACP row's server and approvals
 /// ride the session; a per-message row's are checked against its arguments and environment.
 const DECLARED: &[Declared] = &[
-    Declared { id: "claude-code", path: Path::Argv, tool_server: Given::Yes, approvals: Given::Yes, mid_turn_notes: Given::Yes },
+    Declared { id: "claude-code", path: Path::Argv, tool_server: Given::Yes, approvals: Given::Yes, mid_turn_notes: Given::Yes, shell_limit: ShellLimit::Host },
     // `codex exec` can't stop to ask anyone, so a tool is either pre-approved or refused by the
     // person's own Codex policy (#540); commands stay inside Codex's sandbox.
-    Declared { id: "codex", path: Path::Argv, tool_server: Given::Yes, approvals: Given::No, mid_turn_notes: Given::No },
+    Declared { id: "codex", path: Path::Argv, tool_server: Given::Yes, approvals: Given::No, mid_turn_notes: Given::No, shell_limit: ShellLimit::FeedOnly },
     // No server in its arguments and no environment variable for one: a Gemini CLI builder runs
     // without our tools. Its ACP mode would hand them over, but that isn't the default.
-    Declared { id: "gemini-cli", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No },
+    Declared { id: "gemini-cli", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No, shell_limit: ShellLimit::FeedOnly },
     // The server goes in a private `OPENCODE_CONFIG` file the run names (#481); `--auto` decides
     // what it may do by itself.
-    Declared { id: "opencode", path: Path::Argv, tool_server: Given::Yes, approvals: Given::No, mid_turn_notes: Given::No },
+    Declared { id: "opencode", path: Path::Argv, tool_server: Given::Yes, approvals: Given::No, mid_turn_notes: Given::No, shell_limit: ShellLimit::FeedOnly },
     // Run with `--dangerously-skip-permissions`, and nothing hands it our server.
-    Declared { id: "antigravity", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No },
-    Declared { id: "hermes", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No },
+    Declared { id: "antigravity", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No, shell_limit: ShellLimit::FeedOnly },
+    Declared { id: "hermes", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No, shell_limit: ShellLimit::FeedOnly },
     // Nothing can ask in `-p`, so its changing tools are switched off outside a build instead.
-    Declared { id: "maki", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No },
-    Declared { id: "aider", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No },
-    Declared { id: "copilot", path: Path::Acp, tool_server: Given::Yes, approvals: Given::Yes, mid_turn_notes: Given::No },
-    Declared { id: "grok", path: Path::Acp, tool_server: Given::Yes, approvals: Given::Yes, mid_turn_notes: Given::No },
+    Declared { id: "maki", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No, shell_limit: ShellLimit::FeedOnly },
+    Declared { id: "aider", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No, shell_limit: ShellLimit::FeedOnly },
+    Declared { id: "copilot", path: Path::Acp, tool_server: Given::Yes, approvals: Given::Yes, mid_turn_notes: Given::No, shell_limit: ShellLimit::FeedOnly },
+    Declared { id: "grok", path: Path::Acp, tool_server: Given::Yes, approvals: Given::Yes, mid_turn_notes: Given::No, shell_limit: ShellLimit::FeedOnly },
     // Its print path gets neither; ACP (`acp = true` on the backend) hands over the server and
     // its permission requests, but isn't what a run does unless the person turned it on.
-    Declared { id: "devin", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No },
+    Declared { id: "devin", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No, shell_limit: ShellLimit::FeedOnly },
     // `kimi acp` takes our server in `session/new` and asks with `session/request_permission`;
     // its print mode (`kimi -p`) has neither, so it isn't used. No live run has checked either yet.
-    Declared { id: "kimi-code", path: Path::Acp, tool_server: Given::Yes, approvals: Given::Yes, mid_turn_notes: Given::No },
+    Declared { id: "kimi-code", path: Path::Acp, tool_server: Given::Yes, approvals: Given::Yes, mid_turn_notes: Given::No, shell_limit: ShellLimit::FeedOnly },
     // Its headless profile takes a patch overlay that holds the server, but no run has checked
     // that what it wants to do reaches our approval policy.
     Declared {
@@ -96,6 +109,7 @@ const DECLARED: &[Declared] = &[
         tool_server: Given::Yes,
         approvals: Given::NotYet("its headless profile asks nothing of the host, and no run has checked whether an approval request reaches us"),
         mid_turn_notes: Given::No,
+        shell_limit: ShellLimit::FeedOnly,
     },
     // `zcode.cjs -p` (#1781). ZCode reads servers from `~/.zcode/cli/config.json`, where Setup can
     // register ours, but a run hands it nothing for this build's project, and nothing in `-p`
@@ -108,6 +122,7 @@ const DECLARED: &[Declared] = &[
         ),
         approvals: Given::NotYet("`-p` can't ask anyone; `--mode build` decides what it does, and no run has checked what that mode refuses"),
         mid_turn_notes: Given::No,
+        shell_limit: ShellLimit::FeedOnly,
     },
     // Any other CLI: the prompt as its last argument, its output streamed as text.
     Declared {
@@ -116,6 +131,7 @@ const DECLARED: &[Declared] = &[
         tool_server: Given::No,
         approvals: Given::NotYet("nothing asks us; an agent with no adapter of its own is driven as a plain command line"),
         mid_turn_notes: Given::No,
+        shell_limit: ShellLimit::FeedOnly,
     },
 ];
 
@@ -135,6 +151,7 @@ pub fn grants(adapter: &dyn AgentAdapter) -> Grants {
         approvals: declared(id).map_or(not_stated, |d| d.approvals),
         resume: if adapter.resumes() { Given::Yes } else { Given::No },
         mid_turn_notes: declared(id).map_or(not_stated, |d| d.mid_turn_notes),
+        shell_limit: declared(id).map_or(ShellLimit::FeedOnly, |d| d.shell_limit),
         // ACP hands the message over in the session, so no command line is involved either way. A
         // message file is written only on this computer: over SSH it still goes in argv.
         long_message: if adapter.prompt_on_stdin() || adapter.reads_message_file() || path == Path::Acp { Given::Yes } else { Given::No },
@@ -281,10 +298,13 @@ mod tests {
         assert!(ids.contains(&"claude-code") && ids.contains(&"codex"), "the built-in adapters are listed");
         assert_eq!(ids.last(), Some(&"plain"), "the plain adapter comes last");
         assert_eq!(ids.len(), adapters().len() + 1, "one row per adapter, and the plain one");
+        for (id, grants) in &rows {
+            assert_eq!(grants.shell_limit, if *id == "claude-code" { ShellLimit::Host } else { ShellLimit::FeedOnly }, "{id}");
+        }
         let claude = rows.iter().find(|(id, _)| *id == "claude-code").map(|(_, g)| *g).expect("Claude Code's row");
         assert_eq!(
             claude,
-            Grants { tool_server: Given::Yes, approvals: Given::Yes, resume: Given::Yes, mid_turn_notes: Given::Yes, long_message: Given::Yes },
+            Grants { tool_server: Given::Yes, approvals: Given::Yes, resume: Given::Yes, mid_turn_notes: Given::Yes, long_message: Given::Yes, shell_limit: ShellLimit::Host },
             "Claude Code gets everything today; the other rows are what to bring up to it"
         );
     }

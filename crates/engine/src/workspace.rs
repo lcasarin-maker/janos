@@ -574,6 +574,9 @@ pub struct Manifest {
     /// (`Settings::questions`). The person's, like the budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub questions: Option<Questions>,
+    /// The person's ceiling for a build command; none uses the default in Settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_ceiling_secs: Option<u64>,
     /// What the builder's approvals get in this project, by kind of action; a kind that isn't here
     /// follows Auto mode ([`ActionKind::default_in`]). The person's, like the budget.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -634,6 +637,7 @@ impl Manifest {
             start_files: Vec::new(),
             builder: None,
             questions: None,
+            command_ceiling_secs: None,
             approvals: Default::default(),
             awaiting_check: false,
             not_working_checks: 0,
@@ -660,6 +664,7 @@ impl Manifest {
         self.allowed_actions = other.allowed_actions.clone();
         self.builder.clone_from(&other.builder);
         self.questions = other.questions;
+        self.command_ceiling_secs = other.command_ceiling_secs;
         self.approvals.clone_from(&other.approvals);
         self.name.clone_from(&other.name);
         self.website_language.clone_from(&other.website_language);

@@ -260,6 +260,7 @@ fn workspace(slug: &str, name: &str, request: &str, target: TargetRef, status: S
             start_files: Vec::new(),
             builder: None,
             questions: None,
+            command_ceiling_secs: None,
             approvals: Default::default(),
             awaiting_check: false,
             not_working_checks: 0,

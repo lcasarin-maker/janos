@@ -104,7 +104,7 @@ pub fn specs() -> Vec<ToolSpec> {
         spec(
             "build_command_run",
             "Run a build command",
-            "Run a command in app/ (npm install, npm run build, cargo build, the game engine's build…) and return its exit code and the end of its output. Common build commands go ahead; dev servers and watchers are refused (they never exit); anything else asks the person. Default limit 10 minutes, at most 2 hours.",
+            "Run a command in app/ (npm install, npm run build, cargo build, the game engine's build…) and return its exit code and the end of its output. Common build commands go ahead; dev servers and watchers are refused (they never exit); anything else asks the person. Default limit 20 minutes, up to the project or Settings ceiling (2 hours by default, at most 8).",
             "Runs a build step.",
             Effects::LAUNCHES_PROCESS.union(Effects::WRITES_FILESYSTEM).union(Effects::EXECUTES_FOREIGN_CODE),
             schema_of::<CommandParams>,
@@ -212,7 +212,7 @@ fn build_checklist(_ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Tool
 pub struct CommandParams {
     /// The command, run in app/ (`&&` joins steps).
     pub command: String,
-    /// Time limit in seconds (default 600, at most 7200).
+    /// Time limit in seconds (default 1200, capped by the configured ceiling).
     #[serde(default)]
     pub timeout_secs: Option<u64>,
 }
@@ -518,6 +518,8 @@ fn build_file_edit(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolE
 fn build_command_run(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: CommandParams = parse_params(params)?;
     let ws = workspace(ctx)?;
+    let ceiling = ctx.session.settings.build.command_ceiling(ws.manifest.command_ceiling_secs);
+    let timeout_secs = p.timeout_secs.unwrap_or(crate::settings::DEFAULT_COMMAND_TIMEOUT_SECS).clamp(1, ceiling);
     let app = ws.app_dir();
     std::fs::create_dir_all(&app).map_err(|e| ToolError::io(app.display(), e))?;
     // Asked under the name of the shell that runs it, so a command cmd reads differently isn't
@@ -545,12 +547,18 @@ fn build_command_run(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Too
     let out = command
         .args([flag, p.command.as_str()])
         .cwd(&app)
-        .timeout(Duration::from_secs(p.timeout_secs.unwrap_or(600).clamp(1, 7200)))
+        .timeout(Duration::from_secs(timeout_secs))
         .stdout_cap(4 * 1024 * 1024)
         .stderr_cap(4 * 1024 * 1024)
         .cancel_when(move || cancel.is_cancelled())
         .label("the build command")
-        .run()?;
+        .run().map_err(|error| {
+            if error.code == ErrorCode::TimedOut {
+                error.with_remediation(format!("For real build work, request timeout_secs up to {ceiling} seconds. A whole-disk search, watcher or server may never finish; use a bounded command instead."))
+            } else {
+                error
+            }
+        })?;
     let tail = |s: String| -> String {
         let skip = s.len().saturating_sub(OUTPUT_TAIL);
         let mut start = skip;
@@ -561,6 +569,7 @@ fn build_command_run(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Too
     };
     let mut v = json!({
         "command": p.command,
+        "timeout_secs": timeout_secs,
         "ran_in": ws.app_place(),
         "exit_code": out.code,
         "succeeded": out.success,
@@ -895,6 +904,14 @@ mod tests {
         manifest["command_ceiling_secs"] = json!(50_000);
         std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
         assert_eq!(run(Some(50_000))["timeout_secs"], 28_800);
+        #[cfg(unix)]
+        {
+            let err = call(&e, "build_command_run", json!({"command": "sleep 2", "timeout_secs": 1})).unwrap_err();
+            assert_eq!(err.code, ErrorCode::TimedOut);
+            assert!(err.message.contains("1 s"));
+            let remediation = err.remediation.unwrap_or_default();
+            assert!(remediation.contains("28800 seconds") && remediation.contains("watcher"), "{remediation}");
+        }
     }
 
     /// R5.4: a local model ran `cd app && cargo build` from inside app/, reading file paths and

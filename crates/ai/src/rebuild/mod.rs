@@ -924,16 +924,20 @@ pub(crate) fn agent_spec_for(
     entry: &crate::BackendEntry,
     opts: &RunOptions,
 ) -> Result<CliSpec, ToolError> {
-    let (deep, config_dir, targets, extra_mcp, shield) = {
+    let (deep, config_dir, targets, extra_mcp, shield, command_ceiling_secs) = {
         let session = engine.session();
         // Kept as a result: a run over SSH needs no shield here, and a local one reports the
         // refusal before its process starts.
         let shield = session.builder_shield(&[ws.root.as_path()]);
-        (!session.clean_room(), session.config_dir(), session.shared_targets(), session.settings.extra_mcp.clone(), shield)
+        (
+            !session.clean_room(), session.config_dir(), session.shared_targets(), session.settings.extra_mcp.clone(), shield,
+            session.settings.build.command_ceiling(ws.manifest.command_ceiling_secs),
+        )
     };
     refuse_deep_session_reuse_in_clean_room(ws, &entry.config.model, &entry.options.args, deep)?;
     Ok(CliSpec {
         builder: Some(Builder { investigation: Some(ws.investigation_dir()), inbox: ws.inbox_dir() }),
+        command_ceiling_secs,
         deep,
         targets,
         logs: Some(crate::failure_log::dir_in(&config_dir)),

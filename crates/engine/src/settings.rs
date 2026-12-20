@@ -149,6 +149,10 @@ pub struct Settings {
     pub not_loaded: Option<String>,
 }
 
+pub const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 20 * 60;
+pub const DEFAULT_COMMAND_CEILING_SECS: u64 = 2 * 3600;
+pub const MAX_COMMAND_CEILING_SECS: u64 = 8 * 3600;
+
 /// How builds are checked and when refining stops.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -171,6 +175,8 @@ pub struct BuildSettings {
     /// when the original has them too. Off by default: then only what the build makes worse
     /// than the original is flagged.
     pub a11y_floor: bool,
+    /// Maximum duration of a build command, unless the project specifies its own ceiling.
+    pub command_ceiling_secs: u64,
 }
 
 impl Default for BuildSettings {
@@ -183,11 +189,16 @@ impl Default for BuildSettings {
             picture_good_enough: None,
             parallel: 2,
             a11y_floor: false,
+            command_ceiling_secs: DEFAULT_COMMAND_CEILING_SECS,
         }
     }
 }
 
 impl BuildSettings {
+    pub fn command_ceiling(&self, project_override: Option<u64>) -> u64 {
+        project_override.unwrap_or(self.command_ceiling_secs).clamp(1, MAX_COMMAND_CEILING_SECS)
+    }
+
     /// The widths to compare at: the configured ones a capture can take (320-3840 px, at most 4),
     /// else the defaults (desktop, tablet and phone).
     pub fn widths(&self) -> Vec<u32> {

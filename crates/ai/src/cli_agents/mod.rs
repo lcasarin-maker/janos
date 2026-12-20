@@ -952,6 +952,8 @@ pub struct CliSpec {
     pub targets: Vec<craft_anything_engine::target::TargetContext>,
     /// Build mode: the agent may edit files in the working folder.
     pub builder: Option<Builder>,
+    /// Maximum time for a builder shell command, chosen from the project or Settings.
+    pub command_ceiling_secs: u64,
     /// A saved agent session to continue.
     pub resume: Option<String>,
     /// Deep mode: our MCP server runs in it, and a builder sees every tool and may read files
@@ -1025,6 +1027,7 @@ impl CliSpec {
             project,
             targets: Vec::new(),
             builder: None,
+            command_ceiling_secs: craft_anything_engine::settings::DEFAULT_COMMAND_CEILING_SECS,
             resume: None,
             deep: false,
             preamble: None,
@@ -1257,8 +1260,10 @@ impl CliConversation {
 /// The environment an agent program runs with: Claude Code's limits raised for a long build, and
 /// the effort it thinks with. Other agents ignore these names. Ours carries the run's mode, so our
 /// CLI the agent runs stays in Clean room unless the run is `deep`.
-fn agent_env(builder: bool, deep: bool, effort: Option<crate::model::Effort>) -> Vec<(&'static str, String)> {
-    let (tool, shell) = if builder { (24 * 3600, 8 * 3600) } else { (40 * 60, 10 * 60) };
+fn agent_env(builder: bool, deep: bool, effort: Option<crate::model::Effort>, command_ceiling_secs: u64) -> Vec<(&'static str, String)> {
+    use craft_anything_engine::settings::{DEFAULT_COMMAND_TIMEOUT_SECS, MAX_COMMAND_CEILING_SECS};
+    let (tool, shell) = if builder { (24 * 3600, command_ceiling_secs.clamp(1, MAX_COMMAND_CEILING_SECS)) } else { (40 * 60, 10 * 60) };
+    let default_shell = if builder { DEFAULT_COMMAND_TIMEOUT_SECS.min(shell) } else { shell / 2 };
     let ms = |secs: u64| (secs * 1000).to_string();
     vec![
         ("MCP_TOOL_TIMEOUT", ms(tool)),
@@ -1268,11 +1273,11 @@ fn agent_env(builder: bool, deep: bool, effort: Option<crate::model::Effort>) ->
         ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", if builder { "0" } else { "120000" }.into()),
         // A command that names no timeout stops at 20 minutes; a stuck `find /` or an app left on its
         // title screen held a builder for hours (#2429). A long build still asks for up to `shell`.
-        ("BASH_DEFAULT_TIMEOUT_MS", ms((shell / 2).min(20 * 60))),
+        ("BASH_DEFAULT_TIMEOUT_MS", ms(default_shell)),
         ("BASH_MAX_TIMEOUT_MS", ms(shell)),
         // After its last turn `claude -p` waits for the background subagents it started, but stops
         // them after 10 quiet minutes by default (#2428); a builder's may work for hours.
-        ("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", ms(shell)),
+        ("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", ms(if builder { 8 * 3600 } else { shell })),
         // High effort for Claude Code unless chosen. An environment variable rather than
         // `--effort`: it ranks highest, and an older Claude Code that doesn't know it ignores it.
         ("CLAUDE_CODE_EFFORT_LEVEL", crate::prompt::choose_effort(effort).as_str().into()),
@@ -1496,7 +1501,7 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
     // raised to match, so nothing cuts a long clone short (its defaults stop a quiet tool call at
     // 30 minutes and a background build at 10).
     let (turn, quiet) = if builder { (24 * 3600, 8 * 3600) } else { (30 * 60, 15 * 60) };
-    let mut env = agent_env(builder, spec.deep, spec.options.effort);
+    let mut env = agent_env(builder, spec.deep, spec.options.effort, spec.command_ceiling_secs);
     let tool_env = match &remote {
         None => adapter.mcp_env(&mcp, access),
         Some(host) => adapter.remote_tool_server(host, &mcp, access),
@@ -2442,15 +2447,20 @@ mod tests {
     /// Code's raised limits) go in the remote command itself.
     #[test]
     fn an_agent_over_ssh_gets_its_effort_on_the_other_computer() {
-        let env = agent_env(true, false, Some(crate::model::Effort::Max));
+        let env = agent_env(true, false, Some(crate::model::Effort::Max), craft_anything_engine::settings::DEFAULT_COMMAND_CEILING_SECS);
         assert!(env.contains(&("CLAUDE_CODE_EFFORT_LEVEL", "max".to_string())));
         assert!(env.contains(&("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0".to_string())));
         assert!(env.contains(&("BASH_DEFAULT_TIMEOUT_MS", "1200000".into())));
         assert!(env.contains(&("BASH_MAX_TIMEOUT_MS", "7200000".into())));
+        let shorter = agent_env(true, false, None, 300);
+        assert!(shorter.contains(&("BASH_DEFAULT_TIMEOUT_MS", "300000".into())));
+        assert!(shorter.contains(&("BASH_MAX_TIMEOUT_MS", "300000".into())));
+        let longest = agent_env(true, false, None, u64::MAX);
+        assert!(longest.contains(&("BASH_MAX_TIMEOUT_MS", "28800000".into())));
         let line = remote_command("claude", vec!["-p".into(), "it's".into()], &env);
         assert!(line.starts_with("env ") && line.contains(" CLAUDE_CODE_EFFORT_LEVEL=max ") && line.ends_with(" claude -p 'it'\\''s'"), "{line}");
         assert_eq!(crate::ssh::ssh_line_args("box", line.clone()).pop(), Some(line));
-        assert!(agent_env(false, false, None).contains(&("CLAUDE_CODE_EFFORT_LEVEL", "high".to_string())), "high unless chosen");
+        assert!(agent_env(false, false, None, craft_anything_engine::settings::DEFAULT_COMMAND_CEILING_SECS).contains(&("CLAUDE_CODE_EFFORT_LEVEL", "high".to_string())), "high unless chosen");
     }
 
     /// A folder under `~/` is in the other computer's home: its shell expands it, which it won't
@@ -4395,11 +4405,11 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
             }
         }
         for builder in [false, true] {
-            let ours: Vec<&str> = agent_env(builder, false, None).iter().map(|(name, _)| *name).filter(|name| name.starts_with("CRAFT_")).collect();
+            let ours: Vec<&str> = agent_env(builder, false, None, craft_anything_engine::settings::DEFAULT_COMMAND_CEILING_SECS).iter().map(|(name, _)| *name).filter(|name| name.starts_with("CRAFT_")).collect();
             assert_eq!(ours, [craft_anything_engine::AGENT_ENV]);
             // The value is the run's mode: only a Deep run lets our CLI inside the agent go Deep.
             for deep in [false, true] {
-                let env = agent_env(builder, deep, None);
+                let env = agent_env(builder, deep, None, craft_anything_engine::settings::DEFAULT_COMMAND_CEILING_SECS);
                 let value = env.iter().find(|(name, _)| *name == craft_anything_engine::AGENT_ENV).map(|(_, v)| std::ffi::OsString::from(v));
                 let mode = craft_anything_engine::cli_run_mode(value.as_deref(), Some(true));
                 assert_eq!(mode.deep_for_run, Some(deep), "{builder} {deep}: {value:?}");
