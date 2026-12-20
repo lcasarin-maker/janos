@@ -82,3 +82,37 @@ Rebuild comparte subárbol Git `9636b74e7b728a29aecea1e388b507491f7829ae` entre 
 ## Estado
 
 Los nominales UI, Engine y AI acreditan la consistencia observada durante intentos cambiados, espera fallida y refresh. No se corrió una revisión histórica roja. La ficha sigue bloqueada, con close_check centinela sin sustituir ni ejecutar. Pendientes revisión de evidencia, conciliación upstream, escaneo afectado e integración.
+
+## Preparación de absorción local
+
+Fecha de ejecución del antecedente: 2026-12-20. Los commits de integración #2516 y #2520, `6135cd20f1bc757afeb589b00ce728e1f5357d30` y `c85aceaf6cc1029e1f0158a45fbc17aab131ba5e`, son ancestros de la base local `6c26f08d10a7245bc03c481fbacea622db4faafb`. Revisión independiente aprobó la reutilización nominal del candidato `5a5991d9ba484ef139642d603a55afbb4ff9acb0`: los archivos UI project.rs, Engine inbox/delivery_tests.rs y feed.rs, AI rebuild/feed.rs, y Cargo.lock son idénticos a la base local. El mecanismo de pruebas es local y sintético.
+
+Comando literal de la línea 4 del log `/tmp/janos-wave-green-reconciled-20261220.log` (SHA256 `61332458371684ce60e78569bb274646b3678b7c02b7d77f6be9a413520212ad`):
+
+```sh
+cargo +stable test --offline --no-fail-fast -p craft-anything-analysis -p craft-anything-ai -p craft-anything-engine -p craft-anything-platform -p craft-anything-ui-egui -- --test-threads=1
+```
+
+Los 17 nominales listados por el close_check preparado aparecen como PASS en la salida (UI líneas 3153/3162/3168/3169/3171, Engine 1519/1533–1559, AI 528):
+
+```text
+test project::tests::a_failed_conversation_worker_retries_once_and_retains_known_history ... ok
+test project::tests::a_replacement_read_keeps_unsaved_rows_until_the_run_adopts_them ... ok
+test project::tests::an_answer_refresh_preserves_a_queued_message_until_a_run_adopts_it ... ok
+test project::tests::an_answer_save_failure_keeps_the_draft_and_can_be_retried ... ok
+test project::tests::attaching_refreshes_replies_saved_after_the_creation_snapshot ... ok
+test inbox::delivery_tests::publication_pairs_a_changed_retry_with_its_current_submission ... ok
+test inbox::delivery_tests::a_transient_confirmation_sync_error_recovers_in_the_same_wait ... ok
+test inbox::delivery_tests::persistent_confirmation_errors_stop_without_handing_out_an_answer ... ok
+test inbox::delivery_tests::finalization_retries_recheck_the_published_answer ... ok
+test inbox::delivery_tests::a_failed_request_withdrawal_returns_no_answer_and_keeps_publication_for_retry ... ok
+test inbox::delivery_tests::a_request_tombstoned_before_withdrawal_error_still_hands_out_its_answer_once ... ok
+test inbox::delivery_tests::a_transient_wait_read_error_recovers_before_delivering_once ... ok
+test inbox::delivery_tests::persistent_access_errors_stop_before_the_question_timeout ... ok
+test inbox::delivery_tests::an_unreadable_wait_retires_its_question_without_changing_evidence ... ok
+test inbox::delivery_tests::invalid_receipts_fail_without_polling_a_real_wait ... ok
+test feed::tests::a_failed_new_retry_does_not_block_a_stale_runs_later_events ... ok
+test rebuild::feed::tests::a_reply_replaced_before_a_sync_error_stays_visible_but_unconfirmed ... ok
+```
+
+El close_check cuenta los resultados por nombre, exige rc cero de cuatro grupos y excluye resultados de cero pruebas. No se ha ejecutado desde la preparación del cierre. Se reutilizan los nominales locales acreditados por revisión sin afirmar que se ejecutó otra suite ni cerrar la ficha antes de la conciliación del scanner e integración.
