@@ -4123,6 +4123,26 @@ fn website_check_pairs_opened_states_by_kind_and_label() {
 }
 
 #[test]
+fn translated_control_states_pair_only_with_stable_identity() {
+    use kinds::website::pair_states;
+    let original = json!({"states": [
+        {"kind": "menu", "label": "Products", "control_id": "id:products", "file": "one.png"},
+        {"kind": "tab", "label": "Pricing", "file": "two.png"},
+        {"kind": "menu", "label": "Help", "control_id": "id:duplicate", "file": "three.png"},
+        {"kind": "menu", "label": "Support", "control_id": "id:duplicate", "file": "four.png"},
+        {"kind": "section", "label": "FAQ", "file": "five.png"}
+    ]});
+    let built = json!({"states": [
+        {"kind": "tab", "label": "Precios", "file": "a.png"},
+        {"kind": "menu", "label": "Productos", "control_id": "id:products", "file": "b.png"},
+        {"kind": "menu", "label": "Ayuda", "control_id": "id:duplicate", "file": "c.png"},
+        {"kind": "section", "label": "FAQ", "file": "d.png"}
+    ]});
+    let pairs: Vec<_> = pair_states(&original, &built).into_iter().map(|(_, b)| b.and_then(|b| b["file"].as_str())).collect();
+    assert_eq!(pairs, [Some("b.png"), None, None, None, Some("d.png")]);
+}
+
+#[test]
 fn deeper_pages_come_from_the_captured_pages_links() {
     use kinds::website::{Route, pick_deeper_routes};
     let start = "https://shop.example.com/";
