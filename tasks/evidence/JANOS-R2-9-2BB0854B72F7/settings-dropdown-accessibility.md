@@ -88,3 +88,42 @@ Lib `rc=0 nominal=9/9 exact=True`; geometría `rc=0 nominal=1/1 exact=True`; wra
 | `.geometry.log` | `44e03634af1b7ed4031b1c6512daa3296c5cba96f8899c68f583f2866d3d2413` |
 
 El grupo acredita 10/10 nominales de presentación: cierre de ventana en los estados ejercitados, altura de etiqueta envuelta, nombre accesible y conservación de valores, y geometría de columnas en el harness de idiomas. Es evidencia parcial de UI. No se ejecutaron la suite completa, el escaneo de integración del agregado, ni los controles reservados afectados. La ficha 2BB sigue abierta con todos sus criterios y su evidencia de padding vigentes; la integración queda pendiente de las guardas aplicables.
+
+
+## Evidencia adicional de presentación — 2026-12-20
+
+Smoke About ejecutado sobre `b885d685a2cac0f6ec5ff2e06a787087155c44c5` (árbol `038761610d926d6860d5c3da75a11634ee3319d4`), con producto idéntico al candidato `4bfd692338e250a0585bc7dc06470d88312f3928` (árbol `bbce3d0b429fa641122ade91531c947b1a894d7d`). Se conservó fuera del candidato de integración la prueba geométrica adicional.
+
+Comando literal:
+```sh
+cargo +stable test --offline --locked -p craft-anything-ui-egui --test smoke -- --exact settings_about_shows_the_apps_version --test-threads=1
+```
+
+Resultado literal (rc 0):
+```text
+test settings_about_shows_the_apps_version ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 180 filtered out; finished in 0.06s
+```
+
+Preflight de fuentes 13/13, cuatro candados canónicos libres al inicio y al término. Recibo terminal rc 0. Artefactos locales (SHA-256):
+
+- `/tmp/janos-luna-ui-about-smoke-20261220.log`: `3c265945921bc8647369e6f9cab83eb934825ec39ebddce5e8d1f70ac9986c6f`.
+- `/tmp/janos-luna-ui-about-smoke-20261220.smoke.log`: `a34d424e694ca926656cbb8f56f104ce5f1cf89592974d068e6d3e6f75ebad85`.
+- `/tmp/janos-luna-ui-about-smoke-20261220.receipts`: `86fbffd48e11ff551d1c083b29e186b2e9a4f91da0a70faad5b5b73d1c8a8341`.
+
+Updates, según dictamen independiente, reutiliza exclusivamente este nominal observado en `17186027e18f11cf7781d366a37d9d1d760ff19f` (árbol `29a6248db6da2b7b2c8bac9867adb1d1e0d749d5`):
+```text
+test updates::tests::available_release_is_shown_but_never_installed_without_confirmation ... ok
+```
+
+Comando original de la ejecución histórica: `cargo +stable test --offline --locked -p craft-anything-ui-egui --no-fail-fast -- --test-threads=1`. Recibo de esa ejecución rc 0. El log `/tmp/janos-main3bc-ui-validation-green-20261220.suite.log:235` tiene SHA-256 `91b5046816e313417dd985c8707e1851f595852a4d010a9a3d2fb47bc775fb50`; su recibo `/tmp/janos-main3bc-ui-validation-green-20261220.receipts`, SHA-256 `266adc7668f7424ed0d512231f56ac366d80707220943aa99fcc5497fb6c51ac`.
+
+Identidad de blobs entre el candidato histórico, el candidato con prueba geométrica y el candidato de integración:
+
+| Ruta | Blob Git |
+| --- | --- |
+| `crates/ui-egui/src/updates.rs` | `d201434523665b6268a057bb979d3d7ef85c885e` |
+| `crates/ui-egui/tests/smoke.rs` | `e4b80c5d7a734406bc7ab149232b4b0345c326e2` |
+| `Cargo.lock` | `01433e4475ac4563a4276c4a46c0e972d86fa613` |
+
+Balance del candidato: 11 focales actuales PASS (10 de la sección anterior y el smoke About) y un nominal histórico Updates reutilizado. Las guardas reservadas y el escaneo de integración siguen pendientes. El candidato no tiene una suite completa acreditada y 2BB permanece abierta.
