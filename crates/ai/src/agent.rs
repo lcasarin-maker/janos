@@ -2495,6 +2495,256 @@ pub(crate) mod tests {
         }
     }
 
+    /// Ollama's dropped-request error can be recovered using its previously read window, without
+    /// replacing the conversation or applying the statistics of the shortened request to it.
+    fn dropped_local_request_refit_cases(cases: &[&str]) {
+        #[derive(Clone)]
+        struct Seen {
+            system: String,
+            tools: Vec<ToolDef>,
+            effort: Effort,
+            messages: Vec<Msg>,
+            retry: bool,
+        }
+        struct Local {
+            window: Option<u64>,
+            asks: Arc<std::sync::atomic::AtomicUsize>,
+            turns: VecDeque<Result<TurnResult, ToolError>>,
+            seen: Arc<Mutex<Vec<Seen>>>,
+            partial: bool,
+            cancelled: bool,
+        }
+        impl ChatModel for Local {
+            fn turn(&mut self, req: &TurnRequest<'_>, delta: &mut dyn FnMut(Delta), stop: &Stop) -> Result<TurnResult, ToolError> {
+                self.seen.lock().unwrap().push(Seen {
+                    system: req.system.into(),
+                    tools: req.tools.to_vec(),
+                    effort: req.effort,
+                    messages: req.messages.to_vec(),
+                    retry: req.tag.retry,
+                });
+                if self.partial {
+                    delta(Delta::Text("partial".into()));
+                }
+                if self.cancelled {
+                    stop.stop();
+                }
+                self.turns.pop_front().expect("unexpected model request")
+            }
+            fn model(&self) -> String {
+                "local".into()
+            }
+            fn context_window(&self, _: &crate::requests::Tag) -> Option<crate::window::Window> {
+                self.asks.fetch_add(1, Ordering::SeqCst);
+                self.window.map(|tokens| crate::window::Window { tokens, source: "test" })
+            }
+        }
+        let dropped = || Err(crate::http::status_error("Ollama (local)", 500, &json!({"error": "no user query found in messages"}).to_string()));
+        let answer = || {
+            let mut result = turn(vec![Block::Text { text: "done".into() }], StopReason::EndTurn).unwrap();
+            result.usage.input_tokens = 30_000;
+            Ok(result)
+        };
+        for &case in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let transcript = dir.path().join("transcript.json");
+            let old = if case == "unchanged" { "small result".into() } else { "old output ".repeat(800) };
+            let mut history = vec![
+                Msg::user_text("Keep the earlier instruction."),
+                Msg {
+                    role: Speaker::Assistant,
+                    blocks: vec![
+                        Block::Thinking { thinking: "earlier reasoning".into(), signature: "signature".into() },
+                        Block::ToolUse { id: "old".into(), name: "look".into(), input: json!({}) },
+                    ],
+                },
+                Msg {
+                    role: Speaker::User,
+                    blocks: vec![
+                        Block::ToolResult { tool_use_id: "old".into(), content: old.clone(), is_error: true },
+                        Block::Image { media_type: "image/png".into(), name: "fixture".into(), data: "cGljdHVyZQ==".into() },
+                    ],
+                },
+            ];
+            for _ in 0..context::KEEP_RECENT / 2 {
+                history.push(Msg { role: Speaker::Assistant, blocks: vec![Block::Text { text: "checked".into() }] });
+                history.push(Msg::user_text("Continue under the same instruction."));
+            }
+            history.push(Msg { role: Speaker::Assistant, blocks: vec![Block::ToolUse { id: "recent".into(), name: "look".into(), input: json!({}) }] });
+            history.push(Msg {
+                role: Speaker::User,
+                blocks: vec![Block::ToolResult { tool_use_id: "recent".into(), content: "recent output ".repeat(800), is_error: false }],
+            });
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let first = match case {
+                "unrelated" => Err(crate::http::status_error("Local", 500, "unavailable")),
+                "numeric_repeated" => Err(crate::http::status_error("Ollama (local)", 400, "This model's maximum context length is 32768 tokens.")),
+                _ => dropped(),
+            };
+            let second = match case {
+                "repeated" | "fallback" => dropped(),
+                "repeated_numeric" | "numeric_repeated" => {
+                    Err(crate::http::status_error("Ollama (local)", 400, "This model's maximum context length is 2048 tokens."))
+                }
+                _ => answer(),
+            };
+            let model = Local {
+                window: (case != "unknown").then_some(65_536),
+                asks: asks.clone(),
+                turns: VecDeque::from([first, second, answer()]),
+                seen: seen.clone(),
+                partial: case == "partial",
+                cancelled: case == "cancelled",
+            };
+            let mut chain = vec![ModelSlot {
+                name: "Ollama".into(),
+                model: Box::new(model),
+                local: case != "nonlocal",
+                effort: Some(Effort::High),
+                max_turns: 5,
+                context_tokens: if case == "insufficient" { 100 } else { 30_000 },
+                tools: Default::default(),
+            }];
+            if case == "fallback" {
+                chain.push(ModelSlot {
+                    name: "Fallback".into(),
+                    model: Box::new(Local {
+                        window: Some(65_536),
+                        asks: Arc::default(),
+                        turns: VecDeque::from([answer()]),
+                        seen: seen.clone(),
+                        partial: false,
+                        cancelled: false,
+                    }),
+                    local: true,
+                    effort: Some(Effort::Medium),
+                    max_turns: 5,
+                    context_tokens: 30_000,
+                    tools: Default::default(),
+                });
+            }
+            let host = Arc::new(FakeHost { calls: Mutex::default(), journal: Mutex::default() });
+            let (events, received) = std::sync::mpsc::channel();
+            let mut agent = AgentLoop {
+                host: host.clone(),
+                chain,
+                current: 0,
+                history,
+                system: None,
+                system_lean: false,
+                enabled: BTreeSet::from([Toolset::Core]),
+                cfg: LoopConfig { transcript: Some(transcript.clone()), ..Default::default() },
+                events,
+                waiters: Arc::default(),
+                stop: Stop::default(),
+                cancel: Arc::new(Mutex::new(CancelToken::default())),
+                meter: Meter::default(),
+                last_input: 0,
+                last_history_estimate: 0,
+                failure: Arc::default(),
+                asked: Arc::default(),
+                failed_builds: 0,
+                server_windows: BTreeMap::new(),
+                read_windows: BTreeMap::new(),
+                resend: false,
+                held: Duration::ZERO,
+            };
+            if case == "insufficient" {
+                // A previous small measured input lets the first request reach the server. The
+                // estimated projection still cannot fit the person's much smaller set budget.
+                agent.last_input = 10;
+                agent.last_history_estimate = context::estimate_tokens(&agent.history);
+            }
+            agent.handle("Keep this current instruction too.");
+            let events: Vec<_> = received.try_iter().collect();
+            let requests = seen.lock().unwrap();
+            assert_eq!(asks.load(Ordering::SeqCst), 1, "recovery must not query the window again");
+            if case == "numeric_repeated" {
+                assert_eq!(requests.len(), 2, "the existing numeric refit is attempted once");
+                assert_eq!(agent.server_windows.get(&0), Some(&32_768), "the regular numeric refit retains its first reported window");
+                assert_eq!(agent.context_budget(), 24_576);
+                continue;
+            }
+            let retried = matches!(case, "success" | "repeated" | "repeated_numeric" | "fallback");
+            let expected_requests = if case == "fallback" {
+                3
+            } else if retried {
+                2
+            } else {
+                1
+            };
+            assert_eq!(requests.len(), expected_requests, "{case}");
+            assert_eq!(old_result_len(&requests[0].messages), Some(old.len()), "{case}");
+            if retried {
+                let first = &requests[0];
+                let second = &requests[1];
+                assert_eq!((&first.system, &first.tools, first.effort), (&second.system, &second.tools, second.effort));
+                assert!(!first.retry && second.retry);
+                let mut restored = second.messages.clone();
+                let Block::ToolResult { content, .. } = &mut restored[2].blocks[0] else { panic!("old result missing") };
+                assert!(content.len() < old.len(), "old result must shrink");
+                *content = old.clone();
+                assert_eq!(restored, first.messages, "only the old tool result may change");
+            }
+            if case == "repeated_numeric" {
+                assert_eq!(agent.server_windows.get(&0), Some(&2048), "record the newly reported window even after the retry");
+                assert_eq!(agent.context_budget(), 1536, "use the smaller reported window on the next step");
+            }
+            if case == "fallback" {
+                assert_eq!(agent.current, 1);
+                assert_eq!(requests[2].messages, requests[0].messages, "fallback must receive the original conversation");
+                assert!(!requests[2].retry);
+                assert_eq!(requests[2].effort, Effort::Medium);
+                assert!(events.iter().any(|event| matches!(event, AgentEvent::TurnDone { backend, input_tokens: 30_000, .. } if backend == "Fallback")));
+            }
+            assert_eq!(old_result_len(&agent.history), Some(old.len()), "{case}: live history must remain complete");
+            let saved = context::load(&transcript, true).unwrap();
+            assert_eq!(old_result_len(&saved), Some(old.len()), "{case}: durable history must remain complete");
+            assert_eq!(serde_json::to_value(&saved).unwrap(), serde_json::to_value(&agent.history).unwrap());
+            assert!(!host.journal.lock().unwrap().iter().any(|(kind, entry)| kind == "context" && entry["action"] == "summary"));
+            if case == "success" {
+                assert!(events.iter().any(|event| matches!(event, AgentEvent::TurnDone { input_tokens: 30_000, .. })));
+                assert_eq!((agent.last_input, agent.last_history_estimate), (0, 0), "projected input must not be attributed to full history");
+                drop(requests);
+                agent.handle("Ask a follow-up.");
+                let requests = seen.lock().unwrap();
+                assert_eq!(requests.len(), 3);
+                assert_eq!(old_result_len(&requests[2].messages), Some(old.len()), "later turns use the full history");
+            } else if matches!(case, "repeated" | "repeated_numeric" | "unknown" | "unchanged" | "insufficient" | "partial" | "nonlocal") {
+                assert!(
+                    events.iter().any(|event| matches!(event, AgentEvent::Error { remediation: Some(text), .. } if text.contains("OLLAMA_CONTEXT_LENGTH"))),
+                    "{case}: {events:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dropped_local_request_refit_succeeds_without_mutating_history() {
+        dropped_local_request_refit_cases(&["success"]);
+    }
+
+    #[test]
+    fn dropped_local_request_refit_retries_only_once() {
+        dropped_local_request_refit_cases(&["repeated", "repeated_numeric"]);
+    }
+
+    #[test]
+    fn dropped_local_request_refit_preserves_regular_numeric_refit() {
+        dropped_local_request_refit_cases(&["numeric_repeated"]);
+    }
+
+    #[test]
+    fn dropped_local_request_refit_fallback_receives_full_history() {
+        dropped_local_request_refit_cases(&["fallback"]);
+    }
+
+    #[test]
+    fn dropped_local_request_refit_keeps_existing_failures() {
+        dropped_local_request_refit_cases(&["unknown", "unchanged", "insufficient", "partial", "cancelled", "unrelated", "nonlocal"]);
+    }
+
     /// A conversation kept in `dir` whose old tool result (8000 characters) can be trimmed, or
     /// just one message when `long` is false.
     fn refit_conversation(dir: &std::path::Path, long: bool, chain: Vec<ModelSlot>) -> (ApiConversation, Arc<FakeHost>) {
