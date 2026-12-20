@@ -440,6 +440,42 @@ fn testing_an_unsaved_server_with_no_model_counts_every_call_of_the_test() {
 }
 
 #[test]
+fn token_pacing_honours_tokens_per_minute() {
+    use crate::model::{Delta, Effort, Stop, TurnRequest};
+
+    let _alone = one_at_a_time();
+    let (url, seen) = mock(vec![(200, "text/event-stream", reply(true)), (200, "text/event-stream", reply(true))]);
+    let (hub, _config) = hub();
+    let entry = BackendEntry {
+        config: BackendConfig {
+            name: "Requests-tpm".into(),
+            kind: BackendKind::OpenaiCompatible,
+            model: "m".into(),
+            base_url: Some(url),
+            ssh_host: None,
+            enabled: true,
+        },
+        options: serde_json::from_value(json!({"tokens_per_minute": 128})).unwrap(),
+    };
+    let req = TurnRequest { system: "", messages: &[], tools: &[], effort: Effort::Low, max_tokens: 2, tag: Default::default() };
+    let mut first = hub.build_model(&entry).unwrap();
+    let mut second = hub.build_model(&entry).unwrap();
+    let result = first.model.turn(&req, &mut |_| {}, &Stop::default()).unwrap();
+    assert_eq!(result.usage.input_tokens + result.usage.output_tokens, 128);
+    let stop = Stop::default();
+    let mut waited = false;
+    let result = second.model.turn(&req, &mut |delta| {
+        if matches!(delta, Delta::Status(message) if message.contains("tokens-per-minute")) {
+            waited = true;
+            stop.stop();
+        }
+    }, &stop);
+    assert!(waited, "the next conversation must wait for the shared token budget");
+    assert_eq!(result.unwrap_err().code, ToolError::cancelled().code);
+    assert_eq!(seen.lock().unwrap().len(), 1, "cancellation while waiting sends no second request");
+}
+
+#[test]
 fn request_spacing_is_held_time() {
     let _alone = one_at_a_time();
     let (url, _) = mock(vec![(200, "text/event-stream", reply(true)), (200, "text/event-stream", reply(true))]);
