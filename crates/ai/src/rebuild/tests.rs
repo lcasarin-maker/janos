@@ -1791,6 +1791,67 @@ fn a_picked_game_is_rebuilt_with_its_own_engine_when_we_can() {
 }
 
 /// A scripted API model builds with the Build tools in one turn, and leaves no session to resume.
+/// R2.9: a transcript from the other mode cannot suppress Study when the capture matches.
+#[test]
+fn api_followup_after_mode_switch_studies_capture() {
+    use crate::agent::tests::{Scripted, turn};
+    use crate::agent::{ApiConversation, EngineHost, LoopConfig, ModelSlot};
+    use crate::model::{Block, StopReason};
+
+    let d = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
+    std::fs::create_dir_all(ws.capture_dir()).unwrap();
+    std::fs::write(ws.capture_dir().join("README.md"), "# Notes from Deep mode\n").unwrap();
+    ws.manifest.capture_deep = Some(false);
+    ws.manifest.stack = "Anything".into();
+    ws.save().unwrap();
+    crate::context::save(&ws.transcript_path(), &[crate::model::Msg::user_text("Build a notes app")], true).unwrap();
+
+    let mut worker = check_worker(&ws, false);
+    worker.attach(&ws).unwrap();
+    let seen = Arc::default();
+    let script = Scripted {
+        turns: std::collections::VecDeque::from([
+            turn(
+                vec![Block::ToolUse {
+                    id: "write".into(),
+                    name: "build_file_write".into(),
+                    input: serde_json::json!({"path":"app/README.md","content":"# Notes\n"}),
+                }],
+                StopReason::ToolUse,
+            ),
+            turn(vec![Block::Text { text: "Built the notes app.".into() }], StopReason::EndTurn),
+        ]),
+        seen: seen.clone(),
+    };
+    let slot = ModelSlot { name: "Scripted".into(), model: Box::new(script), local: false, effort: None, max_turns: 10, context_tokens: 0, tools: Default::default() };
+    let enabled = std::collections::BTreeSet::from([craft_anything_engine::Toolset::Core, craft_anything_engine::Toolset::Build]);
+    let api = ApiConversation::start_with(
+        Arc::new(EngineHost(worker.engine.clone())),
+        vec![slot],
+        LoopConfig { transcript: Some(ws.transcript_path()), deep: false, ..LoopConfig::default() },
+        enabled,
+    )
+    .unwrap();
+    let entry = crate::BackendEntry {
+        config: crate::BackendConfig {
+            name: "Local".into(), kind: BackendKind::OpenaiCompatible, model: "test-model".into(),
+            base_url: Some("http://127.0.0.1:0/v1".into()), ssh_host: None, enabled: true,
+        },
+        options: Default::default(),
+    };
+    let opts = RunOptions { message: Some("Add a search box".into()), ..RunOptions::default() };
+    let kept = super::KeptHistory {
+        in_mode: crate::context::load(&ws.transcript_path(), false).is_some(),
+        elsewhere: ws.transcript_path().is_file() && crate::context::load(&ws.transcript_path(), false).is_none(),
+    };
+    let _ = worker.run(&mut ws, entry, Some(api), None, kept, &opts);
+    assert_eq!(ws.manifest.capture_deep, Some(false), "the new capture must be recorded in Clean mode");
+    let capture = std::fs::read_to_string(ws.capture_dir().join("README.md")).unwrap();
+    assert!(capture.contains("No target") && !capture.contains("Deep mode"), "the stale Deep capture must be replaced: {capture}");
+    assert!(!seen.lock().unwrap().is_empty(), "the scripted API builder must receive the follow-up");
+}
+
 #[test]
 fn an_api_backend_builds_with_the_build_tools() {
     use crate::agent::tests::{Scripted, turn};
