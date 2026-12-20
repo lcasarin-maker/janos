@@ -64,3 +64,27 @@ Artefactos de `/tmp/janos-luna-2bb-settings-names-green-recovery-20261220` (SHA-
 ## Pendientes de integración
 
 La selección estática con `leer_close_checks` y `_affected_dependencies` sobre ambos diffs (`ce7dc168` y `f4813ec1`) devuelve idénticas seis fichas: 60D2AC3B14CA, D4F23D7B7541, 851F1D94C48B, ECB41E094C98, 69B8776618A1 (abiertas) y 666D2176E684 (cerrada). Total 226 declaradas, 218 diferidas, 2 omitidas. La ficha 2BB no entra en esa selección por este delta. No se ejecutaron los controles reservados de Ajustes ni se acredita resultado de escáner. Mantener integración, alcance residual de 2BB y otros controles aplicables pendientes.
+
+## Validación agrupada de presentación — 2026-12-20
+
+Candidato de presentación original `a1ddfdb237d7102b129c800f731d2dafbfaf8dc3`. El descendiente de prueba exclusivamente `b885d685a2cac0f6ec5ff2e06a787087155c44c5` (árbol `038761610d926d6860d5c3da75a11634ee3319d4`) añade nueve líneas en `crates/ui-egui/tests/responsive_settings.rs`: una entrada geométrica que reutiliza el harness y las aserciones de ancho existentes sin invocar Apply ni los callbacks de selección. El producto es idéntico. El candidato de integración preparado sobre `3c2abae3f193a51504ab3391e6937958db3d963a` conserva la versión de presentación anterior a esa prueba adicional; el cambio entre bases concierne únicamente a la ficha 2BB y su evidencia de padding, que se mantienen intactas.
+
+Preflight fuentes 13/13, candados 4/4 libres. Wrapper canónico `nice -n 19 python3 ${HOME}/projects/delfos/tools/heavy_job.py python3 /tmp/janos-luna-ui-presentation-validation-20261220.py --inner`, entorno offline, `CARGO_BUILD_JOBS=1`. Comandos y resúmenes literales:
+
+```text
+cargo +stable test --offline --locked -p craft-anything-ui-egui --lib -- --exact updates::tests::esc_closes_the_update_window_after_settings_over_it_but_not_while_installing settings_ui::tests::a_wrapped_row_title_gets_the_height_of_its_lines settings_ui::tests::general_language_combobox_names_its_setting_and_keeps_its_value settings_ui::tests::settings_dropdown_existing_files_has_an_accessible_name settings_ui::tests::settings_dropdown_model_has_an_accessible_name settings_ui::tests::settings_dropdown_effort_has_an_accessible_name settings_ui::tests::settings_dropdown_context_has_an_accessible_name settings_ui::tests::settings_dropdown_picture_model_has_an_accessible_name settings_ui::tests::settings_dropdown_loading_context_is_named_and_disabled --test-threads=1
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 0.07s
+cargo +stable test --offline --locked -p craft-anything-ui-egui --test responsive_settings -- --exact settings_columns_keep_their_width_in_every_language --test-threads=1
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.64s
+```
+
+Lib `rc=0 nominal=9/9 exact=True`; geometría `rc=0 nominal=1/1 exact=True`; wrapper `rc=0`, candados finales 4/4 libres. Artefactos `/tmp/janos-luna-ui-presentation-validation-20261220` (SHA-256):
+
+| Sufijo | SHA-256 |
+| --- | --- |
+| `.receipts` | `fe1c11ab039677f11a4bb5ddc6db02088b83615d05ed0fbb35a9c60301bb91e9` |
+| `.log` | `27af48552fdb817ad818e03498676d649dbd1c03c895ddbb75a5c270a019a2cb` |
+| `.lib.log` | `b079226205986d47704fb01d9b7b55116d92c14e2bd5c07b1927ba001375812e` |
+| `.geometry.log` | `44e03634af1b7ed4031b1c6512daa3296c5cba96f8899c68f583f2866d3d2413` |
+
+El grupo acredita 10/10 nominales de presentación: cierre de ventana en los estados ejercitados, altura de etiqueta envuelta, nombre accesible y conservación de valores, y geometría de columnas en el harness de idiomas. Es evidencia parcial de UI. No se ejecutaron la suite completa, el escaneo de integración del agregado, ni los controles reservados afectados. La ficha 2BB sigue abierta con todos sus criterios y su evidencia de padding vigentes; la integración queda pendiente de las guardas aplicables.
