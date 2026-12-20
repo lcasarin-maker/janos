@@ -27,3 +27,19 @@ Base upstream comprobada `7a7c4017adddccf4f41d9dfefa854d81c30f9e0f`.
 | Ficha local | PR upstream | Estado | Correspondencia y situación local |
 |---|---|---|---|
 | `JANOS-R2-8-BEAAC4D4BB74` | [#2863](https://github.com/storytold/craft-anything/pull/2863), [#2909](https://github.com/storytold/craft-anything/pull/2909) | `MERGED` | #2863 implementa el candado único durante la lectura y escritura de `craft.json` ([commit](https://github.com/storytold/craft-anything/commit/a348fd398b0cfc2a3987896ce86cfa92bff91806)). #2909 completa la protección ante un manifiesto ilegible ([commit](https://github.com/storytold/craft-anything/commit/6a6244959983b91cb35b32cb428e56b682a3ed0b)). Evitar duplicar PR upstream. Absorción y control discriminante locales pendientes de validación e integración. |
+
+## 2026-12-20 · Cuatro ideas adicionales y un comentario
+
+Consulta de lectura a GitHub a las 06:41 UTC. Los cuatro issues estaban `OPEN`, con cero asignaciones y cero comentarios. No hay claim registrado para esta tanda.
+
+| Ficha local | Issue upstream | Alcance de correspondencia |
+|---|---|---|
+| `JANOS-R1-5-527530A7A3E8` | [#3122](https://github.com/storytold/craft-anything/issues/3122) | Parcial: paquetes Rizin para Linux y macOS condicionados a digest verificado y extracción acotada. Chromium sigue separado. |
+| `JANOS-R5-7-9B5ED3063352` | [#3123](https://github.com/storytold/craft-anything/issues/3123) | Verificación del inicio rápido completo en Windows limpio. |
+| `JANOS-R2-7-E6D4F967CDF7` | [#3123](https://github.com/storytold/craft-anything/issues/3123) | Parcial: sólo las filas de toolchain con proyectos reales en Windows. Las demás comprobaciones de .NET, Maven, Gradle y Unity conservan el criterio local. |
+| `JANOS-R2-4-70E00E98A4AE` | [#3124](https://github.com/storytold/craft-anything/issues/3124) | Validación en escritorios macOS y Linux X11/XWayland, con limitaciones del escritorio bloqueado y aplicación lanzada por otra ventana. |
+| `JANOS-R2-2-DAF3B5E29F39` | [#3125](https://github.com/storytold/craft-anything/issues/3125) | Validación de compilación y continuidad de sesión en perfil desktop de DeepSeek Harness. |
+
+| Ficha local | Contribución upstream | Alcance de correspondencia |
+|---|---|---|
+| `JANOS-R5-5-BD6A87F81608` | [Comentario en #769](https://github.com/storytold/craft-anything/issues/769#issuecomment-7882039968) | Aporte al issue existente sobre revisión de traducciones del aviso de sustitución del builder. La revisión humana de los catálogos sigue pendiente. |
