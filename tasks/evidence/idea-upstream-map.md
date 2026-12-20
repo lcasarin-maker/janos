@@ -135,7 +135,7 @@ Se registran correspondencias comprobadas con el alcance de las fichas, sin clai
 
 ## 2026-12-20 · Nuevos recibos y referencias
 
-Se añaden cinco issues y dos comentarios cuyos recibos fueron verificados. Se conserva el estado de cada ficha; la aportación pública no acredita todavía la validación local. No se reclamó trabajo. La referencia a #3133 corresponde a una publicación ya registrada en la tanda anterior.
+Se añaden seis issues y dos comentarios cuyos recibos fueron verificados. El acumulado del registro es de veintiséis issues publicados y diez comentarios aportantes. Se conserva el estado de cada ficha; la aportación pública no acredita todavía la validación local. No se reclamó trabajo. La referencia a #3133 corresponde a una publicación ya registrada en la tanda anterior.
 
 | Ficha local | Issue upstream | Alcance de correspondencia |
 |---|---|---|
@@ -144,6 +144,7 @@ Se añaden cinco issues y dos comentarios cuyos recibos fueron verificados. Se c
 | `JANOS-R5-7-54DAD5E1F1EE` | [#3137](https://github.com/storytold/craft-anything/issues/3137) | Medir discrepancias visuales en un clon fluido para valorar los umbrales de 4/2/8 px. |
 | `JANOS-R5-7-4116FA27834D` | [#3138](https://github.com/storytold/craft-anything/issues/3138) | Reproducir y comprobar la captura final de una aplicación Electron cuya ventana queda detrás de otras. |
 | `JANOS-R5-7-2526B5A038AB` | [#3139](https://github.com/storytold/craft-anything/issues/3139), [#3133](https://github.com/storytold/craft-anything/issues/3133) | #3139 corresponde a Factory Droid y WorkBuddy. #3133 aporta una referencia parcial de Kimi Code; falta acreditar los registros MCP de las tres aplicaciones reales. |
+| `JANOS-R5-4-5E9191379323` | [#3140](https://github.com/storytold/craft-anything/issues/3140) | QA de imágenes decodificables PNG, JPEG, WebP y GIF, orden de imágenes intercaladas con texto y placeholder al reanudar. Al verificar el recibo estaba en `Backlog` y sin asignado. El ensayo con proveedor vivo depende de disponibilidad. |
 
 | Ficha local | Contribución upstream | Alcance de correspondencia |
 |---|---|---|
