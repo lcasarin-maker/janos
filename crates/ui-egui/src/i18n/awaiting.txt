@@ -184,3 +184,8 @@ no reply {n} s
 Export the observed API as OpenAPI
 Waiting for your answer: {what}
 >>>>>>> upstream/main
+Project builder
+Change project builder
+Project builder changed.
+Couldn't reload the project.
+Couldn't change the project builder.
