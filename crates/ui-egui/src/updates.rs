@@ -33,6 +33,13 @@ pub struct Updates {
     restart: Option<self_update::Restart>,
 }
 impl Updates {
+    /// Esc: close the window, unless an update is installing. Whether it closed.
+    pub fn dismiss(&mut self) -> bool {
+        let closes = self.open && !self.installing;
+        self.open &= !closes;
+        closes
+    }
+
     /// Read the previous update result when the first desktop frame can show it.
     pub fn startup(&mut self) {
         self.read_outcome_requested = true;
@@ -369,6 +376,41 @@ mod tests {
         updates.finish();
         updates.apply_outcome(None);
     }
+    #[test]
+    fn esc_closes_the_update_window_after_settings_over_it_but_not_while_installing() {
+        let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 900.0)).with_max_steps(32).build_eframe(|cc| {
+            crate::CraftApp::setup_context(&cc.egui_ctx);
+            let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+            app.state.settings_open = true;
+            app.updates.checked(Ok(None));
+            app.updates.open = true;
+            app
+        });
+        harness.run_steps(3);
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(3);
+        assert!(!harness.state().state.settings_open, "Settings, drawn over the update window, closes first");
+        assert!(harness.state().updates.open, "and only Settings");
+
+        harness.state_mut().state.modal = Some(crate::state::Modal::About);
+        harness.run_steps(3);
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(3);
+        assert!(harness.state().state.modal.is_none(), "a dialog also closes before the update window");
+        assert!(harness.state().updates.open);
+
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(3);
+        assert!(!harness.state().updates.open, "the next Esc closes the update window");
+
+        harness.state_mut().updates.open = true;
+        harness.state_mut().updates.installing = true;
+        harness.run_steps(3);
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(3);
+        assert!(harness.state().updates.open, "an update that is installing keeps its window");
+    }
+
     #[test]
     fn a_failed_helper_is_reported_when_the_old_app_restarts() {
         let mut updates = Updates::default();

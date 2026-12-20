@@ -939,6 +939,12 @@ The fix then made the check create `checks/round-N/routes/` first, which made `r
 `web_site_capture` (which refuses an existing folder) stopped the run. Create a tool's output parent
 right before that tool runs, never a folder that another tool must create itself.
 
+**A column as wide as its longest translation.** A Settings row's title sat in a left-to-right
+layout, where an egui label doesn't wrap, so a long title widened its column and moved the controls
+beside it (#2857). Drop-downs also grew with their selected text. A label in a fixed-width column
+gets `.wrap()`, an existing drop-down goes through `widgets::combo`, and a layout test compares
+rects across every catalog. The longer title and its explanation have room to grow vertically.
+
 **A size measured after drawing, used a frame late.** The prompt box's height was measured each
 frame and used to size the feed on the next, so every time it grew or shrank one frame showed it
 100 px too low, and typing looked like flicker. When a layout uses a size from the last frame,
