@@ -444,36 +444,38 @@ fn token_pacing_honours_tokens_per_minute() {
     use crate::model::{Delta, Effort, Stop, TurnRequest};
 
     let _alone = one_at_a_time();
-    let (url, seen) = mock(vec![(200, "text/event-stream", reply(true)), (200, "text/event-stream", reply(true))]);
-    let (hub, _config) = hub();
-    let entry = BackendEntry {
-        config: BackendConfig {
-            name: "Requests-tpm".into(),
-            kind: BackendKind::OpenaiCompatible,
-            model: "m".into(),
-            base_url: Some(url),
-            ssh_host: None,
-            enabled: true,
-        },
-        options: serde_json::from_value(json!({"tokens_per_minute": 127})).unwrap(),
-    };
-    let req = TurnRequest { system: "", messages: &[], tools: &[], effort: Effort::Low, max_tokens: 64_000, tag: Default::default() };
-    // A normal agent turn advertises a large output ceiling even for a short reply.
-    let mut first = hub.build_model(&entry).unwrap();
-    let mut second = hub.build_model(&entry).unwrap();
-    let result = first.model.turn(&req, &mut |_| {}, &Stop::default()).unwrap();
-    assert_eq!(result.usage.input_tokens + result.usage.output_tokens, 128, "actual usage can exceed the estimate and must still be counted");
-    let stop = Stop::default();
-    let mut waited = false;
-    let result = second.model.turn(&req, &mut |delta| {
-        if matches!(delta, Delta::Status(message) if message.contains("tokens-per-minute")) {
-            waited = true;
-            stop.stop();
-        }
-    }, &stop);
-    assert!(waited, "the next conversation must wait for the shared token budget");
-    assert_eq!(result.unwrap_err().code, ToolError::cancelled().code);
-    assert_eq!(seen.lock().unwrap().len(), 1, "cancellation while waiting sends no second request");
+    // A short estimate tests measurement; the normal agent ceiling tests oversized reservations.
+    for (max_tokens, limit) in [(2, 128), (64_000, 127)] {
+        let (url, seen) = mock(vec![(200, "text/event-stream", reply(true)), (200, "text/event-stream", reply(true))]);
+        let (hub, _config) = hub();
+        let entry = BackendEntry {
+            config: BackendConfig {
+                name: format!("Requests-tpm-{max_tokens}"),
+                kind: BackendKind::OpenaiCompatible,
+                model: "m".into(),
+                base_url: Some(url),
+                ssh_host: None,
+                enabled: true,
+            },
+            options: serde_json::from_value(json!({"tokens_per_minute": limit})).unwrap(),
+        };
+        let req = TurnRequest { system: "", messages: &[], tools: &[], effort: Effort::Low, max_tokens, tag: Default::default() };
+        let mut first = hub.build_model(&entry).unwrap();
+        let mut second = hub.build_model(&entry).unwrap();
+        let result = first.model.turn(&req, &mut |_| {}, &Stop::default()).unwrap();
+        assert_eq!(result.usage.input_tokens + result.usage.output_tokens, 128, "actual usage must replace the estimate");
+        let stop = Stop::default();
+        let mut waited = false;
+        let result = second.model.turn(&req, &mut |delta| {
+            if matches!(delta, Delta::Status(message) if message.contains("tokens-per-minute")) {
+                waited = true;
+                stop.stop();
+            }
+        }, &stop);
+        assert!(waited, "the next conversation must wait for the shared token budget");
+        assert_eq!(result.unwrap_err().code, ToolError::cancelled().code);
+        assert_eq!(seen.lock().unwrap().len(), 1, "cancellation while waiting sends no second request");
+    }
 }
 
 #[test]

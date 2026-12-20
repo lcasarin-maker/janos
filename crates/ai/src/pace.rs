@@ -235,6 +235,25 @@ mod tests {
         assert_eq!(uses[0].tokens, 4, "a sent request keeps its estimate when real usage is unknown");
     }
 
+    #[test]
+    fn token_pacing_honours_tokens_per_minute_after_expiring_usage() {
+        let backend = "pace-token-expired-usage";
+        let now = Instant::now();
+        TOKEN_USES.lock().unwrap_or_else(PoisonError::into_inner).insert(backend.into(), vec![
+            TokenUse { id: TOKEN_ID.fetch_add(1, Ordering::Relaxed), tokens: 128, completed: Some(now) },
+        ]);
+        let stop = Stop::default();
+        let held = reserve_tokens(backend, 1, 127, &mut |_| stop.stop(), &stop);
+        assert!(held.is_err(), "usage above the budget must hold even a tiny request");
+
+        // Age the measured usage out of the rolling window without sleeping for a minute.
+        let expired = now - TOKEN_WINDOW;
+        TOKEN_USES.lock().unwrap_or_else(PoisonError::into_inner).get_mut(backend).unwrap()[0].completed = Some(expired);
+        let stop = Stop::default();
+        let next = reserve_tokens(backend, 1, 127, &mut |_| stop.stop(), &stop);
+        assert!(next.is_ok(), "the budget becomes available when the usage expires");
+    }
+
     /// Send one request; what it said in the feed while it waited.
     fn ask(backend: &str, gap: Duration, stop: &Stop) -> Vec<String> {
         let mut paced = Paced { inner: Box::new(Refuses), backend: backend.into(), gap, tokens_per_minute: None };
