@@ -3,8 +3,8 @@
 //! Each stage only looks at what earlier stages left: unique exact names that aren't generated,
 //! then Rust names with the compiler's hashes left out (a crate's hash changes with the
 //! toolchain, so the same function rarely keeps its exact name across one), then identical bytes, then bytes with addresses masked out, then a structural fingerprint. A
-//! pair needs one candidate on each side; anything else stays unmatched and is listed as
-//! ambiguous. Equal names say two functions correspond, not that the code is the same, so every
+//! pair needs one candidate on each side. Duplicate names can narrow down to matching bodies,
+//! and indistinguishable copies stay unmatched in an identical-bytes group. Equal names say two functions correspond, not that the code is the same, so every
 //! pair says what comparing the bodies found.
 
 use craft_anything_disasm::{ArmConsts, Control, DisasmError, Flow, Function, Image, Mode, Op, Program, XrefKind};
@@ -387,6 +387,7 @@ struct Matcher<'a> {
     same_processor: bool,
     out: MatchResult,
     noted: Vec<(MatchMethod, Vec<usize>, Vec<usize>)>,
+    narrowed_rust_names: BTreeSet<String>,
 }
 
 impl Matcher<'_> {
@@ -407,11 +408,63 @@ impl Matcher<'_> {
         for (k, l) in &ls {
             let Some(r) = rs.get(k) else { continue };
             if let ([li], [ri]) = (l.as_slice(), r.as_slice()) {
-                self.pair(*li, *ri, method);
+                // A duplicate exact name can leave one candidate on each side after identical
+                // copies have been reserved. Removing copies does not make those two identities
+                // unique by a broader Rust name. Subsequent body stages can still compare them.
+                let residual = method == MatchMethod::NameWithoutHash && self.narrowed_rust_names.contains(k);
+                if residual {
+                    self.noted.push((method, l.clone(), r.clone()));
+                } else {
+                    self.pair(*li, *ri, method);
+                }
             } else {
+                if self.same_processor && matches!(method, MatchMethod::ExactName | MatchMethod::NameWithoutHash) {
+                    let narrowed = self.match_named_copies(l, r);
+                    if narrowed && method == MatchMethod::ExactName && let Some(plain) = &self.left[l[0]].plain {
+                        self.narrowed_rust_names.insert(plain.clone());
+                    }
+                }
                 self.noted.push((method, l.clone(), r.clone()));
             }
         }
+    }
+
+    /// Use full body equality inside an ambiguous name group. An identical body can resolve a
+    /// unique pair, but multiple copies of it have no evidence of individual identity. Reserve
+    /// those copies together so later, less specific stages cannot guess a pair between them.
+    fn match_named_copies(&mut self, left: &[usize], right: &[usize]) -> bool {
+        fn by_body(prints: &[Print], indices: &[usize]) -> BTreeMap<(String, u64), Vec<usize>> {
+            let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+            for &index in indices {
+                let p = &prints[index];
+                if p.whole && p.size >= MIN_BODY_BYTES {
+                    groups.entry((p.raw.clone(), p.size)).or_default().push(index);
+                }
+            }
+            groups
+        }
+        let left_groups = by_body(self.left, left);
+        let right_groups = by_body(self.right, right);
+        let mut narrowed = false;
+        for (body, l) in left_groups {
+            let Some(r) = right_groups.get(&body) else { continue };
+            narrowed = true;
+            if let ([li], [ri]) = (l.as_slice(), r.as_slice()) {
+                self.pair(*li, *ri, MatchMethod::IdenticalBytes);
+            } else {
+                let left = Self::take_group(&l, &mut self.left_free, self.left);
+                let right = Self::take_group(r, &mut self.right_free, self.right);
+                self.out.ambiguous.push(AmbiguousGroup { method: MatchMethod::IdenticalBytes, left, right });
+            }
+        }
+        narrowed
+    }
+
+    fn take_group(ids: &[usize], free: &mut [bool], prints: &[Print]) -> Vec<FunctionRef> {
+        ids.iter().map(|&i| {
+            free[i] = false;
+            prints[i].as_ref()
+        }).collect()
     }
 
     fn pair(&mut self, li: usize, ri: usize, method: MatchMethod) {
@@ -451,20 +504,8 @@ impl Matcher<'_> {
             if lk.is_empty() || rk.is_empty() {
                 continue;
             }
-            let take = |ids: &[usize], seen: &mut [bool], prints: &[Print]| {
-                let mut v = Vec::new();
-                for i in ids {
-                    if let Some(s) = seen.get_mut(*i) {
-                        *s = false;
-                    }
-                    if let Some(p) = prints.get(*i) {
-                        v.push(p.as_ref());
-                    }
-                }
-                v
-            };
-            let left = take(&lk, &mut left_seen, self.left);
-            let right = take(&rk, &mut right_seen, self.right);
+            let left = Self::take_group(&lk, &mut left_seen, self.left);
+            let right = Self::take_group(&rk, &mut right_seen, self.right);
             self.out.ambiguous.push(AmbiguousGroup { method, left, right });
         }
         let alone = |prints: &[Print], seen: &[bool]| prints.iter().zip(seen).filter(|(_, s)| **s).map(|(p, _)| p.as_ref()).collect::<Vec<_>>();
@@ -488,6 +529,7 @@ pub fn match_programs(left: (&Image, &Program), right: (&Image, &Program), ctl: 
         same_processor,
         out: MatchResult::default(),
         noted: Vec::new(),
+        narrowed_rust_names: BTreeSet::new(),
     };
     m.stage(MatchMethod::ExactName, |p| (!p.generated).then(|| p.name.clone()));
     m.stage(MatchMethod::NameWithoutHash, |p| if p.generated { None } else { p.plain.clone() });
