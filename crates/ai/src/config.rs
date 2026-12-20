@@ -131,6 +131,10 @@ pub struct BackendOptions {
     /// for two a second). Requests wait their turn. Omitted or zero sends them as they come.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requests_per_minute: Option<u32>,
+    /// API backends: an estimated input and output token budget in a rolling minute, adjusted
+    /// against usage the provider reports. Omitted or zero disables token pacing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens_per_minute: Option<u64>,
     /// Which tools a builder on it is offered ([`ToolList`]). Omitted is Auto.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<ToolList>,

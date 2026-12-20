@@ -1,15 +1,85 @@
-//! Spacing a backend's requests out, for services that limit requests per second or minute.
+//! Pacing a backend for services that limit requests or tokens per minute.
 
 use crate::model::{ChatModel, Delta, Stop, TurnRequest, TurnResult};
 use craft_anything_evidence::ToolError;
 use craft_anything_platform::sync::Mutex;
 use std::collections::BTreeMap;
 use std::sync::PoisonError;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// When each backend may send its next request. One table for the whole process, so every
 /// conversation on a backend (a crew's workers, a build and a chat) stays inside its limit together.
 static NEXT: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+
+/// Outstanding estimates stay reserved until their requests complete. Completed usage stays in
+/// the rolling window for a minute, conservatively accounting for long streams.
+struct TokenUse {
+    id: u64,
+    tokens: u64,
+    completed: Option<Instant>,
+}
+
+static TOKEN_USES: Mutex<BTreeMap<String, Vec<TokenUse>>> = Mutex::new(BTreeMap::new());
+static TOKEN_ID: AtomicU64 = AtomicU64::new(0);
+const TOKEN_WINDOW: Duration = Duration::from_secs(60);
+
+/// Wait for a token budget shared by all models using the backend name. The estimate is reserved
+/// before releasing the lock, so two conversations cannot spend the same remaining budget.
+fn reserve_tokens(
+    backend: &str,
+    estimate: u64,
+    limit: u64,
+    on_delta: &mut dyn FnMut(Delta),
+    stop: &Stop,
+) -> Result<u64, ToolError> {
+    if estimate > limit {
+        return Err(ToolError::invalid(format!(
+            "The estimated request uses {estimate} tokens, above {backend}'s tokens-per-minute limit of {limit}."
+        )));
+    }
+    let mut held = None;
+    loop {
+        if stop.is_stopped() {
+            return Err(ToolError::cancelled());
+        }
+        {
+            let mut table = TOKEN_USES.lock().unwrap_or_else(PoisonError::into_inner);
+            let now = Instant::now();
+            let uses = table.entry(backend.to_string()).or_default();
+            uses.retain(|entry| entry.completed.is_none_or(|at| now.duration_since(at) < TOKEN_WINDOW));
+            let used = uses.iter().fold(0u64, |total, entry| total.saturating_add(entry.tokens));
+            if used.saturating_add(estimate) <= limit {
+                let id = TOKEN_ID.fetch_add(1, Ordering::Relaxed);
+                uses.push(TokenUse { id, tokens: estimate, completed: None });
+                return Ok(id);
+            }
+        }
+        if held.is_none() {
+            held = Some(crate::requests::held(backend));
+            on_delta(Delta::Status(format!("Waiting for {backend}'s tokens-per-minute budget…")));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn finish_tokens(backend: &str, id: u64, result: Option<&TurnResult>, sent: bool) {
+    let mut table = TOKEN_USES.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(uses) = table.get_mut(backend) else { return };
+    if !sent {
+        uses.retain(|entry| entry.id != id);
+    } else if let Some(entry) = uses.iter_mut().find(|entry| entry.id == id) {
+        if let Some(result) = result {
+            let usage = result.usage;
+            let reported = usage.input_tokens.saturating_add(usage.output_tokens)
+                .saturating_add(usage.cache_read_tokens).saturating_add(usage.cache_write_tokens);
+            if reported > 0 {
+                entry.tokens = reported;
+            }
+        }
+        entry.completed = Some(Instant::now());
+    }
+}
 
 /// The wait between requests for a `requests_per_minute` setting; none when it's unset or zero.
 pub(crate) fn gap(requests_per_minute: Option<u32>) -> Option<Duration> {
@@ -29,6 +99,7 @@ pub(crate) struct Paced {
     pub inner: Box<dyn ChatModel>,
     pub backend: String,
     pub gap: Duration,
+    pub tokens_per_minute: Option<u64>,
 }
 
 impl ChatModel for Paced {
@@ -55,10 +126,23 @@ impl ChatModel for Paced {
             std::thread::sleep(left.min(Duration::from_millis(100)));
         }
         drop(shown);
-        if wait.is_zero() {
-            return self.inner.turn(req, on_delta, stop);
+        let Some(limit) = self.tokens_per_minute else {
+            if wait.is_zero() {
+                return self.inner.turn(req, on_delta, stop);
+            }
+            return self.inner.turn(&TurnRequest { tag: req.tag.held_for(began.elapsed()), ..req.clone() }, on_delta, stop);
+        };
+        let estimate = crate::context::estimate_tokens(req.messages)
+            .saturating_add(crate::context::estimate_overhead(req.system, req.tools))
+            .saturating_add(u64::from(req.max_tokens)).max(1);
+        let id = reserve_tokens(&self.backend, estimate, limit, on_delta, stop)?;
+        if stop.is_stopped() {
+            finish_tokens(&self.backend, id, None, false);
+            return Err(ToolError::cancelled());
         }
-        self.inner.turn(&TurnRequest { tag: req.tag.held_for(began.elapsed()), ..req.clone() }, on_delta, stop)
+        let result = self.inner.turn(&TurnRequest { tag: req.tag.held_for(began.elapsed()), ..req.clone() }, on_delta, stop);
+        finish_tokens(&self.backend, id, result.as_ref().ok(), true);
+        result
     }
 
     fn model(&self) -> String {
@@ -93,7 +177,7 @@ mod tests {
 
     /// Send one request; what it said in the feed while it waited.
     fn ask(backend: &str, gap: Duration, stop: &Stop) -> Vec<String> {
-        let mut paced = Paced { inner: Box::new(Refuses), backend: backend.into(), gap };
+        let mut paced = Paced { inner: Box::new(Refuses), backend: backend.into(), gap, tokens_per_minute: None };
         assert_eq!(paced.model(), "m");
         let req = TurnRequest { system: "", messages: &[], tools: &[], effort: Effort::Low, max_tokens: 1, tag: Default::default() };
         let mut said = Vec::new();
@@ -122,7 +206,7 @@ mod tests {
 
     #[test]
     fn the_servers_window_is_still_read_through_the_pacing() {
-        let paced = Paced { inner: Box::new(Refuses), backend: "window".into(), gap: Duration::from_secs(60) };
+        let paced = Paced { inner: Box::new(Refuses), backend: "window".into(), gap: Duration::from_secs(60), tokens_per_minute: None };
         assert_eq!(paced.context_window(&Default::default()).map(|w| w.tokens), Some(32_768));
     }
 

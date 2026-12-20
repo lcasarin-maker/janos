@@ -1433,9 +1433,12 @@ impl AiHub {
             Some(t) => Box::new(Tunneled { inner: model, _tunnel: t }) as Box<dyn ChatModel>,
             None => model,
         };
-        let model = match pace::gap(e.options.requests_per_minute) {
-            Some(gap) => Box::new(pace::Paced { inner: model, backend: c.name.clone(), gap }) as Box<dyn ChatModel>,
-            None => model,
+        let gap = pace::gap(e.options.requests_per_minute).unwrap_or_default();
+        let tokens_per_minute = e.options.tokens_per_minute.filter(|n| *n > 0);
+        let model = if !gap.is_zero() || tokens_per_minute.is_some() {
+            Box::new(pace::Paced { inner: model, backend: c.name.clone(), gap, tokens_per_minute }) as Box<dyn ChatModel>
+        } else {
+            model
         };
         Ok(ModelSlot {
             name: c.name.clone(),
