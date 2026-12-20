@@ -123,3 +123,50 @@ warned files byte-identical with integration base: 11
 ```
 
 Log `/tmp/janos-23fd-secrets-20261220.log`. Se conservaron las fuentes de avisos fuera del alcance de esta ficha.
+
+
+## Confirmación final de secrets
+
+Sobre el índice con el cierre documental preparado, se ejecutó el binario ya construido, sin otra compilación. Comando expresado con ruta portable:
+
+```bash
+"${HOME}/projects/janos/target/debug/xtask" secrets
+```
+
+Salida literal final:
+
+```text
+secrets: 51 problem(s). Remove them (and rotate any real key); fixtures use obvious fakes like "sk-test".
+COMMAND_EXIT=1
+```
+
+La comparación con el primer log, excluida la línea del comando, devolvió rc 0 (`cmp`). Los 51 avisos coinciden, sin aviso nuevo en las rutas de esta ficha. Logs `/tmp/janos-23fd-secrets-final-doc-20261220.log`, SHA-256 `1eca06fbff8eb4b837fd94745fe4478061c4fcaba84931a6bad8740462f0a5d7`, y `/tmp/janos-23fd-secrets-20261220.log`, SHA-256 `3962d4a08b94cca1c29d9b1b06c68e0902c95ff4ee3d146522da8b86d3346116`.
+
+## Escaneo afectado de integración
+
+Candidato escaneado `6962465032c97861f6ca893c31d1d60ed5d26a86`, árbol `39d5320d28f7aee8c1d3102b13fc94688bba1f1b`, limpio. Base `3b073f88e68954a71905d9e9887a3c4beae119fc`. Una sola ventana bajo `heavy_job.py`, `CARGO_BUILD_JOBS=1`, `CARGO_NET_OFFLINE=true`, `RUST_TEST_THREADS=1`; reutilización del target común de Janos. Comando literal visible en el log con `${HOME}` en lugar de la ruta personal:
+
+```bash
+python3 "${HOME}/projects/delfos/skills/debt/scan.py" --afectado 3b073f88e68954a71905d9e9887a3c4beae119fc --paralelo 4 --timeout-close-check 900 --json-summary /tmp/janos-23fd-affected-20261220.json
+```
+
+Rc 1 por deuda pendiente (el escáner devuelve `1 if found else 0`), sin regresión de close_check cerrado. Fragmentos literales:
+
+```text
+       0 programadas al nocturno (fichas abiertas)
+       1 omitidas por no estar afectadas
+       219 sin clasificar / diferidas al nocturno (cobertura parcial)
+  close_check de fichas             0 por cierres que ya no pasan  (6 fichas con close_check, 0 sin close_check)
+       0 CERRADA QUE YA NO PASA (suman, una por ficha)
+       3 abiertas con close_check que falla como se espera (solo se cuentan); 0 sin poder medirse (van a COULD_NOT_RUN)
+  temis backlog_verifier        ES la fuente «close_check de fichas»: 3 done (3 verificadas, 0 fallidas, 0 sin medir)
+  COULD_NOT_RUN                    0   (fuentes o archivos sin medir)
+  TOTAL PENDIENTE (sin duplicar)  208
+```
+
+Cierres afectados identificados por el inventario de fichas, las rutas `owns` y las fichas diferidas de la salida: `JANOS-R2-9-48C567228B14`, `JANOS-R5-4-8A98B02E48E7`, `JANOS-R5-4-23FD7A4F9562`. Los tres verificados, cero cerrados fallidos, cero abiertos que pasan; el resumen JSON tiene las listas `closed_failing`, `open_passing` y `could_not_run` vacías. Recuento Git de `tasks/done`: 17 en base, 18 en candidato; abiertas: 209 en base, 208 en candidato.
+
+- `/tmp/janos-23fd-affected-20261220.log`, SHA-256 `68f31caacffe8c2c6430d9fe4f1c697349e8b6b6154a92cb0536f34b5c456194`.
+- `/tmp/janos-23fd-affected-20261220.json`, SHA-256 `7e04f4446473548b224b92e0a3eda093501bb9c0c2b34b4ab3fe72588e112c1c`.
+
+Terminó el wrapper y no aparecieron candados canónicos en la comprobación posterior con `lslocks`. El lote dejó de usar el target. Desde el candidato escaneado se añade únicamente este registro de evidencia.
