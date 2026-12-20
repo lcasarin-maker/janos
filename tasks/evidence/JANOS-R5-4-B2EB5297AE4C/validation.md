@@ -15,7 +15,7 @@ Código de salida 0. La ficha reconcilia el claim ya integrado y conserva el `cl
 Candidato probado `f7acc444ae0b2c24f411b4b5428c9da6752f4647`. Comando y directorio registrados en `/tmp/janos-normal-validation-logs-20261219/green-craft-anything-ai.command.json`.
 
 ```text
-flock -x /home/lcasarin/scratch/delfos/.heavy-slot-2.lock nice -n 19 ionice -c3 /home/lcasarin/projects/janos/target/debug/deps/craft_anything_ai-120cdd9b7fd60e80 --test-threads=1
+flock -x ${HOME}/scratch/delfos/.heavy-slot-2.lock nice -n 19 ionice -c3 ${HOME}/projects/janos/target/debug/deps/craft_anything_ai-120cdd9b7fd60e80 --test-threads=1
 ```
 
 Directorio de ejecución registrado: `/tmp/janos-normal-validate-20261219/crates/ai`. Código de salida 0 en `green-craft-anything-ai.rc`. Salida literal de `green-craft-anything-ai.txt`, líneas 430 y 972:
