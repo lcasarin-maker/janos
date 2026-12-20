@@ -132,3 +132,40 @@ Se registran correspondencias comprobadas con el alcance de las fichas, sin clai
 | `JANOS-R5-5-E62EF660EDED` | [#991](https://github.com/storytold/craft-anything/pull/991) | Fusionada; queda verificación live del build Gemini y llamadas a herramientas. |
 | `JANOS-R2-9-DD4146E5475A` | [#664](https://github.com/storytold/craft-anything/pull/664) | Fusionada; validación real multicuenta/remota pendiente en ámbito privado. |
 | `JANOS-R2-9-6438DFD4EF0E` | [#1054](https://github.com/storytold/craft-anything/issues/1054), [#1055](https://github.com/storytold/craft-anything/issues/1055), [#1459](https://github.com/storytold/craft-anything/issues/1459), [#1178](https://github.com/storytold/craft-anything/issues/1178) | Cobertura parcial de inicio de sesión y lanzamiento de navegador; no se identificó propuesta adicional acreditada. |
+
+## 2026-12-20 · Nuevos recibos y referencias
+
+Se añaden cinco issues y dos comentarios cuyos recibos fueron verificados. Se conserva el estado de cada ficha; la aportación pública no acredita todavía la validación local. No se reclamó trabajo. La referencia a #3133 corresponde a una publicación ya registrada en la tanda anterior.
+
+| Ficha local | Issue upstream | Alcance de correspondencia |
+|---|---|---|
+| `JANOS-R2-9-A50F23EE8702` | [#3135](https://github.com/storytold/craft-anything/issues/3135) | Investigar pérdida intermitente de conexión del navegador en capturas consecutivas; falta una reproducción determinista. |
+| `JANOS-R5-7-930505896868` | [#3136](https://github.com/storytold/craft-anything/issues/3136) | Verificar el quick start de reconstrucción en Linux limpio, con pantalla real y sesión Wayland. |
+| `JANOS-R5-7-54DAD5E1F1EE` | [#3137](https://github.com/storytold/craft-anything/issues/3137) | Medir discrepancias visuales en un clon fluido para valorar los umbrales de 4/2/8 px. |
+| `JANOS-R5-7-4116FA27834D` | [#3138](https://github.com/storytold/craft-anything/issues/3138) | Reproducir y comprobar la captura final de una aplicación Electron cuya ventana queda detrás de otras. |
+| `JANOS-R5-7-2526B5A038AB` | [#3139](https://github.com/storytold/craft-anything/issues/3139), [#3133](https://github.com/storytold/craft-anything/issues/3133) | #3139 corresponde a Factory Droid y WorkBuddy. #3133 aporta una referencia parcial de Kimi Code; falta acreditar los registros MCP de las tres aplicaciones reales. |
+
+| Ficha local | Contribución upstream | Alcance de correspondencia |
+|---|---|---|
+| `JANOS-R5-2-002C7780A40C` | [Comentario en #579](https://github.com/storytold/craft-anything/issues/579#issuecomment-7883072793) | Medir CPU en Windows 11 durante inactividad, build y captura web, e investigar la demora de captura. |
+| `JANOS-R2-9-205DB6D49592` | [Comentario en #2043](https://github.com/storytold/craft-anything/pull/2043#issuecomment-7883101575) | Obtener un evento real anonimizado de Claude Code al exceder el contexto e identificar si contiene un campo tipado. |
+
+### Referencias para evitar duplicados
+
+Correspondencias con trabajo upstream existente. Las comprobaciones de producto pendientes conservan el criterio de cada ficha.
+
+| Ficha local | Referencia upstream | Alcance |
+|---|---|---|
+| `JANOS-R2-9-02B8DF59052E` | [#20](https://github.com/storytold/craft-anything/issues/20) | Tamaño del icono instalado comparado con los iconos del sistema macOS. |
+| `JANOS-R2-2-EA1995B77BF6` | [#116](https://github.com/storytold/craft-anything/issues/116), [#585](https://github.com/storytold/craft-anything/issues/585) | Detectar Hermes nativo al iniciar la aplicación desde un launcher de Windows y recuperar el texto del error reportado. |
+| `JANOS-R2-9-A05A8D9EEF16` | [#1639](https://github.com/storytold/craft-anything/issues/1639), [#1641](https://github.com/storytold/craft-anything/issues/1641) | Pendiente la comprobación en un Mac con pantalla de más de 8192 px. |
+| `JANOS-R5-2-9A68C019F9D2` | [#1584](https://github.com/storytold/craft-anything/issues/1584), [#1622](https://github.com/storytold/craft-anything/issues/1622) | Medición comparable del perfil de desarrollo en Linux, macOS y Windows GNU. |
+| `JANOS-R5-7-62C55695CF24` | [#2272](https://github.com/storytold/craft-anything/pull/2272) | PR abierta con claim; prueba de selección por idioma de un APK real autorizado. |
+| `JANOS-R5-7-E472949702F4` | [#2272](https://github.com/storytold/craft-anything/pull/2272) | PR abierta con claim; comprobar las herramientas adb pendientes y conciliar `docs/tool-status.md`. |
+| `JANOS-R5-7-38F38A75BCE2` | [#1048](https://github.com/storytold/craft-anything/pull/1048) | PR abierta de alcance parcial sobre reconstrucción web. Falta acreditar los builds Clean room de web y aplicación de extremo a extremo. |
+| `JANOS-R5-7-3B7284F8D3F4` | [#2913](https://github.com/storytold/craft-anything/issues/2913) | Trabajo de CI de macOS separado; sigue pendiente la revisión visual del DMG real. |
+| `JANOS-R5-7-10D88722212D` | [#1754](https://github.com/storytold/craft-anything/pull/1754), [#1155](https://github.com/storytold/craft-anything/pull/1155) | PR cerradas; faltan las comprobaciones locales de ventana de contexto con LM Studio y llama.cpp reales. |
+| `JANOS-R5-7-5DC3298BAB6C` | [#2890](https://github.com/storytold/craft-anything/issues/2890) | Referencia activa para instalación y uso de Ghidra en macOS. |
+| `JANOS-R2-9-9836A9993789` | [#1788](https://github.com/storytold/craft-anything/issues/1788), [#2534](https://github.com/storytold/craft-anything/issues/2534) | Ya contemplan la propuesta de utilizar fotogramas de vídeo; queda el criterio de compatibilidad de códecs y licencias del decodificador. |
+| `JANOS-R2-9-2CF1FE94367C` | [#571](https://github.com/storytold/craft-anything/issues/571) | La comprobación con escritorio de dos GPU y portátil Intel/NVIDIA ya fue solicitada. |
+| `JANOS-R5-1-0C19B3190A2E` | [#1929](https://github.com/storytold/craft-anything/issues/1929) | Existen diagnóstico y workaround; falta acreditar que GNOME retira la indicación de arranque al lanzar la aplicación. |
