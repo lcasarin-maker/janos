@@ -103,12 +103,12 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     egui::Panel::left("wb-rail")
         .default_size(290.0)
         .size_range(200.0..=520.0)
-        .frame(egui::Frame::new().fill(t.chrome).inner_margin(Margin { left: 4, right: 8, top: 10, bottom: 8 }))
+        .frame(egui::Frame::new().fill(t.chrome).inner_margin(theme::pad::WORKBENCH_RAIL))
         .show(ui, |ui| crate::guard_ui(ui, "rail", |ui| rail(app, ui)));
     egui::Panel::right("wb-right")
         .default_size(330.0)
         .size_range(240.0..=560.0)
-        .frame(egui::Frame::new().fill(t.chrome).inner_margin(Margin { left: 8, right: 10, top: 10, bottom: 8 }))
+        .frame(egui::Frame::new().fill(t.chrome).inner_margin(theme::pad::WORKBENCH_INSPECTOR))
         .show(ui, |ui| crate::guard_ui(ui, "inspector", |ui| right(app, ui)));
     let mut open = app.state.bottom_open;
     // A new id: nobody could resize the old one, so its saved sizes were never anyone's choice.
@@ -116,7 +116,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         .resizable(true)
         .default_size(280.0)
         .size_range(120.0..=600.0)
-        .frame(egui::Frame::new().fill(t.chrome).inner_margin(Margin { left: 8, right: 10, top: 4, bottom: 8 }))
+        .frame(egui::Frame::new().fill(t.chrome).inner_margin(theme::pad::WORKBENCH_CONSOLE))
         .show_collapsible(ui, &mut open, |ui| crate::guard_ui(ui, "bottom", |ui| bottom(app, ui)));
     app.state.bottom_open = open;
     if !app.state.bottom_open {

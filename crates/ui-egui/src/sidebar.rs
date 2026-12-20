@@ -82,7 +82,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         ui.add_space(theme::space::XS);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if app.projects.is_empty() && !fold {
-                egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 8, top: 2, bottom: 2 }).show(ui, |ui| {
+                egui::Frame::new().inner_margin(theme::pad::SIDEBAR_EMPTY).show(ui, |ui| {
                     ui.label(RichText::new(tr("Nothing made yet. What you make shows up here.")).color(t.text_faint).size(theme::SMALL));
                 });
                 return;

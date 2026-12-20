@@ -9,7 +9,7 @@
 use crate::i18n::{tr, trf};
 use crate::theme::{self, Tokens};
 use crate::{icons, widgets};
-use egui::{Margin, RichText, Ui};
+use egui::{RichText, Ui};
 use std::path::PathBuf;
 
 /// An earlier prompt: what was typed, and the pictures attached to it.
@@ -158,7 +158,7 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
         .stroke(stroke)
         .corner_radius(t.r_lg())
         .shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: t.shadow })
-        .inner_margin(Margin { left: 16, right: 10, top: 14, bottom: 10 });
+        .inner_margin(theme::pad::PROMPT_BOX);
     // Stacked top to bottom whatever the caller's layout (it's often placed in a row).
     frame.show(ui, |ui| {
         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -196,7 +196,7 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
                                     .fill(t.raised)
                                     .stroke(egui::Stroke::new(1.0, t.card_border))
                                     .corner_radius(t.r_sm())
-                                    .inner_margin(Margin { left: 8, right: 2, top: 2, bottom: 2 })
+                                    .inner_margin(theme::pad::PROMPT_ATTACHMENT)
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             icons::show(ui, icon, theme::icon::SM, t.icon);

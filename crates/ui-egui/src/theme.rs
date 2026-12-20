@@ -417,6 +417,14 @@ pub mod pad {
     /// A text field as tall as a large control, and one as tall as a medium control.
     pub const FIELD: Margin = Margin::symmetric(12, 10);
     pub const FIELD_COMPACT: Margin = Margin::symmetric(8, 6);
+
+    // Component-specific padding for frames whose four sides are intentionally unequal.
+    pub const PROMPT_BOX: Margin = Margin { left: 16, right: 10, top: 14, bottom: 10 };
+    pub const PROMPT_ATTACHMENT: Margin = Margin { left: 8, right: 2, top: 2, bottom: 2 };
+    pub const SIDEBAR_EMPTY: Margin = Margin { left: 12, right: 8, top: 2, bottom: 2 };
+    pub const WORKBENCH_RAIL: Margin = Margin { left: 4, right: 8, top: 10, bottom: 8 };
+    pub const WORKBENCH_INSPECTOR: Margin = Margin { left: 8, right: 10, top: 10, bottom: 8 };
+    pub const WORKBENCH_CONSOLE: Margin = Margin { left: 8, right: 10, top: 4, bottom: 8 };
 }
 
 /// The sizes a control (button, icon button, switch, field) comes in. Height, label size, side
@@ -718,7 +726,8 @@ mod tests {
                 let numbered =
                     ["add_space(", "Margin::same(", "Margin::symmetric(", "medium(", "semibold(", "mono(", "FontId::proportional(", "FontId::monospace("];
                 let named = ["Color32::from_rgb", "Color32::from_gray", "Color32::WHITE", "Color32::BLACK"];
-                if numbered.iter().any(|m| followed_by_digit(line, m)) || named.iter().any(|m| line.contains(m)) {
+                let inline_frame_margin = line.contains("inner_margin(Margin {") || line.contains("inner_margin(egui::Margin {");
+                if inline_frame_margin || numbered.iter().any(|m| followed_by_digit(line, m)) || named.iter().any(|m| line.contains(m)) {
                     found.push(format!("{}:{}: {}", path.file_name().unwrap().to_string_lossy(), n + 1, line.trim()));
                 }
             }
