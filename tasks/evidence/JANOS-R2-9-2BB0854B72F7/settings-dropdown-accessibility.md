@@ -127,3 +127,39 @@ Identidad de blobs entre el candidato histórico, el candidato con prueba geomé
 | `Cargo.lock` | `01433e4475ac4563a4276c4a46c0e972d86fa613` |
 
 Balance del candidato: 11 focales actuales PASS (10 de la sección anterior y el smoke About) y un nominal histórico Updates reutilizado. Las guardas reservadas y el escaneo de integración siguen pendientes. El candidato no tiene una suite completa acreditada y 2BB permanece abierta.
+
+## Decisión de integración local excepcional
+
+El operador autorizó expresamente el desbloqueo de la integración local excepcional
+del candidato de presentación `7d6c663ed5b61dd2ec98786d68a4f7085264761a`,
+árbol `aeeb3dd527a1d09761b2edab8c31b7ec8237025b`, con base
+`cd32f43a01695f93c25a097e9ab98c31b8c924fd`. La autorización queda limitada
+a ese lote local; la integración y el dictamen del delta documental siguen pendientes.
+
+La selección estática comprende 226 fichas declaradas, con 13 seleccionadas,
+211 diferidas y 2 omitidas. Las siguientes 13 fichas tienen controles de
+integración sin acreditar para el candidato. Se conserva su estado registrado.
+
+| Ficha | Estado |
+| --- | --- |
+| JANOS-R2-2-D4F23D7B7541 | open |
+| JANOS-R2-9-2BB0854B72F7 | open |
+| JANOS-R2-9-851F1D94C48B | open |
+| JANOS-R2-9-BD85E1C9627F | open |
+| JANOS-R2-9-C84102904394 | open |
+| JANOS-R2-9-DC1568AF9D9D | open |
+| JANOS-R5-4-69B8776618A1 | open |
+| JANOS-R5-5-1F96F8330DEF | open |
+| JANOS-R2-10-60D2AC3B14CA | blocked |
+| JANOS-R5-1-0C19B3190A2E | blocked |
+| JANOS-R5-3-ECB41E094C98 | blocked |
+| JANOS-R2-9-8A4267E2F6E9 | done |
+| JANOS-R5-4-666D2176E684 | done |
+
+Los 11 focales actuales PASS y el nominal histórico Updates reutilizado
+constituyen la evidencia de comportamiento disponible, con los alcances
+descritos en secciones anteriores. La comprobación de componentes completa
+y el escaneo afectado de integración permanecen pendientes de acreditar.
+La excepción local no acredita un resultado adicional, no cambia los estados,
+los controles de cierre ni los centinelas y mantiene 2BB abierta.
+La autorización no comprende publicación remota.
