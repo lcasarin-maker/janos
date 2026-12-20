@@ -81,9 +81,9 @@ Rebuild comparte subárbol Git `9636b74e7b728a29aecea1e388b507491f7829ae` entre 
 
 ## Estado
 
-Los nominales UI, Engine y AI acreditan la consistencia observada durante intentos cambiados, espera fallida y refresh. No se corrió una revisión histórica roja. La ficha sigue bloqueada, con close_check centinela sin sustituir ni ejecutar. Pendientes revisión de evidencia, conciliación upstream, escaneo afectado e integración.
+Los nominales UI, Engine y AI acreditan la consistencia observada durante intentos cambiados, espera fallida y refresh. No se corrió una revisión histórica roja. En esa fase la ficha estaba bloqueada con centinela; la conciliación local posterior consta abajo.
 
-## Preparación de absorción local
+## Conciliación de absorción local
 
 Fecha de ejecución del antecedente: 2026-12-20. Los commits de integración #2516 y #2520, `6135cd20f1bc757afeb589b00ce728e1f5357d30` y `c85aceaf6cc1029e1f0158a45fbc17aab131ba5e`, son ancestros de la base local `6c26f08d10a7245bc03c481fbacea622db4faafb`. Revisión independiente aprobó la reutilización nominal del candidato `5a5991d9ba484ef139642d603a55afbb4ff9acb0`: los archivos UI project.rs, Engine inbox/delivery_tests.rs y feed.rs, AI rebuild/feed.rs, y Cargo.lock son idénticos a la base local. El mecanismo de pruebas es local y sintético.
 
@@ -115,4 +115,8 @@ test feed::tests::a_failed_new_retry_does_not_block_a_stale_runs_later_events ..
 test rebuild::feed::tests::a_reply_replaced_before_a_sync_error_stays_visible_but_unconfirmed ... ok
 ```
 
-El close_check cuenta los resultados por nombre, exige rc cero de cuatro grupos y excluye resultados de cero pruebas. No se ha ejecutado desde la preparación del cierre. Se reutilizan los nominales locales acreditados por revisión sin afirmar que se ejecutó otra suite ni cerrar la ficha antes de la conciliación del scanner e integración.
+El close_check cuenta los resultados por nombre, exige rc cero de cuatro grupos y excluye resultados de cero pruebas. No se ha ejecutado desde la preparación del cierre. Se reutilizan los nominales locales acreditados por revisión sin afirmar que se ejecutó otra suite. El cierre documental queda condicionado al escaneo de integración y al fast-forward local.
+
+## Admisión documental del cierre
+
+Los commits upstream #2516 y #2520 son ancestros de main local. Los 17 nominales acreditados en `5a5991d9ba484ef139642d603a55afbb4ff9acb0` cubren el criterio y las rutas principales y Cargo.lock son iguales a la base local. Revisión independiente favorable. El candidato documental queda en done condicionado al escaneo de integración, aún pendiente.
