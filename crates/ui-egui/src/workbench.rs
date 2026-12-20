@@ -1350,11 +1350,13 @@ mod tests {
 
     #[test]
     fn saved_evidence_rows_retain_selector_after_state_reload() {
-        let mut state = crate::state::UiState::default();
-        state.selected_evidence = Some("ev_1".into());
-        state.selection = Some(
-            json!({"evidence_id": "ev_1", "operation": "native_functions_list", "name": "copy", "summary": "copy", "row_selector": {"list":"functions", "pick":"1"}}),
-        );
+        let state = crate::state::UiState {
+            selected_evidence: Some("ev_1".into()),
+            selection: Some(
+                json!({"evidence_id": "ev_1", "operation": "native_functions_list", "name": "copy", "summary": "copy", "row_selector": {"list":"functions", "pick":"1"}}),
+            ),
+            ..Default::default()
+        };
         let reload: crate::state::UiState = serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
         let attachment = saved_attachment(reload.selection.as_ref().unwrap()).unwrap();
         let params = json!({"source": {"kind": "saved", "evidence_id": "ev_1"}, "show": {"kind": "row", "list": "functions", "pick": "1"}});
