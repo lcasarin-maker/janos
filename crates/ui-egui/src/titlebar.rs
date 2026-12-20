@@ -133,7 +133,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     let bar = ui.max_rect();
     // Empty parts of the bar move the window and double-click maximises. This is registered
     // before the controls, so they get their own clicks.
-    let drag = ui.interact(bar, ui.id().with("titlebar-drag"), egui::Sense::click_and_drag());
+    let drag = ui.interact(bar, ui.id().with("titlebar-drag"), egui::Sense::click_and_drag() - egui::Sense::FOCUSABLE);
     if edge_at(&ctx).is_none() && drag.drag_started_by(egui::PointerButton::Primary) {
         ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
@@ -152,7 +152,9 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // Room for macOS's buttons, kept in full screen too: they slide back in when the pointer
         // reaches the top of the screen, and land there instead of over the app mark.
         ui.add_space(if NATIVE_FRAME { NATIVE_BUTTONS_WIDTH } else { 12.0 } * s);
-        if ui.add(crate::app_icon(22.0 * s).sense(egui::Sense::click())).on_hover_text(tr("Home")).clicked() {
+        let home = ui.add(crate::app_icon(22.0 * s).sense(egui::Sense::click()));
+        home.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, home.enabled(), tr("Home")));
+        if home.on_hover_text(tr("Home")).clicked() {
             app.state.screen = Screen::Home;
         }
         ui.label(theme::label_text("Craft Anything", theme::LABEL * s).color(t.text).strong());
@@ -343,7 +345,7 @@ fn backend_picker(app: &mut CraftApp, ui: &mut Ui) {
         spacing.button_padding *= s;
         spacing.icon_width *= s;
         spacing.icon_spacing *= s;
-        widgets::dropdown("backend-picker")
+        let picker = widgets::dropdown("backend-picker")
             .selected_text(theme::label_text(&current, theme::LABEL * s).color(if app.state.backend.is_some() { t.text } else { t.text_dim }))
             .icon(move |ui, rect, _, _| icons::paint(ui, rect.expand(2.0 * s), "chevron-down", 14.0 * s, Tokens::get(ui.ctx()).icon))
             .width(190.0 * s)
@@ -362,8 +364,8 @@ fn backend_picker(app: &mut CraftApp, ui: &mut Ui) {
                     setup = true;
                 }
             })
-            .response
-            .on_hover_text(tr("Which AI answers your questions"));
+            .response;
+        widgets::named(picker, "AI").on_hover_text(tr("Which AI answers your questions"));
     });
     if let Some(c) = choice {
         app.choose_backend(c);
@@ -372,5 +374,65 @@ fn backend_picker(app: &mut CraftApp, ui: &mut Ui) {
         app.state.settings_open = true;
         app.state.settings_tab = crate::state::SettingsTab::Ai;
         app.detect_backends();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    fn titlebar_harness() -> Harness<'static, (CraftApp, Option<egui::Sense>)> {
+        let mut app = crate::demo::app(crate::demo::engine(Mode::Experienced, true));
+        app.state.backend = Some("Claude".into());
+        app.state.screen = Screen::Ask;
+        let mut fonts = false;
+        let mut harness = Harness::builder().with_size(egui::vec2(1280.0, 300.0)).build_ui_state(
+            move |ui, (app, drag_sense)| {
+                if !std::mem::replace(&mut fonts, true) {
+                    CraftApp::setup_context(ui.ctx());
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                let width = ui.available_width();
+                ui.allocate_ui_with_layout(Vec2::new(width, HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let drag_id = ui.id().with("titlebar-drag");
+                    show(app, ui);
+                    *drag_sense = ui.ctx().read_response(drag_id).map(|response| response.sense);
+                });
+            },
+            (app, None),
+        );
+        harness.run_steps(3);
+        harness
+    }
+
+    #[test]
+    fn a11y_home_icon_is_a_named_button() {
+        let mut harness = titlebar_harness();
+        harness.get_by_role_and_label(Role::Button, &tr("Home")).focus();
+        harness.run_steps(3);
+        assert!(harness.get_by_role_and_label(Role::Button, &tr("Home")).is_focused());
+        assert_eq!(harness.state().0.state.screen, Screen::Ask);
+    }
+
+    #[test]
+    fn a11y_ai_picker_keeps_its_value_and_has_a_name() {
+        let mut harness = titlebar_harness();
+        let name = tr("AI");
+        let value = format!("{name} · Claude");
+        assert_eq!(harness.get_by_role_and_label(Role::ComboBox, &name).value().as_deref(), Some(value.as_str()));
+        harness.get_by_role_and_label(Role::ComboBox, &name).focus();
+        harness.run_steps(3);
+        assert!(harness.get_by_role_and_label(Role::ComboBox, &name).is_focused());
+    }
+
+    #[test]
+    fn a11y_titlebar_drag_strip_does_not_take_keyboard_focus() {
+        let harness = titlebar_harness();
+        let sense = harness.state().1.expect("the drag strip is drawn");
+        assert!(sense.senses_click() && sense.senses_drag());
+        assert!(!sense.is_focusable(), "the drag strip must not take keyboard focus");
     }
 }

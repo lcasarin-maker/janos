@@ -436,7 +436,7 @@ fn choose_target(app: &mut CraftApp, ui: &mut Ui) {
         });
     } else if website {
         ui.add_space(theme::space::LG);
-        ui.label(RichText::new(tr("Type the website's address:")).size(theme::BODY).color(t.text_dim));
+        let label = ui.label(RichText::new(tr("Type the website's address:")).size(theme::BODY).color(t.text_dim));
         ui.add_space(theme::space::SM);
         let r = ui.add(
             egui::TextEdit::singleline(&mut m.url)
@@ -445,6 +445,7 @@ fn choose_target(app: &mut CraftApp, ui: &mut Ui) {
                 .font(egui::FontId::proportional(theme::LEAD))
                 .frame(widgets::text_field_frame(&t).inner_margin(theme::pad::ROW)),
         );
+        let r = r.labelled_by(label.id);
         if pick == Some(0) {
             r.request_focus();
         }
@@ -710,6 +711,33 @@ pub fn project_icon(m: &craft_anything_engine::workspace::Manifest) -> &'static 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a11y_website_address_field_is_named_by_its_visible_label() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+        app.state.make.editing_url = true;
+        let mut fonts = false;
+        let mut harness = Harness::builder().with_size(egui::vec2(1000.0, 600.0)).build_ui_state(
+            move |ui, app| {
+                if !std::mem::replace(&mut fonts, true) {
+                    crate::CraftApp::setup_context(ui.ctx());
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                choose_target(app, ui);
+            },
+            app,
+        );
+        harness.run_steps(3);
+        let name = tr("Type the website's address:");
+        harness.get_by_role_and_label(Role::TextInput, &name).focus();
+        harness.run_steps(3);
+        assert!(harness.get_by_role_and_label(Role::TextInput, &name).is_focused());
+        assert!(harness.state().state.make.url.is_empty());
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

@@ -227,6 +227,7 @@ pub fn ledger_row(ui: &mut Ui, e: &Evidence, selected: bool) -> bool {
         })
         .response;
     let resp = resp.interact(egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, resp.enabled(), selected, nice_operation(&e.operation)));
     if resp.hovered() && !selected {
         ui.painter().rect_stroke(resp.rect, t.radius_sm, egui::Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
     }
@@ -236,6 +237,33 @@ pub fn ledger_row(ui: &mut Ui, e: &Evidence, selected: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a11y_ledger_rows_expose_their_operation_and_selection() {
+        use egui::accesskit::{Role, Toggled};
+        use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
+
+        let selected = crate::demo::percent_evidence().unwrap();
+        let other = crate::demo::functions_evidence().unwrap();
+        let selected_label = nice_operation(&selected.operation);
+        let other_label = nice_operation(&other.operation);
+        let mut fonts = false;
+        let mut harness = Harness::builder().build_ui(move |ui| {
+            if !std::mem::replace(&mut fonts, true) {
+                theme::install_fonts(ui.ctx());
+                ui.ctx().request_repaint();
+                return;
+            }
+            ledger_row(ui, &selected, true);
+            ledger_row(ui, &other, false);
+        });
+        harness.run_steps(3);
+        assert_eq!(harness.get_by_role_and_label(Role::Button, &selected_label).accesskit_node().toggled(), Some(Toggled::True));
+        assert_eq!(harness.get_by_role_and_label(Role::Button, &other_label).accesskit_node().toggled(), Some(Toggled::False));
+        harness.get_by_role_and_label(Role::Button, &selected_label).focus();
+        harness.run_steps(3);
+        assert!(harness.get_by_role_and_label(Role::Button, &selected_label).is_focused());
+    }
 
     #[test]
     fn operation_names_read_nicely() {
