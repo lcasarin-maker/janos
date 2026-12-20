@@ -334,7 +334,7 @@ fn project_pin_open(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Tool
     let pin = pins::get(&ws, p.pin)?;
     if pin.site {
         let (sites, dir) = (sites(ctx), pin.app_dir(&ws));
-        let (url, already_running) = sites.open(&dir)?;
+        let (url, already_running) = sites.open(&ws, &pin)?;
         if p.wait {
             ctx.report(None, format!("Serving {url} (stop to end)"));
             while !ctx.cancel.is_cancelled() {

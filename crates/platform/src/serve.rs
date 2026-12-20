@@ -53,8 +53,13 @@ impl Drop for PreviewConnection {
 
 /// Serve `root` on `127.0.0.1` at a free port.
 pub fn serve_dir(root: &Path) -> std::io::Result<StaticServer> {
+    serve_dir_on_port(root, 0)
+}
+
+/// Serve `root` on the requested loopback port, or a free port when it is zero.
+pub fn serve_dir_on_port(root: &Path, port: u16) -> std::io::Result<StaticServer> {
     let root = std::fs::canonicalize(root)?;
-    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
     let stop = Arc::new(AtomicBool::new(false));

@@ -905,15 +905,45 @@ impl Sites {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).get(&key(dir)).map(StaticServer::url)
     }
 
-    /// Serve `dir` unless it's served already; its address, and whether it already was.
-    pub fn open(&self, dir: &Path) -> Result<(String, bool), ToolError> {
+    /// Serve the pin on its saved origin; its address, and whether it was already served.
+    pub fn open(&self, ws: &Workspace, pin: &Pin) -> Result<(String, bool), ToolError> {
+        let dir = pin.app_dir(ws);
         let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(server) = map.get(&key(dir)) {
+        if let Some(server) = map.get(&key(&dir)) {
             return Ok((server.url(), true));
         }
-        let server = craft_anything_platform::serve::serve_dir(dir).map_err(|e| ToolError::io(dir.display(), e))?;
+        let path = pin.dir(ws).join("website-port");
+        let lock_path = pin.dir(ws).join("website-port.lock");
+        let lock = craft_anything_platform::fs::open_lock_file(&lock_path, true)?;
+        match lock.try_lock() {
+            Ok(()) => {},
+            Err(std::fs::TryLockError::WouldBlock) => return Err(ToolError::new(ErrorCode::TimedOut, "Another session is opening this pinned website.")
+                .with_remediation("Try opening the website again.")),
+            Err(std::fs::TryLockError::Error(e)) => return Err(ToolError::io(lock_path.display(), e)),
+        }
+        let port = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                let saved = craft_anything_platform::fs::read_file_capped(&path, 5)?;
+                std::str::from_utf8(&saved).ok().and_then(|value| value.parse::<u16>().ok()).filter(|port| *port != 0)
+                    .ok_or_else(|| ToolError::invalid("The pinned website's saved port is invalid."))?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(ToolError::io(path.display(), e)),
+            Ok(_) => return Err(ToolError::invalid("The pinned website's saved port is not a regular file.")),
+        };
+        let server = craft_anything_platform::serve::serve_dir_on_port(&dir, port).map_err(|e| {
+            if port != 0 && e.kind() == std::io::ErrorKind::AddrInUse {
+                ToolError::io(format!("Pinned website port {port} is already in use"), e)
+                    .with_remediation("Free that port and reopen this pin to keep the same website address.")
+            } else {
+                ToolError::io(dir.display(), e)
+            }
+        })?;
+        if port == 0 {
+            crate::project::write_atomic(&path, server.port.to_string().as_bytes())?;
+        }
         let url = server.url();
-        map.insert(key(dir), server);
+        map.insert(key(&dir), server);
         Ok((url, false))
     }
 
