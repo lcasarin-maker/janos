@@ -1,0 +1,25 @@
+# Compatibilidad, licencia y mantenimiento — Harvest Lens
+
+## Alcance y fuente
+
+Conciliación documental al 2026-12-21 UTC, siete donantes, sin ejecución ni consulta externa. Fuente primaria de esta conciliación: registros fijados en Delfos, commit `9eb9ac41d8907267b3b04331a4196c3e581204d3`, carpeta `tasks/evidence/ATENEA-COORDINACION-ESTADO-DEL-ARTE-01/`. Los pins identifican las fuentes de cada registro, no instalaciones. D = declaración observada; I = inferencia acotada; U = desconocido. La fecha de evidencia es 2026-12-21 UTC; los tiempos de los cambios y PR son los consignados en los registros. La matriz compartida conserva su orden y autoridad.
+
+| Donante | Registro, pin y fecha | Licencia y condiciones | Compatibilidad declarada | Mantenimiento y recepción | Dictamen y límites |
+| --- | --- | --- | --- | --- | --- |
+| Codex | `codex.md`; `a427ba2e55fe4f5e968a9e7a9f7ba48a0d952ca1`; 2026-12-21 UTC | D: Apache-2.0 del repositorio (Fuentes); términos de proveedor/cuenta por separado. | D: interfaz nativa documentada cuando disponible (Plano A, Mecanismos); U: compatibilidad local efectiva. | D: `docs/contributing.md#L1-L13` acepta informes/ideas, excluye PR externos de código; #69720 del mismo repositorio, no prueba recepción externa (matriz Delfos, Actividad y recepción de contribuciones). | I: evaluación documental; U: SLA, coste y compatibilidad operativa. |
+| OpenCode | `opencode.md`; `b337d116106791f40873872788b24befca4e1736`; 2026-12-21 UTC | D: MIT (Fuentes); condiciones de proveedores separadas. | D: Agents V2 documentado (Plano A, Mecanismos); depende de versiones/capacidades. | D: `CONTRIBUTING.md#L87-L95`; #73743 de otro repositorio/fork, 20 dic 05:58:39→17:23:05 UTC (matriz Delfos). | I: una recepción reciente en la muestra; U: afiliación, SLA y compatibilidad real. |
+| MCP Agent Mail Rust | `mcp-agent-mail.md`; `7152bcfcbfc91c35888c5947aab5d6bcafd57abf`; 2026-12-21 UTC | D: LICENSE MIT con restricción explícita relativa a OpenAI/Anthropic (Fuentes); no se equipara a MIT sin restricciones. | D: interfaz MCP documentada (Plano A); U: interoperabilidad instalada. | D: `README.md#L2710-L2714` rechaza contribuciones externas directas, admite propuestas ilustrativas para implementación propia; #414 del mismo repositorio (matriz Delfos). | I: limitarse a evidencia documental; no adoptar código, activos ni instalaciones. U: recepción externa/SLA. |
+| Symphony | `symphony.md`; `be10a1b79df723d6d7612b5651c8522704dafb2e`; 2026-12-21 UTC | D: Apache-2.0 (Fuentes). | D: SPEC público fijado (Plano A, Mecanismos); U: implementación local interoperable. | D: pin del 15 sep 22:12:07 UTC; #127 del mismo repositorio; ocho PR fusionados consultados sin recepción externa reciente (matriz Delfos). CONTRIBUTING no obtenido, política U. | I: antigüedad del pin y muestra no acreditan mantenimiento reciente; U: SLA y política de recepción. |
+| ACP | `acp.md`; `0514d64fa228df0b9def0446829d49046fc2e0f4`; 2026-12-21 UTC | D: Apache-2.0, contribución bajo esa licencia sin CLA (`CONTRIBUTING.md#L54-L79`, Fuentes). | D: interfaz pública v1 documentada (Plano A); depende de versión y términos de terceros. | D: #3137 de fork, 16 dic 01:32:12→12:19:35 UTC, cambio documental (matriz Delfos). | I: recepción documental reciente; U: SLA, aceptación de cambios de protocolo y compatibilidad efectiva. |
+| A2A | `a2a.md`; `bdd9c9edfaeb11c33714fee059bd73c65ddda4d9`; 2026-12-21 UTC | D: Apache-2.0 (Fuentes). | D: interfaz pública documentada (Plano A); sujeta a versión, capacidades y destino. | D: `CONTRIBUTING.md#L91-L113` solicita PR desde fork; #2583 y #2450 de forks, fusionados el 11 y 15 dic respectivamente (matriz Delfos). | I: recepción reciente en la muestra; U: SLA, afiliación y compatibilidad efectiva. |
+| Temporal | `temporal.md`; `498fe258b86612f1001b8aebc0567997ab634265`; 2026-12-21 UTC | D: MIT del servidor, CLA requerido (`CONTRIBUTING.md#L1-L5`, Fuentes). | D: interfaz documentada (Plano A); servicio y SDK tienen prerrequisitos propios. | D: #14012 de fork, 17 dic 18:07:03→18 dic 18:08:12 UTC (matriz Delfos). | I: recepción reciente en la muestra; U: SLA, afiliación, costes y compatibilidad instalada. |
+
+## Dimensiones y límites
+
+- COS: coste de esta conciliación documental; U para coste de operación de todos los donantes.
+- MAD: recepción observable según la muestra consignada; U para madurez y mantenimiento futuros.
+- LIC-INF-TOS: D para licencias y condiciones expresas arriba; U para obligaciones adicionales no acreditadas, servicios, cuentas y software tercero.
+- DOM: compatibilidad declarada de interfaz, condicionada a versiones y capacidades; U para compatibilidad operativa.
+- EVI: siete registros fijados y la matriz de actividad, con referencias a sus secciones Fuentes, Plano A, Mecanismos, Limitaciones y Actividad y recepción de contribuciones según la fila.
+
+No hay acreditación de instalación, ejecución, rendimiento, SLA, interoperabilidad efectiva, acceso a datos ni autorización de adopción. El Plano B queda limitado a comprobación estática documental. La ficha conserva el centinela hasta revisión independiente y conciliación completa.
