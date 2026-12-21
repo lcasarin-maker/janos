@@ -435,18 +435,30 @@ pub fn set_config_dir_override(dir: PathBuf) -> Result<(), PathBuf> {
 /// `CRAFT_ANYTHING_CONFIG_DIR`, then a portable `portable.txt` marker next to the executable,
 /// then the platform config dir.
 pub fn config_dir() -> PathBuf {
-    if let Some(dir) = CONFIG_DIR_OVERRIDE.get() {
-        return dir.clone();
+    chosen_config_dir().unwrap_or_else(|| dirs::config_dir().map(|d| d.join("craft-anything")).unwrap_or_else(|| PathBuf::from(".craft-anything")))
+}
+
+/// A config directory explicitly selected by a launch profile, environment or portable marker.
+pub fn chosen_config_dir() -> Option<PathBuf> {
+    chosen_config_dir_from(
+        CONFIG_DIR_OVERRIDE.get().map(PathBuf::as_path),
+        || std::env::var_os("CRAFT_ANYTHING_CONFIG_DIR"),
+        || std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)),
+    )
+}
+
+fn chosen_config_dir_from(
+    override_dir: Option<&Path>,
+    explicit_dir: impl FnOnce() -> Option<std::ffi::OsString>,
+    executable_dir: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(dir) = override_dir {
+        return Some(dir.to_path_buf());
     }
-    if let Some(dir) = std::env::var_os("CRAFT_ANYTHING_CONFIG_DIR") {
-        return PathBuf::from(dir);
+    if let Some(dir) = explicit_dir() {
+        return Some(PathBuf::from(dir));
     }
-    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf))
-        && exe_dir.join("portable.txt").exists()
-    {
-        return exe_dir.join("CraftAnythingData");
-    }
-    dirs::config_dir().map(|d| d.join("craft-anything")).unwrap_or_else(|| PathBuf::from(".craft-anything"))
+    executable_dir().filter(|dir| dir.join("portable.txt").exists()).map(|dir| dir.join("CraftAnythingData"))
 }
 
 impl Settings {
@@ -807,6 +819,21 @@ auto_mode = true
     }
 
     use super::*;
+
+    #[test]
+    fn chosen_config_dir_keeps_override_explicit_and_portable_precedence() {
+        let root = tempfile::tempdir().unwrap();
+        let executable_dir = || Some(root.path().to_path_buf());
+        let explicit = root.path().join("explicit");
+        let nightly = root.path().join("nightly");
+
+        assert_eq!(chosen_config_dir_from(None, || None, executable_dir), None);
+        std::fs::write(root.path().join("portable.txt"), "").unwrap();
+        assert_eq!(chosen_config_dir_from(None, || None, executable_dir), Some(root.path().join("CraftAnythingData")));
+        let explicit_dir = || Some(explicit.clone().into_os_string());
+        assert_eq!(chosen_config_dir_from(None, explicit_dir, executable_dir), Some(explicit.clone()));
+        assert_eq!(chosen_config_dir_from(Some(&nightly), explicit_dir, executable_dir), Some(nightly.clone()));
+    }
 
     #[test]
     fn only_configured_finds_no_engine_from_this_computer_but_keeps_the_ones_set() {

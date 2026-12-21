@@ -104,6 +104,11 @@ fn startup_target(args: &[String]) -> Option<PathBuf> {
     None
 }
 
+/// Selects a window persistence file when a launch chooses a configuration directory.
+fn window_persistence_path(nightly_root: Option<PathBuf>, chosen_config_dir: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    nightly_root.map(|root| root.join("app.ron")).or_else(|| chosen_config_dir().map(|dir| dir.join("app.ron")))
+}
+
 /// Opens the window on the engine and AI hub (a path on the command line opens as the first
 /// target); if the window can't start, says why and where its log is.
 fn main() -> eframe::Result {
@@ -201,7 +206,8 @@ fn main() -> eframe::Result {
     };
     let icon = if cfg!(target_os = "macos") { None } else { eframe::icon_data::from_png_bytes(icon_bytes).ok() };
     let viewport = viewport.with_icon(Arc::new(icon.unwrap_or_default()));
-    let persistence_path = craft_nightly::current_root().map(|root| root.join("app.ron"));
+    let persistence_path =
+        window_persistence_path(craft_nightly::current_root().map(std::path::Path::to_path_buf), craft_anything_engine::settings::chosen_config_dir);
     let mut options = eframe::NativeOptions { viewport, persistence_path, ..Default::default() };
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
         // egui-wgpu asks every GPU for textures of 8192 px at most, and the window's surface can't
@@ -545,6 +551,25 @@ fn log_to_file() {
 mod graphics_tests {
     use super::*;
     use eframe::wgpu::Dx12Compiler;
+
+    #[test]
+    fn window_persistence_follows_selected_config_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let explicit = root.path().join("config");
+        let portable = root.path().join("CraftAnythingData");
+        for dir in [explicit, portable] {
+            assert_eq!(window_persistence_path(None, || Some(dir.clone())), Some(dir.join("app.ron")));
+        }
+    }
+
+    #[test]
+    fn window_persistence_preserves_nightly_and_installed_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let nightly = root.path().join("nightly");
+        let explicit = root.path().join("config");
+        assert_eq!(window_persistence_path(Some(nightly.clone()), || Some(explicit)), Some(nightly.join("app.ron")));
+        assert_eq!(window_persistence_path(None, || None), None);
+    }
 
     #[test]
     fn startup_target_preserves_option_looking_filenames_after_a_delimiter() {
