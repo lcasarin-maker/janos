@@ -189,3 +189,5 @@ Change project builder
 Project builder changed.
 Couldn't reload the project.
 Couldn't change the project builder.
+Resize the list
+Resize the side panel

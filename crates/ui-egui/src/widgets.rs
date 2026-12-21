@@ -284,6 +284,17 @@ pub fn named(resp: Response, name: &str) -> Response {
     resp
 }
 
+/// Give an existing panel resize handle its accessible name and role.
+pub fn name_resize_handle(ctx: &egui::Context, panel: &str, name: &str) {
+    let id = egui::Id::new(panel).with("__resize");
+    if ctx.read_response(id).is_some() {
+        ctx.accesskit_node_builder(id, |node| {
+            node.set_role(egui::accesskit::Role::Splitter);
+            node.set_label(tr(name));
+        });
+    }
+}
+
 /// A suggestion: a sentence in a hairline box that fills in a field when clicked. Wraps when
 /// it's wider than the space it has; fills the width in a justified layout (a tidy list).
 pub fn suggestion(ui: &mut Ui, text: &str) -> Response {

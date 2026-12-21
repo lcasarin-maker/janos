@@ -105,11 +105,13 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         .size_range(200.0..=520.0)
         .frame(egui::Frame::new().fill(t.chrome).inner_margin(theme::pad::WORKBENCH_RAIL))
         .show(ui, |ui| crate::guard_ui(ui, "rail", |ui| rail(app, ui)));
+    crate::widgets::name_resize_handle(ui.ctx(), "wb-rail", "Resize the list");
     egui::Panel::right("wb-right")
         .default_size(330.0)
         .size_range(240.0..=560.0)
         .frame(egui::Frame::new().fill(t.chrome).inner_margin(theme::pad::WORKBENCH_INSPECTOR))
         .show(ui, |ui| crate::guard_ui(ui, "inspector", |ui| right(app, ui)));
+    crate::widgets::name_resize_handle(ui.ctx(), "wb-right", "Resize the side panel");
     let mut open = app.state.bottom_open;
     // A new id: nobody could resize the old one, so its saved sizes were never anyone's choice.
     egui::Panel::bottom("wb-console")
