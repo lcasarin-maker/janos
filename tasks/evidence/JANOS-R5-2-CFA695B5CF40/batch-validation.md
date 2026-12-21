@@ -134,3 +134,86 @@ cerrada `8A4267E2F6E9`, afectada por `awaiting.txt`; su comprobación integra
 la guarda pendiente. Esta ventana no ejecutó el escaneo ni esa comprobación.
 La ficha CFA permanece abierta y el permiso de excepción está pendiente de
 resolución.
+
+## Recuperación del detector de etiquetas de accesibilidad, 21 de diciembre
+
+La cobertura en `80103219` terminó rc1 al identificar las claves `Resize the list`
+y `Resize the side panel` como ajenas a los usos reconocidos. Ambas tienen
+consumidores reales en las etiquetas de los separadores. El nuevo detector
+reconoce el argumento de traducción de `widgets::name_resize_handle`, sin
+incluir el identificador del panel como clave. Se conserva el catálogo y la
+semántica del consumidor UI.
+
+Base de integración `0b299ffe1b8e6f7b1dbc9dcee16517a5ef462582`.
+
+| Candidato exacto | Commit | Árbol |
+|---|---|---|
+| Rojo | `b4f9edac6ee432587f1e621595fe9bdb8169d6df` | `c029849bd496d0b771005f95875b45b6a9dc8c2f` |
+| Verde | `194130588f47853d37a61d78b404f28d519541ff` | `0170f312ec43a52e6068c75d5fd77600db293d70` |
+
+El único delta rojo a verde es el brazo de reconocimiento
+`("widgets", "name_resize_handle") => &[2]` del detector. Ambos candidatos
+conservan la misma prueba, el manifiesto y el lock. Blobs del módulo xtask rojo
+`e290507ba2ceebb3a63f1aee441e7e8e2820a8ee`, verde
+`5b8e23537686590563afd5c2b950f79b21bf0407`, y `Cargo.lock`
+`01433e4475ac4563a4276c4a46c0e972d86fa613`.
+
+Comando exacto en ambos árboles:
+
+```sh
+cargo +stable test --offline --locked -p xtask i18n_coverage::tests::resize_handle_labels_are_translation_lookups_but_panel_ids_are_not -- --exact --nocapture --test-threads=1
+```
+
+Rojo rc101, aserción del conjunto de claves en `xtask/src/i18n_coverage.rs:291:9`:
+
+```text
+assertion `left == right` failed
+  left: {}
+ right: {"Resize the list", "Resize the side panel"}
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 46 filtered out
+```
+
+Verde rc0:
+
+```text
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 46 filtered out
+```
+
+Comprobación de cobertura real sobre el verde exacto:
+
+```sh
+cargo +stable run --quiet --offline --locked --package xtask -- i18n-coverage
+```
+
+Rc0 en los 14 catálogos (`zh-hans`, `zh-hant`, `ru`, `ko`, `cs`, `de`, `ka`,
+`es`, `it`, `vi`, `pt-br`, `tr`, `th`, `et`), con idénticos conteos por catálogo:
+
+```text
+es: 1197 lookup keys checked, 0 missing, 195 awaiting translation (1539 catalog entries)
+```
+
+| Registro local | SHA-256 |
+|---|---|
+| `/tmp/janos-terra-cfa-lint-validation-20261221.py` | `f8001a6c617877265fc382554c4c09c146079e34f506f43ec82f321188e12256` |
+| `/tmp/janos-terra-cfa-lint-validation-20261221.receipts` | `04467e10addd456dac77efb09f6020616d5b5700001efa301f5b5ac936f5ae79` |
+| `/tmp/janos-terra-cfa-lint-validation-20261221.red.log` | `eac219eaecdea0dbf02b5d9cc219bed3d2481b3d34639fc282b6f1c254bb9a49` |
+| `/tmp/janos-terra-cfa-lint-validation-20261221.green.log` | `e8364460ef9f31ca273cb0050dbe604f63a8488df76bfc66ea190231fddd2d54` |
+| `/tmp/janos-terra-cfa-lint-validation-20261221.coverage.log` | `a213ca51e8a8668c7586cbae4a2fa9bab9b9cb78e0c6384a992632b4d4403c53` |
+
+Dos observaciones iniciales separadas por 15 segundos acreditaron los cuatro
+candados libres. Una sola carga Janos adquirió slot1 (PID 130205, scope
+`run-u34164.scope`, `cpu.max=400000 100000`, `memory.max=17179869184`). El
+titular concurrente atribuido posteriormente a Delfos era slot2 PID 134348,
+scope `run-u34173.scope`. El recibo terminal de Janos acredita
+`POSTFLIGHT holders={} Janos=RELEASED`, cuatro candados libres a las
+05:27:00.593102 UTC y `HEAVY_END rc=0`.
+
+Las seis pruebas nominales históricas citadas arriba y la suite xtask histórica
+(44 PASS) conservan su alcance anterior. El delta del detector incluye su nuevo
+control discriminante, pero no se volvió a ejecutar la suite xtask ni se
+ejecutaron la suite completa, Clippy o el escaneo afectado. El `close_check`
+de la ficha cerrada `8A4267E2F6E9` sigue pendiente en este candidato. Luis
+aprobó una integración parcial condicionada al rojo causal, verde, cobertura
+actual y revisión independiente, según la comunicación del coordinador. El
+registro específico de excepción conserva el alcance de esa decisión y las
+comprobaciones pendientes. CFA permanece abierta y delicada.
