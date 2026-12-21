@@ -303,7 +303,12 @@ fn file_bytes(data: &[u8], sb: &Sb, idata: &[u8], pos: usize, limits: &Limits, i
     let (blocks_start, fragment, frag_offset, file_size, list_off) = match itype {
         2 => (u64::from(r.u32_le(pos + 16)?), r.u32_le(pos + 20)?, r.u32_le(pos + 24)?, u64::from(r.u32_le(pos + 28)?), pos + 32),
         9 => {
-            // The xattr index (pos + 52) is skipped: `read` notes the image's xattrs once.
+            // Require the entire fixed inode; `read` notes its xattrs once for the image.
+            if r.u32_le(pos + 52).is_none() {
+                img.warn("squashfs: extended file inode not read");
+                img.complete = false;
+                return None;
+            }
             (r.u64_le(pos + 16)?, r.u32_le(pos + 44)?, r.u32_le(pos + 48)?, r.u64_le(pos + 24)?, pos + 56)
         }
         _ => return None,
