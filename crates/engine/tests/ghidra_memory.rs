@@ -5,6 +5,7 @@
 
 use craft_anything_engine::tools::deep;
 use craft_anything_engine::{CallOptions, Caller, Engine};
+use craft_anything_platform::sync::Mutex;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -91,7 +92,7 @@ fn legacy_headless_reports_ignored_heap() {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join(craft_anything_engine::workspace::MANIFEST), "{}").unwrap();
         let bytes = b"not really a program";
-        let messages = std::sync::Mutex::new(Vec::new());
+        let messages = Mutex::new(Vec::new());
         let _ = deep::prepare(&engine.session().settings.clone(), bytes, &craft_anything_evidence::sha256_hex(bytes), &project, &|message| {
             messages.lock().unwrap().push(message.to_string());
         });
@@ -121,7 +122,7 @@ fn legacy_headless_wrapper_reports_ignored_heap() {
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join(craft_anything_engine::workspace::MANIFEST), "{}").unwrap();
     let bytes = b"not really a program";
-    let messages = std::sync::Mutex::new(Vec::new());
+    let messages = Mutex::new(Vec::new());
     let _ = deep::prepare(&engine.session().settings.clone(), bytes, &craft_anything_evidence::sha256_hex(bytes), &project, &|m| {
         messages.lock().unwrap().push(m.to_string())
     });
