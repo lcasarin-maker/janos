@@ -528,6 +528,24 @@ mod tests {
     }
 
     #[test]
+    fn extended_empty_file_requires_the_complete_fixed_inode() {
+        let data = craft_anything_testkit::firmware::squashfs_image();
+        let sb = superblock(&data).unwrap();
+        let mut inode = [0u8; 56];
+        inode[..2].copy_from_slice(&9u16.to_le_bytes());
+        inode[44..48].copy_from_slice(&u32::MAX.to_le_bytes());
+        inode[52..56].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut img = FsImage::new("squashfs");
+        assert_eq!(file_bytes(&data, &sb, &inode, 0, &Limits::default(), &mut img), Some(Vec::new()));
+        assert!(img.complete && img.warnings.is_empty());
+
+        let mut img = FsImage::new("squashfs");
+        assert!(file_bytes(&data, &sb, &inode[..55], 0, &Limits::default(), &mut img).is_none());
+        assert!(!img.complete);
+        assert_eq!(img.warnings, vec!["squashfs: extended file inode not read".to_string()]);
+    }
+
+    #[test]
     fn hostile_never_panics() {
         let base = craft_anything_testkit::firmware::squashfs_image();
         for m in craft_anything_testkit::mutations(&base) {
