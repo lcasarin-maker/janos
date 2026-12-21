@@ -1224,11 +1224,7 @@ mod tests {
         use egui::accesskit::Role;
         use egui_kittest::{Harness, kittest::Queryable};
 
-        let engine = std::sync::Arc::new(Engine::new(Session::new(Settings {
-            mode: Mode::Experienced,
-            first_run_done: true,
-            ..Default::default()
-        })));
+        let engine = std::sync::Arc::new(Engine::new(Session::new(Settings { mode: Mode::Experienced, first_run_done: true, ..Default::default() })));
         let mut app = crate::demo::app(engine);
         app.state.bottom_open = false;
         let mut initialized = false;
