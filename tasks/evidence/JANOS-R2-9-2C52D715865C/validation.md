@@ -1,6 +1,6 @@
 # Evidencia focal del correctivo basal 2C52
 
-Candidato `2da078b0440e7bc5968953d4c970b3490eb2032c`, árbol `36dc042f9f58d5f79bd22381ef8b74c504ade8d8`, base `4b7ec7ca43cb8974c58272e839ac99847d5ca78a`. Las pruebas corregidas son las tres rutas revisadas del commit `2308a034a7060dc4201420f5c408bb0a876a70c1` (P0–P3=0). Este candidato de cierre cambia exclusivamente la ficha y su evidencia respecto del árbol validado. Gate afectado e integración pendientes.
+Candidato `2da078b0440e7bc5968953d4c970b3490eb2032c`, árbol `36dc042f9f58d5f79bd22381ef8b74c504ade8d8`, base `4b7ec7ca43cb8974c58272e839ac99847d5ca78a`. Las pruebas corregidas son las tres rutas revisadas del commit `2308a034a7060dc4201420f5c408bb0a876a70c1` (P0–P3=0). Este candidato de cierre cambia exclusivamente la ficha y su evidencia respecto del árbol validado. El gate afectado se ejecutó sobre `8e1c99a2c8b912038d81e0785cf25cdcc641e1fb`; integración pendiente.
 
 ## Cuatro rojos y cuatro verdes
 
@@ -66,4 +66,52 @@ Terminal literal del recibo:
 2026-12-21T13:41:26.739720+00:00 IDENTITY base=4b7ec7ca43cb8974c58272e839ac99847d5ca78a pinned_candidate=2da078b0440e7bc5968953d4c970b3490eb2032c HEAD=2da078b0440e7bc5968953d4c970b3490eb2032c tree=36dc042f9f58d5f79bd22381ef8b74c504ade8d8 clean=true
 ```
 
-El monitor confirmó alcance `run-u37097.scope` terminal y cuatro candados libres; WD conservó 5823812247552 bytes libres. El nominal separado de shield bajo la base aprobó una prueba y queda adjudicado `PASS_DIFFERENTIAL_REMAINS`. No acredita la causa del fallo histórico del candidato 699/6B37 ni altera su estado. La integración de 2C52 requiere todavía el escaneo afectado ordinario, incluyendo los controles de otras fichas que resulten seleccionadas.
+El monitor confirmó alcance `run-u37097.scope` terminal y cuatro candados libres; WD conservó 5823812247552 bytes libres. El nominal separado de shield bajo la base aprobó una prueba y queda adjudicado `PASS_DIFFERENTIAL_REMAINS`. No acredita la causa del fallo histórico del candidato 699/6B37 ni altera su estado. El escaneo afectado ordinario se ejecutó después del control focal, con los resultados que siguen.
+
+## Gate afectado de integración
+
+El handle 99837 ejecutó el gate el 21 de diciembre sobre el candidato `8e1c99a2c8b912038d81e0785cf25cdcc641e1fb`, árbol `d4c195274eb22575ce91156408dd4523f41ee672`, padre focal `2da078b0440e7bc5968953d4c970b3490eb2032c`. La ficha de cierre congelada documenta la fase anterior al gate. Este recibo documenta la ejecución posterior. Comando literal:
+
+```text
+python3 /home/lcasarin/projects/delfos/skills/debt/scan.py --afectado 4b7ec7ca43cb8974c58272e839ac99847d5ca78a --paralelo 4 --timeout-close-check 1200 --json-summary /tmp/janos-terra-2c52-gate-and-699-decision-20261221/execution/summary.json
+```
+
+La selección fue de tres fichas, 222 diferidas, ocho omitidas y cero sin `close_check`. El escaneo preservó rc1 por el centinela de la ficha abierta 552. El wrapper concluyó rc0 tras acreditar dos cierres aprobados y cero controles no ejecutables. Se reutilizaron los tres artefactos de las cuatro focales previas, con los mismos hashes antes y después del escaneo.
+
+| Ficha | Estado del control | Alcance |
+|---|---|---|
+| `JANOS-R2-9-2C52D715865C` | PASS | Cuatro nominales exactos |
+| `JANOS-R3-11-62D1930F4E17` | PASS | Dos nominales exactos de Engine/UI |
+| `JANOS-R5-2-55266389F450` | FAIL esperada abierta | Centinela `echo COULD_NOT_RUN: criterio ejecutable pendiente; exit 2`, sin ejecución real |
+
+Literal del recibo:
+
+```text
+2026-12-21T13:47:23.762805+00:00 CLOSED PASS JANOS-R2-9-2C52D715865C
+2026-12-21T13:47:23.762820+00:00 CLOSED PASS JANOS-R3-11-62D1930F4E17
+2026-12-21T13:47:23.762830+00:00 OPEN FAIL JANOS-R5-2-55266389F450 sentinel expected; behavior not measured
+2026-12-21T13:47:23.762840+00:00 GATE_VALIDATION PASS; closed=2 open=1 expected sentinel fail, CNR=0; scanner rc1 preserved
+2026-12-21T13:47:27.680749+00:00 MONITOR WRAPPER_TERMINAL {"failure": null, "rc": 0, "stop_confirmed": false, "stop_requested": false}
+2026-12-21T13:47:27.681133+00:00 HEAVY_END rc=0
+2026-12-21T13:47:27.698856+00:00 POSTFLIGHT holders={}
+2026-12-21T13:47:27.699834+00:00 RESOURCES free_bytes=56063905792 thermal_millidegrees=39800
+2026-12-21T13:47:27.761469+00:00 IDENTITY main=4b7ec7ca43cb8974c58272e839ac99847d5ca78a focal=2da078b0440e7bc5968953d4c970b3490eb2032c closure=8e1c99a2c8b912038d81e0785cf25cdcc641e1fb common=8e1c99a2c8b912038d81e0785cf25cdcc641e1fb clean=true
+```
+
+El alcance `run-u37345.scope` tuvo `cpu.max=400000 100000` y `memory.max=17179869184`, terminó y liberó los cuatro candados. Hashes SHA256 de la receta revisada y los recibos conservados:
+
+| Archivo | SHA256 |
+|---|---|
+| `runner.py` | `2d6d9a497c4890ae4beb7c02bb4299c84b3bdec97568d5df1c102c1617d46aa5` |
+| `manifest.json` | `6604b12921469010eec38be23d5b1f8e6023325ac171b736eb38837d448bbe35` |
+| `selection.py` | `c7949ed7b01a3af4c72de33e1e318d90b074b0a8c0a97470bd12554834c2ebbe` |
+| `selection.log` | `18aa1a20360b7b2525cecc0958136d2ad0671c0ea1666aeb5828d162ed641bb3` |
+| `execution/gate.receipt` | `633baf49f40f0cd547c00d5819d2e56cadec72003e1d95ed2ecff29783272d98` |
+| `execution/inner-terminal.json` | `b3ab2144d8c1b9a29d36d85b93f3fb9cdc38383e93e6a4345e8500b4e02319e9` |
+| `execution/monitor-ready.json` | `086ae95f4f141dc5178c506b1645fe7c911fafe1ae6b84b48d3dc523c58241a0` |
+| `execution/monitor.jsonl` | `2bedabe0ed221c51f3e5fdaac2b540635356f6af8e2008fe6badb793b22427ea` |
+| `execution/scan.log` | `3c1fe0569fa63a449a10ae325afcef39267407e3dda2992b5831afac52a9b1ef` |
+| `execution/scope.json` | `252fa6804d0b5d6ae65335791c812a8ea95722b077c4830812dca75cd1430873` |
+| `execution/summary.json` | `d105189d97108934c2e862c82b0e402cf45c7fb0ad090c1799d2857c9aa6164b` |
+
+Este apéndice modifica únicamente `validation.md`, ruta ya seleccionada y declarada en OWNS. El producto, los criterios, los estados de las otras dos fichas y los demás artefactos conservan sus preimágenes. La transferencia de evidencia queda limitada a esa modificación documental y requiere revisión final antes de integrar.
