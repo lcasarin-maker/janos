@@ -6,12 +6,12 @@ Evaluación antecedente de Delfos, commit `9eb9ac41d8907267b3b04331a4196c3e58120
 
 | Columna | Ficha | Mecanismo |
 |---|---|---|
-| 1 | [JANOS-HARVEST-F63E85C39D5F](../../backlog/JANOS-HARVEST-F63E85C39D5F.md) | Procedencia e identidad |
-| 2 | [JANOS-HARVEST-6BA7B71D29B2](../../backlog/JANOS-HARVEST-6BA7B71D29B2.md) | Consentimiento, alcance y aislamiento declarado |
-| 3 | [JANOS-HARVEST-4056EA9B76FD](../../backlog/JANOS-HARVEST-4056EA9B76FD.md) | Estado, recibos y evidencia |
-| 4 | [JANOS-HARVEST-8C74367EB619](../../backlog/JANOS-HARVEST-8C74367EB619.md) | Interrupción y recuperación como contrato documental |
-| 5 | [JANOS-HARVEST-56BB59AD292C](../../backlog/JANOS-HARVEST-56BB59AD292C.md) | Compatibilidad, licencia y mantenimiento |
-| 6 | [JANOS-HARVEST-C84879F70C55](../../backlog/JANOS-HARVEST-C84879F70C55.md) | Calidad y privacidad |
+| 1 | [JANOS-HARVEST-F63E85C39D5F](../../done/JANOS-HARVEST-F63E85C39D5F.md) | Procedencia e identidad |
+| 2 | [JANOS-HARVEST-6BA7B71D29B2](../../done/JANOS-HARVEST-6BA7B71D29B2.md) | Consentimiento, alcance y aislamiento declarado |
+| 3 | [JANOS-HARVEST-4056EA9B76FD](../../done/JANOS-HARVEST-4056EA9B76FD.md) | Estado, recibos y evidencia |
+| 4 | [JANOS-HARVEST-8C74367EB619](../../done/JANOS-HARVEST-8C74367EB619.md) | Interrupción y recuperación como contrato documental |
+| 5 | [JANOS-HARVEST-56BB59AD292C](../../done/JANOS-HARVEST-56BB59AD292C.md) | Compatibilidad, licencia y mantenimiento |
+| 6 | [JANOS-HARVEST-C84879F70C55](../../done/JANOS-HARVEST-C84879F70C55.md) | Calidad y privacidad |
 
 ## Fuentes fijadas
 
@@ -67,4 +67,4 @@ La presencia en PATH no acredita versión, configuración, permisos ni disponibi
 
 ## Estado y límites
 
-Los seis casos quedan abiertos a dictamen. Plan A: cotejo documental por un revisor independiente. Plan B: si hay hueco, plantear únicamente comparación de documentos o registros sintéticos sin acciones. Antecedentes JANOS-12-HARVEST y JANOS-DONANTE-SYMPHONY-01; JANOS-15-GOLD-CASE supersedido. Sin resultados de ejecución, latencia, garantía de aislamiento o calidad real. Sin publicación ni divulgación externa.
+Las seis columnas cuentan con siete fuentes cotejadas y dictamen independiente sin hallazgos P0–P3. Sus fichas documentales incorporan el comprobador local de integridad y el [recibo común](cierre-documental.md); los informes conservan los bytes revisados, incluidos sus estados históricos. Plan A: cotejo documental por un revisor independiente. Plan B: si hay hueco, plantear únicamente comparación de documentos o registros sintéticos sin acciones. Antecedentes JANOS-12-HARVEST y JANOS-DONANTE-SYMPHONY-01; JANOS-15-GOLD-CASE supersedido. Sin resultados de ejecución, latencia, garantía de aislamiento o calidad real. Sin publicación ni divulgación externa.
