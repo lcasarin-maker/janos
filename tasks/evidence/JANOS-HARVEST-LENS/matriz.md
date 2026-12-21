@@ -29,9 +29,11 @@ Todas las rutas siguientes pertenecen al commit de Delfos indicado, bajo `tasks/
 
 ## Reconciliación por mecanismo
 
+La matriz común tiene un OWN compartido entre las seis fichas y su escritura se serializa.
+
 | Donante | 1 Procedencia | 2 Consentimiento | 3 Estado | 4 Recuperación | 5 Compatibilidad | 6 Calidad y privacidad |
 |---|---|---|---|---|---|---|
-| Codex | D: roles e hilos documentados; U identidad externa durable. | D: límites declarados y sandbox heredado; U aislamiento independiente. | D: estado de hilos; U recibos durables. | D: interrupción descrita; U recuperación durable. | D: Apache-2.0; recepción externa excuida en antecedente. | U: calidad, privacidad efectiva y tiempos no medidos. |
+| Codex | D: roles e hilos documentados; U identidad externa durable. | D: límites declarados y sandbox heredado; U aislamiento independiente. | D: estado de hilos; U recibos durables. | D: interrupción descrita; U recuperación durable. | D: Apache-2.0; recepción externa excluida en antecedente. | U: calidad, privacidad efectiva y tiempos no medidos. |
 | OpenCode | D: agentes configurables; U identidad durable. | D: permisos declarados y herencia; U aislamiento efectivo. | D: sesiones descritas; U durabilidad. | U: recuperación efectiva y correspondencia de compilación. | D: MIT según antecedente; verificación condicionada. | U: resultados y privacidad efectiva. |
 | MCP Agent Mail Rust | D: identidad y mensajes documentados. | D: reservas consultivas; U garantías independientes. | D: ACK y archivo descritos; U retención efectiva. | U: recuperación durable verificada. | D: MIT con Rider OpenAI/Anthropic; contribución externa excluida. | U: calidad y privacidad efectiva. |
 | Symphony | D: vínculo al tracker y workspace descrito. | D: workspace declarado; U garantía de aislamiento. | D: tracker descrito; U persistencia efectiva. | D: reintento documentado; U efectos y recuperación efectiva. | D: Apache-2.0; U mantenimiento reciente y recepción externa. | U: calidad y privacidad efectiva. |
