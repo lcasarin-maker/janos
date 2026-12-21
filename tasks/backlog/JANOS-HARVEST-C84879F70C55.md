@@ -14,7 +14,7 @@ close_check:
   expect: exit_zero
 owns:
 - tasks/backlog/JANOS-HARVEST-C84879F70C55.md
-- tasks/evidence/JANOS-HARVEST-LENS/matriz.md
+- tasks/evidence/JANOS-HARVEST-LENS/calidad-privacidad.md
 triage: unclear
 ---
 
@@ -33,3 +33,7 @@ Si falta evidencia, formular únicamente una comprobación documental estática 
 ## Antecedente
 
 Evaluación de Delfos fijada en `9eb9ac41d8907267b3b04331a4196c3e581204d3`, artefactos de ATENEA-COORDINACION-ESTADO-DEL-ARTE-01. Relación con JANOS-12-HARVEST y JANOS-DONANTE-SYMPHONY-01. JANOS-15-GOLD-CASE supersedido según despacho. La matriz es una reconciliación preliminar; falta dictamen de revisión.
+
+## Resultado documental preparado
+
+[Dictamen de calidad y privacidad](../evidence/JANOS-HARVEST-LENS/calidad-privacidad.md): contraste de las siete fuentes fijadas y clasificación D/I/U, con dimensiones explícitas y límites de medición y divulgación. Calidad y privacidad efectivas desconocidas en los siete donantes. Revisión independiente pendiente.
