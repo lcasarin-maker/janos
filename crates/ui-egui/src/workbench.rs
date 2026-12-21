@@ -1216,6 +1216,34 @@ fn log_view(app: &CraftApp, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn workbench_resize_handles_have_names() {
+        use craft_anything_engine::{Engine, Mode, Session, Settings};
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let engine = std::sync::Arc::new(Engine::new(Session::new(Settings {
+            mode: Mode::Experienced,
+            first_run_done: true,
+            ..Default::default()
+        })));
+        let mut app = crate::demo::app(engine);
+        app.state.bottom_open = false;
+        let mut initialized = false;
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui(move |ui| {
+            if !initialized {
+                crate::CraftApp::setup_context(ui.ctx());
+                initialized = true;
+                return;
+            }
+            show(&mut app, ui);
+        });
+        h.run_steps(3);
+        assert_eq!(h.get_all_by_role(Role::Splitter).count(), 2);
+        let _ = h.get_by_role_and_label(Role::Splitter, "Resize the list");
+        let _ = h.get_by_role_and_label(Role::Splitter, "Resize the side panel");
+    }
+
     use super::*;
 
     /// After an open, a busy session leaves the old snapshot: the list waits for the new one
