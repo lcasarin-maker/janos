@@ -939,8 +939,19 @@ fn v5_answers_remain_legacy_and_v6_preserves_submission_identity() {
     std::fs::write(ws.root.join(feed::FEED_FILE), serde_json::to_vec(&old).unwrap()).unwrap();
     assert_eq!(saved_answer(&feed::for_display(&ws), &id), Some(("Old answer".into(), None)));
     let submission = inbox.answer_recorded(&ws, &id, &reply("New answer"), "New answer").unwrap();
-    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(ws.root.join(feed::FEED_FILE)).unwrap()).unwrap();
-    assert_eq!(raw["version"], 6);
+    let path = ws.root.join(feed::FEED_FILE);
+    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(raw["version"], 7);
+    assert_eq!(saved_answer(&feed::load(&ws), &id), Some(("New answer".into(), Some(submission.clone()))));
+
+    // Version 6 stored submission identities before the version 7 builder-decision envelope.
+    let v6 = serde_json::json!({"version":6,"items":[{"Ask":{"request":request,"answer":"New answer","submission":submission}}]});
+    std::fs::write(&path, serde_json::to_vec(&v6).unwrap()).unwrap();
+    let mut loaded = feed::load_for_write(&ws);
+    assert_eq!(saved_answer(&loaded, &id), Some(("New answer".into(), Some(submission.clone()))));
+    feed::save(&ws.root, &mut loaded).unwrap();
+    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(raw["version"], 7);
     assert_eq!(saved_answer(&feed::load(&ws), &id), Some(("New answer".into(), Some(submission))));
 }
 
