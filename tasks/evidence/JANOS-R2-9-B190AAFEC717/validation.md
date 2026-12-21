@@ -1,6 +1,6 @@
 # Validación B190 — tarjeta de decisión del builder
 
-Candidato de cierre preparado el 21 de diciembre de 2026. El gate afectado ordinario y la revisión de cierre están pendientes. La ficha propuesta sólo adquiere estado cerrado en la integración autorizada.
+Candidato de cierre preparado el 21 de diciembre de 2026. El gate afectado ordinario terminó con las cinco fichas cerradas verificadas y sin CNR. El cierre propuesto espera la revisión independiente del recibo final y la integración autorizada.
 
 - Base de integración `f3f7482bceefce721d702108f0b0fd977808457d`.
 - Árbol de producto transferido `ab775165ab9b7938c5dc9a565209327897f66891`.
@@ -127,6 +127,74 @@ Recibo `janos-luna-b190-composed-20261221.receipts` SHA256 `91dbac1bc2dd431e3cf4
 
 El rojo causal ejecutó un nominal y falló por la ausencia del identificador de decisión. Las pruebas AI (11), Engine feed (16), interacción (1) y las tres fichas cerradas afectadas (3) suman 31 nominales verdes. Los cuatro nominales Ghidra pertenecen a la base integrada. Los consumidores CLI/UI y las guardas ejecutadas sobre producto están verdes. Se conservan las pruebas anteriores por identidad de blobs y equivalencia mecánica revisada. La versión propuesta añade sólo el estado de la ficha, este recibo y el checkbox del criterio.
 
-## Control de integración pendiente
+## Control de integración ejecutado
 
-La ejecución dinámica de `skills/debt/scan.py --afectado` sobre la revisión de cierre y su salida aún deben acreditarse. El inventario estático previo incluyó B190, tres fichas cerradas y 25 abiertas ajenas. Los estados y controles de estas últimas quedan intactos.
+Se ejecutó el gate ordinario sobre el commit congelado `555e93719c0370007ec7a91300cd4b0419e2144e`, árbol `8b1ba8e9b09e01daaa912b33008e9ffb13211105` y base `f3f7482bceefce721d702108f0b0fd977808457d`. La identidad y limpieza del candidato se acreditaron antes y después de la ejecución. El presente registro constituye el único delta posterior respecto de ese commit.
+
+Comando literal, ejecutado desde `/tmp/janos-luna-b190-closure-20261221`:
+
+```text
+python3 /home/lcasarin/projects/delfos/skills/debt/scan.py --afectado f3f7482bceefce721d702108f0b0fd977808457d --paralelo 4 --timeout-close-check 1200 --json-summary /tmp/janos-luna-b190-gate-20261221.summary.json
+```
+
+Recibos originales conservados localmente en `/tmp`:
+
+| Archivo | SHA256 |
+|---|---|
+| `janos-luna-b190-gate-20261221.receipts` | `f21b00820cc616e294448fa8b2db474967ddfebac165f6a79cd96ed10184af2b` |
+| `janos-luna-b190-gate-20261221.scan.log` | `1f71c67eb844808b910277a77f66895ce8e6bebbafdb6661e316eb7b21ad0124` |
+| `janos-luna-b190-gate-20261221.summary.json` | `44346eff21ff4565b9ac15d7cb184cc242baed8e6fbefb9537b7037596ac02c2` |
+
+Extracto literal del recibo:
+
+```text
+2026-12-21T10:52:14.585222+00:00 SELECTION exact 30: 5 closed, 25 open; 195 deferred, 7 omitted, zero missing
+2026-12-21T10:52:14.775902+00:00 JANOS_ATTRIBUTED slot=1 holder=1613267
+2026-12-21T10:52:14.775956+00:00 JANOS_EFFECTIVE scope=/user.slice/user-1000.slice/user@1000.service/app.slice/app-bb.slice/app-bb-trabajo.slice/run-u36196.scope cpu.max=400000 100000 memory.max=17179869184
+2026-12-21T11:09:37.565977+00:00 SCAN_END rc=1 elapsed_seconds=1042.702
+2026-12-21T11:09:37.633167+00:00 SCAN_TERMINAL rc=1 log_sha256=1f71c67eb844808b910277a77f66895ce8e6bebbafdb6661e316eb7b21ad0124 summary_sha256=44346eff21ff4565b9ac15d7cb184cc242baed8e6fbefb9537b7037596ac02c2
+2026-12-21T11:09:37.634503+00:00 GATE PASS closed=5 open=25 could_not_run=0 deferred=195 omitted=7; scanner exit is preserved above
+2026-12-21T11:09:44.714464+00:00 HEAVY_END rc=0
+2026-12-21T11:09:44.723731+00:00 POSTFLIGHT holders={}
+```
+
+El scanner terminó con rc1 por deuda pendiente (199 elementos en su total sin duplicar), conforme a su criterio de salida. El resumen registra 0 cerradas fallidas, 1 abierta que pasa y 0 CNR. El runner terminó rc0 al satisfacer las condiciones del gate. La selección contiene 30 fichas, con 195 diferidas y 7 omitidas. Se acreditó el scope de 4 CPU y 16 GiB, slot canónico 1 y postflight de los cuatro candados libres a las 11:09:44 UTC. El espacio NVMe disponible pasó de 77 891 010 560 a 72 258 752 512 bytes.
+
+## Conciliación de las fichas seleccionadas
+
+| Ficha | Estado evaluado | Resultado | Tipo de control |
+|---|---|---|---|
+| `JANOS-R2-9-189DBD1C0B51` | Cerrada | PASS | Control declarado |
+| `JANOS-R2-9-8A4267E2F6E9` | Cerrada | PASS | Control declarado |
+| `JANOS-R2-9-B190AAFEC717` | Cerrada | PASS | Control declarado |
+| `JANOS-R5-2-F96F8C800FE8` | Cerrada | PASS | Control declarado |
+| `JANOS-R5-3-B835D460C5FB` | Cerrada | PASS | Control declarado |
+| `JANOS-R2-11-20967385E446` | Abierta | FAIL | Centinela explícito |
+| `JANOS-R2-11-5083B0D0902F` | Abierta | FAIL | Centinela explícito |
+| `JANOS-R2-11-782D21DF0A43` | Abierta | FAIL | Control declarado |
+| `JANOS-R2-11-8E52FAE4BAF9` | Abierta | FAIL | Centinela explícito |
+| `JANOS-R2-11-C435E6171EBC` | Abierta | FAIL | Centinela explícito |
+| `JANOS-R2-11-CEC472B90DEA` | Abierta | FAIL | Centinela explícito |
+| `JANOS-R2-8-BEAAC4D4BB74` | Abierta | FAIL | Control declarado |
+| `JANOS-R2-9-5D2A295A0D69` | Abierta | PASS | Control declarado |
+| `JANOS-R2-9-7856BD9A2BCD` | Abierta | FAIL | Control declarado |
+| `JANOS-R2-9-7FE5FB5F78D7` | Abierta | FAIL | Control declarado |
+| `JANOS-R2-9-B30C3C114E16` | Abierta | FAIL | Centinela explícito |
+| `JANOS-R2-9-B9C2116449E2` | Abierta | FAIL | Control declarado |
+| `JANOS-R2-9-C84102904394` | Abierta | FAIL | Control declarado |
+| `JANOS-R2-9-DC1568AF9D9D` | Abierta | FAIL | Control declarado |
+| `JANOS-R2-9-EB9C904AA804` | Abierta | FAIL | Centinela explícito |
+| `JANOS-R2-9-FE23A186BE2E` | Abierta | FAIL | Control declarado |
+| `JANOS-R3-11-947987AEC8AC` | Abierta | FAIL | Centinela explícito |
+| `JANOS-R5-2-55266389F450` | Abierta | FAIL | Centinela explícito |
+| `JANOS-R5-3-6BD6D055A5E6` | Abierta | FAIL | Centinela explícito |
+| `JANOS-R5-3-A15756ED43AD` | Abierta | FAIL | Control declarado |
+| `JANOS-R5-3-ECB41E094C98` | Abierta | FAIL | Centinela explícito |
+| `JANOS-R5-3-ECBE888C6B09` | Abierta | FAIL | Control declarado |
+| `JANOS-R5-4-69B8776618A1` | Abierta | FAIL | Control declarado |
+| `JANOS-R5-5-1F96F8330DEF` | Abierta | FAIL | Control declarado |
+| `JANOS-R5-7-B3625C6ADBAC` | Abierta | FAIL | Centinela explícito |
+
+Las cinco cerradas pasaron. Las 25 abiertas conservan sus estados y criterios: 24 FAIL y una PASS, que requiere su propia valoración de cierre. De las 24 FAIL, 12 corresponden a centinelas explícitos del tipo `echo COULD_NOT_RUN ...; exit 2`, clasificados por el scanner como FAIL abierto. Los 12 FAIL restantes corresponden a controles declarados ejecutables y no acreditan sus respectivos criterios. El cero CNR es la clasificación formal del resumen; los centinelas siguen señalando criterios pendientes de instrumentación o, en 6BD6D055A5E6, de evidencia histórica. Ninguno se considera una prueba funcional superada.
+
+Se mantiene la transferencia de las 35 pruebas nominales previas por identidad del producto, sin repetirlas para incorporar este registro. Está pendiente la revisión independiente exacta del delta documental final y el fast-forward autorizado. La evidencia de este gate no extiende su cobertura a las fichas omitidas o diferidas.
