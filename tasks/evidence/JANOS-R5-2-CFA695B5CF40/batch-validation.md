@@ -217,3 +217,47 @@ aprobó una integración parcial condicionada al rojo causal, verde, cobertura
 actual y revisión independiente, según la comunicación del coordinador. El
 registro específico de excepción conserva el alcance de esa decisión y las
 comprobaciones pendientes. CFA permanece abierta y delicada.
+
+## Validación residual de xtask (2026-12-21)
+
+Candidato probado: `6b0787fc7c5cfc80f92b1a293957f88404864936`, árbol
+`623344ca4341877f3aade2be1caf8ca9a4dc8503`, checkout aislado limpio
+`/tmp/janos-terra-cfa-residual-xtask-20261221`. La rama principal avanzó
+posteriormente a `b3fdf2477dd573746415749e13435bd5acf2534e` exclusivamente
+por cuatro archivos documentales ajenos a xtask. Esta comprobación acredita
+el candidato aislado citado y queda pendiente de conciliación al integrar
+el presente registro documental.
+
+Comandos y resultados literales:
+
+```text
+cargo +stable test --offline --locked -p xtask --bin xtask i18n_coverage::tests -- --test-threads=1
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 36 filtered out; finished in 0.14s
+cargo +stable clippy --offline --locked -p xtask --all-targets -- -D warnings
+    Finished `dev` profile [optimized + debuginfo] target(s) in 20.25s
+```
+
+Ambos comandos devolvieron rc0. El grupo nominal incluye las once pruebas
+`i18n_coverage::tests`, incluida `resize_handle_labels_are_translation_lookups_but_panel_ids_are_not`.
+
+| Recibo o registro | SHA256 |
+| --- | --- |
+| `/tmp/janos-terra-cfa-residual-xtask-20261221.receipts` | `06b964d5fcc8331aceb444867564062460b20aa6178384167c4263461ac856f0` |
+| `/tmp/janos-terra-cfa-residual-xtask-20261221.nominals.log` | `37329e4783f828e243a9bceb92741dc8fd1a24e8eafce2e6a822af28e1e34bce` |
+| `/tmp/janos-terra-cfa-residual-xtask-20261221.clippy.log` | `cfd3c11d7eb73fb2f0e4e2c035178e125306152878d62277555789321aa5e7d6` |
+| `/tmp/janos-terra-cfa-residual-xtask-20261221.py` | `8910dce83e95e406744b656de9072f1e84ae6a647c48c74a32cbb02efbbf5b81` |
+
+Las observaciones del preflight a las 06:09:28 y 06:09:43 UTC acreditaron
+cuatro candados libres y bus de usuario disponible. Se utilizó un único
+slot de Janos, slot1 PID 297801, scope `run-u34358.scope`,
+`cpu.max=400000 100000`, `memory.max=17179869184`, un trabajo de Cargo y
+el target compartido `$HOME/projects/janos/target`. Espacio disponible al
+inicio: 42634780672 bytes. Recibo terminal a las 06:13:33 UTC:
+`HEAVY_END rc=0` y `POSTFLIGHT holders={} Janos=RELEASED`.
+
+La cobertura, los rojos y los verdes ya registrados conservan su evidencia.
+Esta ejecución adicional acredita Clippy de xtask y los once nominales del
+módulo; quedaron 36 pruebas de xtask filtradas. Sigue pendiente la suite
+completa en el candidato actual y el escaneo afectado, incluido el control
+`8A4267E2F6E9`, bajo la excepción documentada previa. CFA conserva estado
+abierto y clasificación delicada.
