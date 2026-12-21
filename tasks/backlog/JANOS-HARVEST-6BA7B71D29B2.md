@@ -14,7 +14,7 @@ close_check:
   expect: exit_zero
 owns:
 - tasks/backlog/JANOS-HARVEST-6BA7B71D29B2.md
-- tasks/evidence/JANOS-HARVEST-LENS/matriz.md
+- tasks/evidence/JANOS-HARVEST-LENS/consentimiento-alcance-aislamiento.md
 triage: unclear
 ---
 
@@ -33,3 +33,5 @@ Si falta evidencia, formular únicamente una comprobación documental estática 
 ## Antecedente
 
 Evaluación de Delfos fijada en `9eb9ac41d8907267b3b04331a4196c3e581204d3`, artefactos de ATENEA-COORDINACION-ESTADO-DEL-ARTE-01. Relación con JANOS-12-HARVEST y JANOS-DONANTE-SYMPHONY-01. JANOS-15-GOLD-CASE supersedido según despacho. La matriz es una reconciliación preliminar; falta dictamen de revisión.
+
+Preparación documental: [dictamen consentimiento, alcance y aislamiento](../evidence/JANOS-HARVEST-LENS/consentimiento-alcance-aislamiento.md). Reconciliación de 7/7 expedientes locales, con los tres aspectos, procedencia y distinción D/I/U. Sigue pendiente revisión independiente y comprobación integral; las garantías de aislamiento efectivo permanecen desconocidas.
