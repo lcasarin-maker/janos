@@ -4549,8 +4549,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
             })
             .collect();
         assert_eq!(output.len(), 201, "stderr feed did not preserve its capped output: {output:?}");
-        for index in 0..200 {
-            assert_eq!(output[index], format!("noise-{index}"));
+        for (index, line) in output[..200].iter().enumerate() {
+            assert_eq!(*line, format!("noise-{index}"));
         }
         assert!(!output.contains(&"noise-200"));
         assert_eq!(output.iter().filter(|line| **line == "stderr output truncated after 200 lines").count(), 1, "{output:?}");
