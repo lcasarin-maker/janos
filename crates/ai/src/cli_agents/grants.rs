@@ -88,7 +88,14 @@ const DECLARED: &[Declared] = &[
     // what it may do by itself.
     Declared { id: "opencode", path: Path::Argv, tool_server: Given::Yes, approvals: Given::No, mid_turn_notes: Given::No, shell_limit: ShellLimit::FeedOnly },
     // Run with `--dangerously-skip-permissions`, and nothing hands it our server.
-    Declared { id: "antigravity", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No, shell_limit: ShellLimit::FeedOnly },
+    Declared {
+        id: "antigravity",
+        path: Path::Argv,
+        tool_server: Given::No,
+        approvals: Given::No,
+        mid_turn_notes: Given::No,
+        shell_limit: ShellLimit::FeedOnly,
+    },
     Declared { id: "hermes", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No, shell_limit: ShellLimit::FeedOnly },
     // Nothing can ask in `-p`, so its changing tools are switched off outside a build instead.
     Declared { id: "maki", path: Path::Argv, tool_server: Given::No, approvals: Given::No, mid_turn_notes: Given::No, shell_limit: ShellLimit::FeedOnly },
@@ -304,7 +311,14 @@ mod tests {
         let claude = rows.iter().find(|(id, _)| *id == "claude-code").map(|(_, g)| *g).expect("Claude Code's row");
         assert_eq!(
             claude,
-            Grants { tool_server: Given::Yes, approvals: Given::Yes, resume: Given::Yes, mid_turn_notes: Given::Yes, long_message: Given::Yes, shell_limit: ShellLimit::Host },
+            Grants {
+                tool_server: Given::Yes,
+                approvals: Given::Yes,
+                resume: Given::Yes,
+                mid_turn_notes: Given::Yes,
+                long_message: Given::Yes,
+                shell_limit: ShellLimit::Host
+            },
             "Claude Code gets everything today; the other rows are what to bring up to it"
         );
     }

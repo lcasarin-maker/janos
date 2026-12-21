@@ -66,11 +66,19 @@ fn with_nothing_set_ghidra_gets_the_automatic_amount() {
 /// An older launcher must tell the caller that its configured heap is ignored.
 #[test]
 fn legacy_headless_reports_ignored_heap() {
-    for (assignment, warning_expected) in [("MAXMEM=2G", true), ("MAXMEM=2G\nMAXMEM=${GHIDRA_HEADLESS_MAXMEM:-2G}", false), ("if [ -n \"$GHIDRA_HEADLESS_MAXMEM\" ]; then\nMAXMEM=$GHIDRA_HEADLESS_MAXMEM\nelse\nMAXMEM=2G\nfi", false)] {
+    for (assignment, warning_expected) in [
+        ("MAXMEM=2G", true),
+        ("MAXMEM=2G\nMAXMEM=${GHIDRA_HEADLESS_MAXMEM:-2G}", false),
+        ("if [ -n \"$GHIDRA_HEADLESS_MAXMEM\" ]; then\nMAXMEM=$GHIDRA_HEADLESS_MAXMEM\nelse\nMAXMEM=2G\nfi", false),
+    ] {
         let d = tempfile::Builder::new().prefix("ca").tempdir().unwrap();
         let (launcher, _) = recording_launcher(d.path());
         let original = std::fs::read_to_string(&launcher).unwrap();
-        std::fs::write(&launcher, original.replace("printf '%s\\n' \"${GHIDRA_HEADLESS_MAXMEM-unset}\"", "printf '%s\\n' heap").replace("exit 1", &format!("{assignment}\nexit 1"))).unwrap();
+        std::fs::write(
+            &launcher,
+            original.replace("printf '%s\\n' \"${GHIDRA_HEADLESS_MAXMEM-unset}\"", "printf '%s\\n' heap").replace("exit 1", &format!("{assignment}\nexit 1")),
+        )
+        .unwrap();
         let engine = Engine::new(craft_anything_engine::testing::session());
         let set = |key: &str, value: serde_json::Value| {
             engine.call("settings_set", json!({"key": key, "value": value}), CallOptions::new(Caller::Cli)).unwrap();
@@ -103,7 +111,9 @@ fn legacy_headless_wrapper_reports_ignored_heap() {
     std::fs::write(&wrapper, format!("#!/bin/sh\nexec '{}' \"$@\"\n", launcher.display())).unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let engine = Engine::new(craft_anything_engine::testing::session());
-    let set = |key: &str, value: serde_json::Value| { engine.call("settings_set", json!({"key": key, "value": value}), CallOptions::new(Caller::Cli)).unwrap(); };
+    let set = |key: &str, value: serde_json::Value| {
+        engine.call("settings_set", json!({"key": key, "value": value}), CallOptions::new(Caller::Cli)).unwrap();
+    };
     set("engines.store_dir", json!(d.path().join("store")));
     set("engines.ghidra.install_dir", json!(wrapper));
     set("engines.ghidra.memory_gb", json!(12));
@@ -112,6 +122,8 @@ fn legacy_headless_wrapper_reports_ignored_heap() {
     std::fs::write(project.join(craft_anything_engine::workspace::MANIFEST), "{}").unwrap();
     let bytes = b"not really a program";
     let messages = std::sync::Mutex::new(Vec::new());
-    let _ = deep::prepare(&engine.session().settings.clone(), bytes, &craft_anything_evidence::sha256_hex(bytes), &project, &|m| messages.lock().unwrap().push(m.to_string()));
+    let _ = deep::prepare(&engine.session().settings.clone(), bytes, &craft_anything_evidence::sha256_hex(bytes), &project, &|m| {
+        messages.lock().unwrap().push(m.to_string())
+    });
     assert!(messages.into_inner().unwrap().iter().any(|m| m.contains("ignores the memory setting")));
 }

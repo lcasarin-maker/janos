@@ -787,7 +787,10 @@ mod tests {
     fn recovery_dropdown_has_an_accessible_name_and_keeps_its_prompt() {
         use craft_anything_engine::Mode;
         use egui::accesskit::Role;
-        use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
 
         let mut app = crate::demo::app(crate::demo::engine(Mode::Beginner, true));
         // A disabled entry in the in-memory display fixture; no configuration is changed.

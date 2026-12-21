@@ -2801,8 +2801,12 @@ mod tests {
         let engine = craft_anything_engine::Engine::shared(session, craft_anything_ai::tools());
         let mut app = crate::demo::app(engine);
         let backend = BackendConfig {
-            name: "Test builder".into(), kind: BackendKind::Anthropic, model: "claude-test".into(),
-            base_url: None, ssh_host: None, enabled: true,
+            name: "Test builder".into(),
+            kind: BackendKind::Anthropic,
+            model: "claude-test".into(),
+            base_url: None,
+            ssh_host: None,
+            enabled: true,
         };
         let mut cfg = AiConfig::default();
         cfg.upsert(BackendEntry { config: backend.clone(), options: Default::default() });
@@ -2869,8 +2873,13 @@ mod tests {
 
         // A result for an earlier project must never reload or update the active, different project.
         let params = serde_json::json!({"project": ws.root, "builder": "default"});
-        let result = h.state().engine.call("project_builder_set", params.clone(), craft_anything_engine::CallOptions::new(craft_anything_engine::Caller::Cli))
-            .unwrap().to_json()["result"].clone();
+        let result = h
+            .state()
+            .engine
+            .call("project_builder_set", params.clone(), craft_anything_engine::CallOptions::new(craft_anything_engine::Caller::Cli))
+            .unwrap()
+            .to_json()["result"]
+            .clone();
         h.state_mut().workspace = Some(other.clone());
         let mut saved = Workspace::open(&other.root).unwrap();
         saved.set_person(|m| m.builder = Some("Other saved choice".into())).unwrap();

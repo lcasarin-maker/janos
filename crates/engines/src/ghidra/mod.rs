@@ -468,9 +468,11 @@ fn remove_soon(dir: &Path) {
 /// Older stock headless launchers set a fixed 2G heap and ignore the configured heap.
 /// An unreadable or unfamiliar launcher is not enough evidence to identify an old version.
 fn has_fixed_headless_heap(launcher: &Path) -> bool {
-    let target = get::named_in_script(launcher).unwrap_or_default().into_iter().find(|p| {
-        p.file_name().is_some_and(|n| n == "analyzeHeadless" || n == "analyzeHeadless.bat") && p.is_file()
-    }).unwrap_or_else(|| launcher.to_path_buf());
+    let target = get::named_in_script(launcher)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|p| p.file_name().is_some_and(|n| n == "analyzeHeadless" || n == "analyzeHeadless.bat") && p.is_file())
+        .unwrap_or_else(|| launcher.to_path_buf());
     let Ok(script) = std::fs::read_to_string(target) else { return false };
     let mut fixed = false;
     let mut reads_override = false;
@@ -481,7 +483,9 @@ fn has_fixed_headless_heap(launcher: &Path) -> bool {
         {
             fixed = value.trim().trim_matches('"').trim_matches('\'') == "2G";
         }
-        if line.contains("GHIDRA_HEADLESS_MAXMEM") { reads_override = true; }
+        if line.contains("GHIDRA_HEADLESS_MAXMEM") {
+            reads_override = true;
+        }
     }
     fixed && !reads_override
 }

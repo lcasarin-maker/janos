@@ -388,15 +388,8 @@ fn logged_error(e: &ToolError) -> String {
 /// of writing; their descriptions alone take about 5,000 tokens, more than Ollama's default
 /// context holds (#417). Kept are the Build tools, every other enabled toolset, and the Core tools
 /// the builder's brief names: asking the person, the check, the generated assets and the unknowns.
-const LOCAL_BUILDER_CORE: &[&str] = &[
-    "core_person_ask",
-    "rebuild_check",
-    "assets_image_generate",
-    "assets_model_generate",
-    "core_unknowns_show",
-    "core_unknown_add",
-    "core_unknown_edit",
-];
+const LOCAL_BUILDER_CORE: &[&str] =
+    &["core_person_ask", "rebuild_check", "assets_image_generate", "assets_model_generate", "core_unknowns_show", "core_unknown_add", "core_unknown_edit"];
 
 /// The smallest conversation budget Auto offers every tool at: a 64k window less the quarter kept
 /// for the answer. The whole Core and Build list is about 6,000-8,000 tokens of descriptions; below
@@ -718,16 +711,14 @@ impl AgentLoop {
         if !slot.local {
             return None;
         }
-        let window = self
-            .server_windows
-            .get(&self.current)
-            .copied()
-            .or_else(|| self.read_windows.get(&self.current).and_then(|(_, window)| *window))?;
+        let window = self.server_windows.get(&self.current).copied().or_else(|| self.read_windows.get(&self.current).and_then(|(_, window)| *window))?;
         let size = context::estimate_tokens(messages).saturating_add(context::estimate_overhead(system, tools));
         let budget = window - window / 4;
         (size > budget).then(|| {
-            ToolError::invalid(format!("Estimated prompt of {size} tokens exceeds the input budget of {budget} for the local context window of {window} tokens."))
-                .with_remediation("Use a larger loaded context window or shorten the prompt and tool list.")
+            ToolError::invalid(format!(
+                "Estimated prompt of {size} tokens exceeds the input budget of {budget} for the local context window of {window} tokens."
+            ))
+            .with_remediation("Use a larger loaded context window or shorten the prompt and tool list.")
         })
     }
 
@@ -2104,22 +2095,12 @@ pub(crate) mod tests {
         let host = Arc::new(FakeHost { calls: Mutex::default(), journal: Mutex::default() });
         let seen = Arc::new(Mutex::new(Vec::new()));
         let model = Windowed {
-            inner: Scripted {
-                turns: VecDeque::from([turn(vec![Block::Text { text: "unexpected request".into() }], StopReason::EndTurn)]),
-                seen: seen.clone(),
-            },
+            inner: Scripted { turns: VecDeque::from([turn(vec![Block::Text { text: "unexpected request".into() }], StopReason::EndTurn)]), seen: seen.clone() },
             asks: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
             window: Some(8192),
         };
-        let slot = ModelSlot {
-            name: "Local".into(),
-            model: Box::new(model),
-            local: true,
-            effort: None,
-            max_turns: 3,
-            context_tokens: 0,
-            tools: Default::default(),
-        };
+        let slot =
+            ModelSlot { name: "Local".into(), model: Box::new(model), local: true, effort: None, max_turns: 3, context_tokens: 0, tools: Default::default() };
         let mut conversation = ApiConversation::start(host, vec![slot], LoopConfig::default()).unwrap();
         conversation.send(&"large prompt ".repeat(8192));
         let events = drain_until_done(&mut conversation, |_, _| {});

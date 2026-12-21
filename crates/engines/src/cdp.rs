@@ -292,10 +292,13 @@ pub fn json_list(ep: &Endpoint, dl: &Deadline) -> Result<Vec<Value>, ToolError> 
         client.close(dl);
         let response = response?;
         let infos = response["targetInfos"].as_array().ok_or_else(|| ToolError::new(ErrorCode::GarbledOutput, "the browser sent no targetInfos array"))?;
-        return Ok(infos.iter().filter_map(|info| {
-            let id = info["targetId"].as_str().filter(|id| !id.is_empty())?;
-            Some(json!({"id": id, "type": info["type"], "url": info["url"], "title": info["title"]}))
-        }).collect());
+        return Ok(infos
+            .iter()
+            .filter_map(|info| {
+                let id = info["targetId"].as_str().filter(|id| !id.is_empty())?;
+                Some(json!({"id": id, "type": info["type"], "url": info["url"], "title": info["title"]}))
+            })
+            .collect());
     }
     match get_json(ep, "/json/list", dl)? {
         Value::Array(a) => Ok(a),
@@ -620,10 +623,13 @@ fn message_too_big(max: usize) -> ToolError {
 pub fn browser_client(ep: &Endpoint, max_message: usize, dl: &Deadline) -> Result<CdpClient, ToolError> {
     let address = match ep.browser_websocket() {
         Some(ws) => ws.to_string(),
-        None => json_version(ep, dl)?["webSocketDebuggerUrl"].as_str().ok_or_else(|| {
-            ToolError::new(ErrorCode::EngineMissing, "the browser doesn't give its own debugger address (another client may be attached)")
-                .with_remediation("Close other DevTools clients of the browser and try again.")
-        })?.to_string(),
+        None => json_version(ep, dl)?["webSocketDebuggerUrl"]
+            .as_str()
+            .ok_or_else(|| {
+                ToolError::new(ErrorCode::EngineMissing, "the browser doesn't give its own debugger address (another client may be attached)")
+                    .with_remediation("Close other DevTools clients of the browser and try again.")
+            })?
+            .to_string(),
     };
     let conn = WsConn::connect(&ws_target(&address, ep)?, max_message, dl)?;
     Ok(CdpClient::new(conn))
@@ -669,9 +675,10 @@ impl CdpClient {
     /// Attach to a single target over a browser-level WebSocket using CDP's flat sessions.
     pub fn attach_page(mut self, target_id: &str, dl: &Deadline) -> Result<Self, ToolError> {
         let attached = self.call("Target.attachToTarget", json!({"targetId": target_id, "flatten": true}), None, dl)?;
-        let session = attached["sessionId"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| {
-            ToolError::new(ErrorCode::GarbledOutput, "the browser didn't return a page session")
-        })?;
+        let session = attached["sessionId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| ToolError::new(ErrorCode::GarbledOutput, "the browser didn't return a page session"))?;
         self.events.clear();
         self.page_session = Some(session.to_string());
         Ok(self)

@@ -2460,7 +2460,11 @@ mod tests {
         let line = remote_command("claude", vec!["-p".into(), "it's".into()], &env);
         assert!(line.starts_with("env ") && line.contains(" CLAUDE_CODE_EFFORT_LEVEL=max ") && line.ends_with(" claude -p 'it'\\''s'"), "{line}");
         assert_eq!(crate::ssh::ssh_line_args("box", line.clone()).pop(), Some(line));
-        assert!(agent_env(false, false, None, craft_anything_engine::settings::DEFAULT_COMMAND_CEILING_SECS).contains(&("CLAUDE_CODE_EFFORT_LEVEL", "high".to_string())), "high unless chosen");
+        assert!(
+            agent_env(false, false, None, craft_anything_engine::settings::DEFAULT_COMMAND_CEILING_SECS)
+                .contains(&("CLAUDE_CODE_EFFORT_LEVEL", "high".to_string())),
+            "high unless chosen"
+        );
     }
 
     /// A folder under `~/` is in the other computer's home: its shell expands it, which it won't
@@ -4405,7 +4409,11 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
             }
         }
         for builder in [false, true] {
-            let ours: Vec<&str> = agent_env(builder, false, None, craft_anything_engine::settings::DEFAULT_COMMAND_CEILING_SECS).iter().map(|(name, _)| *name).filter(|name| name.starts_with("CRAFT_")).collect();
+            let ours: Vec<&str> = agent_env(builder, false, None, craft_anything_engine::settings::DEFAULT_COMMAND_CEILING_SECS)
+                .iter()
+                .map(|(name, _)| *name)
+                .filter(|name| name.starts_with("CRAFT_"))
+                .collect();
             assert_eq!(ours, [craft_anything_engine::AGENT_ENV]);
             // The value is the run's mode: only a Deep run lets our CLI inside the agent go Deep.
             for deep in [false, true] {
@@ -4533,17 +4541,23 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
         let options = BackendOptions { command: Some(program.display().to_string()), ..Default::default() };
         let spec = CliSpec::new(config, options, false, None);
         let events = run_once(&spec);
-        let output: Vec<_> = events.iter().filter_map(|event| match event {
-            AgentEvent::Output { text } => Some(text.as_str()),
-            _ => None,
-        }).collect();
+        let output: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::Output { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
         assert_eq!(output.len(), 201, "stderr feed did not preserve its capped output: {output:?}");
         for index in 0..200 {
             assert_eq!(output[index], format!("noise-{index}"));
         }
         assert!(!output.contains(&"noise-200"));
         assert_eq!(output.iter().filter(|line| **line == "stderr output truncated after 200 lines").count(), 1, "{output:?}");
-        assert!(events.iter().any(|event| matches!(event, AgentEvent::Error { message, .. } if message.contains("earlier conversation about this project"))), "late stderr signal was not parsed: {events:?}");
+        assert!(
+            events.iter().any(|event| matches!(event, AgentEvent::Error { message, .. } if message.contains("earlier conversation about this project"))),
+            "late stderr signal was not parsed: {events:?}"
+        );
         assert!(matches!(events.last(), Some(AgentEvent::TurnDone { .. })), "missing final turn event: {events:?}");
     }
 

@@ -930,7 +930,11 @@ pub(crate) fn agent_spec_for(
         // refusal before its process starts.
         let shield = session.builder_shield(&[ws.root.as_path()]);
         (
-            !session.clean_room(), session.config_dir(), session.shared_targets(), session.settings.extra_mcp.clone(), shield,
+            !session.clean_room(),
+            session.config_dir(),
+            session.shared_targets(),
+            session.settings.extra_mcp.clone(),
+            shield,
             session.settings.build.command_ceiling(ws.manifest.command_ceiling_secs),
         )
     };

@@ -1883,7 +1883,10 @@ mod tests {
 
     fn assert_settings_dropdown_named(kind: SettingsDropdown<'static>, name: &str) {
         use egui::accesskit::Role;
-        use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
 
         let mut fonts_ready = false;
         let mut harness = Harness::builder().build_ui(move |ui| {
@@ -1935,7 +1938,10 @@ mod tests {
     #[test]
     fn settings_dropdown_loading_context_is_named_and_disabled() {
         use egui::accesskit::Role;
-        use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
 
         let mut fonts_ready = false;
         let mut harness = Harness::builder().build_ui(move |ui| {
@@ -1965,7 +1971,10 @@ mod tests {
     #[test]
     fn general_language_combobox_names_its_setting_and_keeps_its_value() {
         use egui::accesskit::Role;
-        use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
 
         for (initial, displayed) in [("", "System"), ("en", "English")] {
             let mut app = demo::app(demo::engine(Mode::Beginner, true));

@@ -133,7 +133,10 @@ fn serve_ws(stream: &mut TcpStream, path: &str, seen: &Mutex<Seen>) {
             event["sessionId"] = req["sessionId"].clone();
         }
         if seen.lock().unwrap().websocket_only && method == "Page.navigate" {
-            ws_write(stream, &json!({"method": "Page.javascriptDialogOpening", "params": {"type": "alert", "message": "FOREIGN TAB"}, "sessionId": "FOREIGN"}).to_string());
+            ws_write(
+                stream,
+                &json!({"method": "Page.javascriptDialogOpening", "params": {"type": "alert", "message": "FOREIGN TAB"}, "sessionId": "FOREIGN"}).to_string(),
+            );
         }
         ws_write(stream, &reply.to_string());
         if method == "Page.navigate" {
