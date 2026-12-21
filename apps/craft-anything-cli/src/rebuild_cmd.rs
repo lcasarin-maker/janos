@@ -229,6 +229,10 @@ fn run(cli: &Cli, a: &RebuildArgs) -> Result<bool, ToolError> {
                     let answer = if a.unattended { auto_answer(&r) } else { prompt_answer(&r) };
                     run.answer(&r.id, &answer)?;
                 }
+                RunEvent::BuilderDecision(d) => {
+                    end_line(&mut line_open);
+                    println!("Builder decided: {} — {}", d.question, d.choice);
+                }
                 RunEvent::Checked(c) => {
                     end_line(&mut line_open);
                     match c.similarity {

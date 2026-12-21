@@ -264,6 +264,7 @@ impl Activity {
             },
             RunEvent::Note { shown, .. } => new.push((LineKind::Note, format!("You added: {shown}"))),
             RunEvent::Ask(r) => new.push((LineKind::Note, format!("Waiting for your answer: {}", r.title))),
+            RunEvent::BuilderDecision(d) => new.push((LineKind::Note, format!("Builder decided: {} — {}", d.question, d.choice))),
             RunEvent::Checked(c) => {
                 let result = match c.state {
                     CheckState::Passed => LineKind::Done,

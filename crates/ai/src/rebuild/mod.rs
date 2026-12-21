@@ -88,6 +88,8 @@ pub enum RunEvent {
     Note { shown: String, pictures: Vec<PathBuf> },
     /// A question or approval waiting for the person.
     Ask(Request),
+    /// A choice the builder reported while questions were delegated to it.
+    BuilderDecision(feed::BuilderDecision),
     /// A check finished.
     Checked(CheckResult),
     /// The build can be previewed here.
@@ -405,13 +407,20 @@ impl RebuildRun {
         if let Some(shown) = opts.shown.clone() {
             feed.lock().unwrap_or_else(PoisonError::into_inner).push(feed::FeedItem::User(feed::UserItem::new(shown, opts.shown_pictures.clone())));
         }
+        let seen = feed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .items()
+            .iter()
+            .filter_map(|item| if let feed::FeedItem::BuilderDecision(decision) = item { Some(decision.id.clone()) } else { None })
+            .collect();
         let ctx = Worker {
             wake: opts.wake.clone(),
             engine: hub.engine.clone(),
             tx,
             stop: stop.clone(),
             preview: preview.clone(),
-            seen: HashSet::new(),
+            seen,
             inbox: inbox.clone(),
             editor: None,
             notes: notes.clone(),
@@ -444,6 +453,7 @@ impl RebuildRun {
                 // The CLI can exit as soon as it sees completion: release the helper while its
                 // supervisor threads are still available to stop it.
                 drop(awake);
+                ctx.relay_builder_decisions(&ws);
                 ctx.emit(RunEvent::Finished { ok, message, paused });
                 r2.store(false, Ordering::SeqCst);
             })
@@ -1726,6 +1736,7 @@ impl Worker {
                     _ => {}
                 }
                 let done = matches!(e, AgentEvent::TurnDone { .. });
+                let relay_decisions = done || matches!(e, AgentEvent::ToolFinished { .. });
                 if done {
                     self.record_usage(Some(&e));
                 }
@@ -1733,6 +1744,9 @@ impl Worker {
                 // starts a new one (or, with nothing to start it from, the run's error says why).
                 if !(matches!(e, AgentEvent::Error { .. }) && agent.session_lost()) {
                     self.emit(RunEvent::Agent(e));
+                }
+                if relay_decisions {
+                    self.relay_builder_decisions(ws);
                 }
                 if done {
                     self.relay_read_notes(ws)?;
@@ -1838,6 +1852,16 @@ impl Worker {
             self.emit(RunEvent::Note { shown: n.shown, pictures: n.pictures });
         }
         Ok(())
+    }
+
+    fn relay_builder_decisions(&mut self, ws: &Workspace) {
+        for item in feed::load(ws) {
+            if let feed::FeedItem::BuilderDecision(decision) = item
+                && self.seen.insert(decision.id.clone())
+            {
+                self.emit(RunEvent::BuilderDecision(decision));
+            }
+        }
     }
 
     fn relay_inbox(&mut self) {

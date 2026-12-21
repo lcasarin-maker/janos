@@ -80,7 +80,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             id: "core_person_ask",
             title: "Ask the person",
-            summary: "Ask the person a question in the app and wait for the answer: a short question, up to six suggested answers shown as buttons, and optionally a typed reply. Use it when a choice changes the result (scope, style, which feature first) and you can't decide from the evidence. Returns the answer text, or a note to continue with your best judgement if nobody answers within 30 minutes.",
+            summary: "Ask the person a question in the app and wait for the answer: a short question, up to six suggested answers shown as buttons, and optionally a typed reply. Use it when a choice changes the result (scope, style, which feature first) and you can't decide from the evidence. Returns the answer text, or a note to continue with your best judgement if nobody answers within 30 minutes. When the project lets you decide, report the choice with the returned decision_id and the same question in a second call.",
             beginner: "Lets the assistant ask you a quick question.",
             toolset: Toolset::Core,
             effects: Effects::CHANGES_UI_STATE,
@@ -127,6 +127,12 @@ pub struct AskParams {
     /// One or two sentences of context shown under the question.
     #[serde(default)]
     pub context: String,
+    /// The id returned when the project delegates this question to the builder.
+    #[serde(default)]
+    pub decision_id: Option<String>,
+    /// What the builder actually chose; requires decision_id and Decide mode.
+    #[serde(default)]
+    pub decided_choice: Option<String>,
 }
 
 fn yes() -> bool {
@@ -142,7 +148,33 @@ fn core_person_ask(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolE
     let choices: Vec<String> = p.choices.iter().map(|c| c.trim().chars().take(120).collect::<String>()).filter(|c| !c.is_empty()).take(6).collect();
     let inbox = inbox(ctx);
     let project = inbox.as_ref().and_then(workspace_of);
-    if ctx.session.settings.questions_in(project.as_ref().map(|w| &w.manifest)) == Questions::Decide {
+    let decide = ctx.session.settings.questions_in(project.as_ref().map(|w| &w.manifest)) == Questions::Decide;
+    if p.decision_id.is_some() || p.decided_choice.is_some() {
+        let (Some(id), Some(choice), Some(ws)) = (p.decision_id.as_deref(), p.decided_choice.as_deref(), project.as_ref()) else {
+            return Err(ToolError::invalid("Recording a builder choice requires a project, decision_id and decided_choice."));
+        };
+        if !decide {
+            return Err(ToolError::invalid("The project's question setting does not delegate choices to the builder."));
+        }
+        let choice = choice.trim();
+        if !id.starts_with("builder-")
+            || id.len() > 64
+            || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            || choice.is_empty()
+            || choice.len() > 2000
+        {
+            return Err(ToolError::invalid("Invalid builder decision id or choice (choice must be 1..=2000 bytes)."));
+        }
+        crate::feed::record_builder_decision(ws, &crate::feed::BuilderDecision { id: id.into(), question: question.into(), choice: choice.into() })?;
+        return Ok(ToolOutput::Value(json!({"answered": false, "recorded": true})));
+    }
+    if decide {
+        if let Some(ws) = project.as_ref() {
+            let id = format!("builder-{}-{}-{}", crate::inbox::now_ms(), std::process::id(), crate::inbox::next_counter());
+            crate::feed::delegate_builder_question(ws, &id, question)?;
+            let note = format!("{DECIDE_ANSWER} Also record your actual choice with core_person_ask using the same question, decision_id and decided_choice.");
+            return Ok(ToolOutput::Value(json!({"answered": false, "note": note, "decision_id": id})));
+        }
         return Ok(ToolOutput::Value(json!({"answered": false, "note": DECIDE_ANSWER})));
     }
     let Some(inbox) = inbox else {

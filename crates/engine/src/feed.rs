@@ -7,7 +7,7 @@ use crate::workspace::{CheckResult, Status, Step, Workspace};
 use craft_anything_evidence::{ErrorCode, ToolError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -19,10 +19,10 @@ pub const FEED_FILE: &str = "feed.json";
 /// may be an older project's app file and must never become one of our records.
 pub const FEED_LOCK: &str = "inbox/feed.lock";
 
-/// The format written today (6 binds saved replies to delivery receipts; 5 marks open plan steps
-/// stopped at a run's end; 4 saves a dismissed plan; 3 saved pictures); unversioned files are a bare
-/// list. An older Craft Anything won't rewrite a file it can't read (`save` refuses a newer version).
-pub const FEED_VERSION: u32 = 6;
+/// The format written today (7 records builder delegations and decisions; 6 binds saved replies to delivery receipts;
+/// 5 marks open plan steps stopped at a run's end; 4 saves a dismissed plan; 3 saved pictures);
+/// unversioned files are a bare list. An older Craft Anything won't rewrite a file it can't read (`save` refuses a newer version).
+pub const FEED_VERSION: u32 = 7;
 
 /// What the person sent: as the feed shows it, and the pictures attached to it (their copies in
 /// the project's `attachments/`).
@@ -82,6 +82,14 @@ pub enum PlanStatus {
     Stopped,
 }
 
+/// A choice reported by the builder itself, with no human reply or permission attached.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BuilderDecision {
+    pub id: String,
+    pub question: String,
+    pub choice: String,
+}
+
 /// One entry in a project's activity feed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FeedItem {
@@ -110,6 +118,7 @@ pub enum FeedItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         submission: Option<String>,
     },
+    BuilderDecision(BuilderDecision),
     Check(CheckResult),
     Error {
         message: String,
@@ -180,11 +189,14 @@ pub fn submitted(feed: &mut [FeedItem], id: &str, shown: &str, submission: &str)
     }
 }
 
-/// The saved file: `{version, items}`. Earlier files were the bare list.
+/// The saved conversation and questions delegated but not yet reported by the builder.
+/// Earlier files were the bare item list or `{version, items}`.
 #[derive(Serialize, Deserialize)]
 struct Saved {
     version: u32,
     items: Vec<FeedItem>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    builder_questions: BTreeMap<String, String>,
 }
 
 /// A writer retains the result of its original read, so a fallback cannot overwrite a file
@@ -233,17 +245,17 @@ fn read_previous(path: &Path) -> Result<Option<Vec<u8>>, ToolError> {
 
 /// Parse the bytes once. Inspect the version before converting the already parsed value into
 /// items, including when a future version's items are no longer readable by this build.
-fn decode(bytes: &[u8]) -> Result<Option<Vec<FeedItem>>, ToolError> {
-    let Ok(mut value) = serde_json::from_slice::<Value>(bytes) else { return Ok(None) };
+fn decode(bytes: &[u8]) -> Result<Option<Saved>, ToolError> {
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else { return Ok(None) };
     if value.is_array() {
-        return Ok(serde_json::from_value(value).ok());
+        return Ok(serde_json::from_value(value).ok().map(|items| Saved { version: 0, items, builder_questions: BTreeMap::new() }));
     }
     let Some(version) = value.get("version").and_then(Value::as_u64) else { return Ok(None) };
     if version > u64::from(FEED_VERSION) {
         return Err(ToolError::unsupported("This project's conversation was saved by a newer Craft Anything, so it isn't changed.")
             .with_remediation("Update Craft Anything and reopen the project to keep its conversation up to date."));
     }
-    Ok(serde_json::from_value(value["items"].take()).ok())
+    Ok(serde_json::from_value(value).ok())
 }
 
 /// The feed for a project: what was saved, else rebuilt from its manifest. Questions still
@@ -344,7 +356,7 @@ pub fn load_for_write(ws: &Workspace) -> LoadedFeed {
     let loaded = read_previous(&ws.root.join(FEED_FILE)).and_then(|previous| match previous {
         None => Ok((history(ws), None)),
         Some(bytes) => match decode(&bytes)? {
-            Some(items) => Ok((items, None)),
+            Some(saved) => Ok((saved.items, None)),
             None => {
                 let mut items = history(ws);
                 items.insert(
@@ -413,10 +425,33 @@ pub fn history(ws: &Workspace) -> Vec<FeedItem> {
 /// Write the feed into the project folder (only one that exists; never creates one). A feed
 /// saved by a newer Craft Anything is never written over (docs/file-formats.md).
 pub fn save(root: &Path, feed: &mut LoadedFeed) -> Result<(), ToolError> {
-    save_with_limit(root, feed, MAX_FEED_BYTES)
+    save_with_limit(root, feed, MAX_FEED_BYTES, None)
 }
 
-fn save_with_limit(root: &Path, feed: &mut LoadedFeed, max_bytes: u64) -> Result<(), ToolError> {
+enum BuilderRecord<'a> {
+    Delegate { id: &'a str, question: &'a str },
+    Decide(&'a BuilderDecision),
+}
+
+fn save_with_limit(root: &Path, feed: &mut LoadedFeed, max_bytes: u64, builder: Option<BuilderRecord<'_>>) -> Result<(), ToolError> {
+    save_with_sync(root, feed, max_bytes, builder, sync_feed_directory)
+}
+
+fn sync_feed_directory(root: &Path) -> Result<(), ToolError> {
+    #[cfg(unix)]
+    std::fs::File::open(root).and_then(|file| file.sync_all()).map_err(|error| ToolError::io(root.display(), error))?;
+    #[cfg(not(unix))]
+    let _ = root;
+    Ok(())
+}
+
+fn save_with_sync(
+    root: &Path,
+    feed: &mut LoadedFeed,
+    max_bytes: u64,
+    builder: Option<BuilderRecord<'_>>,
+    sync_directory: impl FnOnce(&Path) -> Result<(), ToolError>,
+) -> Result<(), ToolError> {
     if let Some(error) = &feed.not_loaded {
         return Err(error.clone());
     }
@@ -435,16 +470,54 @@ fn save_with_limit(root: &Path, feed: &mut LoadedFeed, max_bytes: u64) -> Result
             .with_remediation("Reopen the project to read the current conversation. Nothing was written."));
     }
     let mut items = feed.items.clone();
+    let mut builder_questions = BTreeMap::new();
+    let mut has_saved_feed = false;
     let damaged = match previous {
         Some(bytes) => match decode(&bytes)? {
             Some(saved) => {
-                merge_submissions(root, &mut items, saved)?;
+                has_saved_feed = true;
+                builder_questions = saved.builder_questions;
+                if builder.is_some() {
+                    items = saved.items;
+                } else {
+                    merge_submissions(root, &mut items, saved.items)?;
+                }
                 None
             }
             None => Some(bytes),
         },
         None => None,
     };
+    match builder {
+        Some(BuilderRecord::Delegate { id, question }) => {
+            if builder_questions.contains_key(id) || items.iter().any(|item| matches!(item, FeedItem::BuilderDecision(recorded) if recorded.id == id)) {
+                return Err(ToolError::invalid("This builder decision id has already been issued."));
+            }
+            builder_questions.insert(id.into(), question.into());
+        }
+        Some(BuilderRecord::Decide(decision)) => {
+            if !has_saved_feed {
+                return Err(ToolError::invalid("The delegated builder question could not be found in the saved conversation."));
+            }
+            if let Some(recorded) = items.iter().find_map(|item| match item {
+                FeedItem::BuilderDecision(recorded) if recorded.id == decision.id => Some(recorded),
+                _ => None,
+            }) {
+                if recorded != decision {
+                    return Err(ToolError::invalid("This builder decision id already records a different choice or question."));
+                }
+                // The last replacement may have succeeded before its directory sync failed.
+                // Confirm durability even when the identical card is already present.
+                return sync_directory(root);
+            }
+            if builder_questions.get(&decision.id) != Some(&decision.question) {
+                return Err(ToolError::invalid("This builder decision id and question do not match a delegated question in this project."));
+            }
+            builder_questions.remove(&decision.id);
+            items.push(FeedItem::BuilderDecision(decision.clone()));
+        }
+        None => {}
+    }
     let backup = damaged.as_ref().map(|_| unused_backup_path(root)).transpose()?;
     if let Some(backup) = &backup {
         let notice =
@@ -455,7 +528,7 @@ fn save_with_limit(root: &Path, feed: &mut LoadedFeed, max_bytes: u64) -> Result
             items.insert(0, notice);
         }
     }
-    let saved = Saved { version: FEED_VERSION, items };
+    let saved = Saved { version: FEED_VERSION, items, builder_questions };
     let json = serde_json::to_vec(&saved).map_err(|e| ToolError::internal(e.to_string()))?;
     if json.len() as u64 > max_bytes {
         return Err(ToolError::new(ErrorCode::OverLimit, "The conversation is too large to save safely. Its saved file is unchanged."));
@@ -466,9 +539,7 @@ fn save_with_limit(root: &Path, feed: &mut LoadedFeed, max_bytes: u64) -> Result
     crate::project::write_atomic(&path, &json)?;
     feed.items = saved.items;
     feed.damaged = None;
-    #[cfg(unix)]
-    std::fs::File::open(root).and_then(|file| file.sync_all()).map_err(|error| ToolError::io(root.display(), error))?;
-    Ok(())
+    sync_directory(root)
 }
 
 /// Choose a name without writing anything, so the final notice fits the save limit before a
@@ -530,6 +601,20 @@ pub fn record_answer(ws: &Workspace, request: &Request, shown: &str) -> Result<(
     save(&ws.root, &mut feed)
 }
 
+/// Remember an outstanding delegation in the saved feed, outside the displayed conversation.
+/// It is retained under the feed's size limit until the matching choice is recorded.
+pub(crate) fn delegate_builder_question(ws: &Workspace, id: &str, question: &str) -> Result<(), ToolError> {
+    let mut feed = load_for_write(ws);
+    save_with_limit(&ws.root, &mut feed, MAX_FEED_BYTES, Some(BuilderRecord::Delegate { id, question }))
+}
+
+/// Append a choice for an actual delegation under the normal feed write lock. An identical
+/// retry confirms the saved card's durability without writing a second card.
+pub(crate) fn record_builder_decision(ws: &Workspace, decision: &BuilderDecision) -> Result<(), ToolError> {
+    let mut feed = load_for_write(ws);
+    save_with_limit(&ws.root, &mut feed, MAX_FEED_BYTES, Some(BuilderRecord::Decide(decision)))
+}
+
 /// Persist the exact reply while the inbox owns its request lock. Failure is returned before
 /// answer publication, so the waiting agent cannot consume words that were never saved.
 pub(crate) fn record_submission(ws: &Workspace, request: &Request, shown: &str, submission: &str) -> Result<(), ToolError> {
@@ -579,11 +664,20 @@ fn lock_feed(root: &Path) -> Result<std::fs::File, ToolError> {
     }
 }
 
-/// Merge only receipt-bound answers, under the feed lock. Independent requests may have
-/// loaded the same old feed; each save must retain the other one's already persisted words.
+/// Merge persisted builder decisions and receipt-bound answers under the feed lock.
+/// Independent requests may have loaded the same old feed; each save must retain the other
+/// one's already persisted words.
 fn merge_submissions(root: &Path, items: &mut Vec<FeedItem>, saved: Vec<FeedItem>) -> Result<(), ToolError> {
     let inbox = Inbox::new(root.join("inbox"));
     for item in saved {
+        if let FeedItem::BuilderDecision(decision) = &item {
+            if let Some(local) = items.iter_mut().find(|i| matches!(i, FeedItem::BuilderDecision(existing) if existing.id == decision.id)) {
+                *local = item;
+            } else {
+                items.push(item);
+            }
+            continue;
+        }
         let FeedItem::Ask { request, submission: Some(saved_id), .. } = &item else { continue };
         let Some(local) = items.iter_mut().find(|item| matches!(item, FeedItem::Ask { request: local, .. } if local.id == request.id)) else {
             items.push(item);
@@ -615,6 +709,30 @@ mod tests {
     // Existing format fixtures seed a writable value directly. Production writers retain load state.
     fn save(root: &Path, items: &[FeedItem]) -> Result<(), ToolError> {
         super::save(root, &mut LoadedFeed { items: items.to_vec(), not_loaded: None, damaged: None })
+    }
+
+    #[test]
+    fn identical_builder_decision_retries_the_directory_sync_after_replacement() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "x", "Choose a colour", TargetRef::None).unwrap();
+        let decision = BuilderDecision { id: "builder-test-1".into(), question: "Which colour?".into(), choice: "Blue".into() };
+        delegate_builder_question(&ws, &decision.id, &decision.question).unwrap();
+        let record_with_failed_sync = || {
+            let mut feed = load_for_write(&ws);
+            save_with_sync(&ws.root, &mut feed, MAX_FEED_BYTES, Some(BuilderRecord::Decide(&decision)), |root| {
+                Err(ToolError::io(root.display(), std::io::Error::other("injected directory sync failure")))
+            })
+        };
+        assert!(record_with_failed_sync().is_err());
+        let path = ws.root.join(FEED_FILE);
+        let once = std::fs::read(&path).unwrap();
+        let saved = decode(&once).unwrap().unwrap();
+        assert!(saved.builder_questions.is_empty());
+        assert_eq!(saved.items.iter().filter(|item| matches!(item, FeedItem::BuilderDecision(_))).count(), 1);
+        assert!(record_with_failed_sync().is_err(), "an identical retry still needs the directory sync");
+        assert_eq!(std::fs::read(&path).unwrap(), once);
+        record_builder_decision(&ws, &decision).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), once);
     }
 
     #[test]
@@ -797,13 +915,14 @@ mod tests {
         let original = b"broken conversation";
         std::fs::write(&path, original).unwrap();
         let before = loaded.items.clone();
-        let without_path = serde_json::to_vec(&Saved { version: FEED_VERSION, items: before.clone() }).unwrap().len() as u64;
+        let without_path =
+            serde_json::to_vec(&Saved { version: FEED_VERSION, items: before.clone(), builder_questions: BTreeMap::new() }).unwrap().len() as u64;
         let dir = ws.root.join(BACKUP_DIR);
 
         // The original items fit; adding the complete recovery path is what exceeds the limit.
         // Use a small limit to exercise the real save path without a 64 MiB fixture.
         for _ in 0..2 {
-            assert_eq!(save_with_limit(&ws.root, &mut loaded, without_path).unwrap_err().code, ErrorCode::OverLimit);
+            assert_eq!(save_with_limit(&ws.root, &mut loaded, without_path, None).unwrap_err().code, ErrorCode::OverLimit);
             assert!(!dir.exists(), "a rejected save must not create a recovery folder or copy");
             assert_eq!(std::fs::read(&path).unwrap(), original);
             assert_eq!(loaded.items, before);
@@ -812,7 +931,7 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let personal = dir.join("personal-notes.txt");
         std::fs::write(&personal, "Keep my notes").unwrap();
-        assert_eq!(save_with_limit(&ws.root, &mut loaded, without_path).unwrap_err().code, ErrorCode::OverLimit);
+        assert_eq!(save_with_limit(&ws.root, &mut loaded, without_path, None).unwrap_err().code, ErrorCode::OverLimit);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         assert_eq!(std::fs::read_to_string(&personal).unwrap(), "Keep my notes");
 

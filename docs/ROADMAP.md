@@ -2240,7 +2240,7 @@ Gaps found while using the app for real projects.
       Needs a pure-Rust decoder for the codecs these files carry (H.264, HEVC, VP8/VP9, AV1)
       under an allowed licence (craft-contrib `standards/licences.md`) and no new external
       program; none was found, so the builder gets only the file and its path today
-- [ ] When the builder decides a question, show the question and its choice as an answered card
+- [x] When the builder decides a question, show the question and its choice as an answered card
       in the feed (the run sees only the tool call today; the builder's words say what it chose)
 - [x] A question's own cost: a forked Claude Code session reports the whole session's running
       total, so a forked answer shows none; count questions in the project's usage — a question's

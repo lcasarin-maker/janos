@@ -1885,6 +1885,20 @@ fn draw_items(
                     answers.push(a);
                 }
             }
+            FeedItem::BuilderDecision(decision) => {
+                egui::Frame::new().fill(t.card).stroke(egui::Stroke::new(1.5, t.accent)).corner_radius(t.r_lg()).inner_margin(theme::pad::CARD).show(
+                    ui,
+                    |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            icons::show(ui, "circle-help", theme::icon::LG, t.accent);
+                            ui.add(egui::Label::new(RichText::new(&decision.question).font(theme::semibold(theme::BODY))).wrap());
+                        });
+                        ui.add_space(theme::space::SM);
+                        ui.add(egui::Label::new(RichText::new(trf("Builder answered: {a}", &[("a", &decision.choice)])).color(t.text_faint)).wrap());
+                    },
+                );
+            }
             FeedItem::Check(c) => check_card(app, ui, ctx, ws, c),
             FeedItem::Error { message, remediation, log } => {
                 egui::Frame::new()

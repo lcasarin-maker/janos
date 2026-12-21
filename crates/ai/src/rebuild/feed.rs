@@ -80,6 +80,12 @@ pub fn apply(feed: &mut Vec<FeedItem>, e: &RunEvent) {
                 feed.push(FeedItem::Ask { request: r.clone(), answer: None, submission: None });
             }
         }
+        RunEvent::BuilderDecision(decision) => {
+            end_stream(feed);
+            if !feed.iter().any(|item| matches!(item, FeedItem::BuilderDecision(existing) if existing.id == decision.id)) {
+                feed.push(FeedItem::BuilderDecision(decision.clone()));
+            }
+        }
         RunEvent::Checked(c) => feed.push(FeedItem::Check(c.clone())),
         RunEvent::Preview(_) => {}
         RunEvent::Finished { ok, message, paused } => {
@@ -224,6 +230,68 @@ impl FeedLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builder_decided_question_is_persisted_as_answered_card() {
+        use craft_anything_engine::workspace::Questions;
+        let d = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::create(d.path(), "x", "Choose a colour", TargetRef::None).unwrap();
+        ws.manifest.questions = Some(Questions::Decide);
+        ws.save().unwrap();
+        let engine = Engine::new(craft_anything_engine::testing::session());
+        engine.session().ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+        let ask = |params| engine.call("core_person_ask", params, CallOptions::new(Caller::Mcp));
+        let mut log = FeedLog::open(&ws); // open before the decision, as a running builder does
+        let question = "Which colour?";
+        let request = ask(serde_json::json!({"question": question, "choices": ["Blue", "Red"]})).unwrap().to_json();
+        assert_eq!(request["result"]["answered"], false);
+        let id = request["result"]["decision_id"].as_str().unwrap();
+        let path = ws.root.join(FEED_FILE);
+        let delegated = std::fs::read(&path).unwrap();
+        assert!(ask(serde_json::json!({"question": question, "decision_id": "builder-unissued", "decided_choice": "Blue"})).is_err());
+        assert!(ask(serde_json::json!({"question": "A different question?", "decision_id": id, "decided_choice": "Blue"})).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), delegated);
+        // A run may save stale items after the first call; the delegation must survive that,
+        // and a reopened engine must be able to report the choice for the issued id.
+        log.push(FeedItem::User("More context".to_string().into()));
+        let reopened = Engine::new(craft_anything_engine::testing::session());
+        reopened.session().ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
+        let ask = |params| reopened.call("core_person_ask", params, CallOptions::new(Caller::Mcp));
+        assert!(!for_display(&ws).iter().any(|item| matches!(item, FeedItem::BuilderDecision(_))));
+        let choice = serde_json::json!({"question": question, "decision_id": id, "decided_choice": "Blue"});
+        for _ in 0..2 {
+            let recorded = ask(choice.clone()).unwrap().to_json();
+            assert_eq!(recorded["result"]["answered"], false);
+            assert_eq!(recorded["result"]["recorded"], true);
+        }
+        assert!(ask(serde_json::json!({"question": question, "decision_id": id, "decided_choice": "Red"})).is_err());
+        assert!(ask(serde_json::json!({"question": "A different question?", "decision_id": id, "decided_choice": "Blue"})).is_err());
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved.get("builder_questions").is_none());
+        assert!(Inbox::new(ws.inbox_dir()).pending().is_empty());
+        let decision = BuilderDecision { id: id.into(), question: question.into(), choice: "Blue".into() };
+        // A run can save before it receives the event; the persisted row must survive that stale save.
+        log.push(FeedItem::User("A new request".to_string().into()));
+        assert!(for_display(&ws).contains(&FeedItem::BuilderDecision(decision.clone())));
+        log.record(&RunEvent::BuilderDecision(decision.clone()));
+        log.record(&RunEvent::BuilderDecision(decision.clone()));
+        log.save(true);
+        let displayed = for_display(&ws);
+        let decisions: Vec<_> = displayed
+            .iter()
+            .filter_map(|item| match item {
+                FeedItem::BuilderDecision(d) => Some(d),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(decisions, vec![&decision]);
+        assert!(!displayed.iter().any(|item| matches!(item, FeedItem::Ask { .. })));
+        assert!(displayed.iter().any(|item| matches!(item, FeedItem::User(u) if u.text() == "A new request")));
+        ws.manifest.questions = Some(Questions::Ask);
+        ws.save().unwrap();
+        assert!(ask(serde_json::json!({"question": question, "decision_id": "builder-another", "decided_choice": "Red"})).is_err());
+        assert_eq!(for_display(&ws), displayed);
+    }
 
     #[test]
     fn a_late_ask_keeps_the_saved_reply_without_an_unanswered_copy() {
