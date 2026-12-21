@@ -164,14 +164,35 @@ widget labels and registered engine tool titles and groups; it also runs in
 held in tables, so review those when adding or changing UI code.
 
 A UI change can land with its new strings in English while native speakers review the
-translations in a PR of their own. List each new string in `crates/ui-egui/src/i18n/awaiting.txt`
-(one per line, as in a catalog's first column). The coverage command lets the strings listed
-there be missing, and the app shows them in English until a catalog has them. The command fails
-once a listed string is in every catalog, or is no longer shown, so the translation PR takes it
-out of the list. The catalog tests require every catalog to have the same keys, so that PR adds
+translations in a PR of their own. List each new string in a separate file named
+`crates/ui-egui/src/i18n/awaiting-<contribution-sha256>.txt`. Use the lower-case SHA-256 of
+its fork's canonical namespace (`github.com/<owner>/<repository>` in lower case), an ASCII NUL
+separator and the exact full branch ref. Use the namespace of the repository where the PR's head
+branch lives. From the repository root on that named branch, this Python 3 command prints the
+canonical path (replace the example namespace with your own):
+
+```sh
+python3 -c 'import hashlib, subprocess, sys; namespace = sys.argv[1].encode("utf-8"); ref = subprocess.check_output(["git", "symbolic-ref", "--quiet", "HEAD"]).rstrip(b"\n"); print("crates/ui-egui/src/i18n/awaiting-" + hashlib.sha256(namespace + b"\0" + ref).hexdigest() + ".txt")' github.com/contributor-one/craft-anything
+```
+
+For example, `refs/heads/feature/a/b` in `github.com/contributor-one/craft-anything` gives
+`020c3d473a39cbe91864477bbfdd22ca4f9cb30ab8bca40d6fd40a7aaa1cbdb7`, while the same ref in
+`github.com/contributor-two/craft-anything` gives
+`a99b7c45b4df5f5588e7b906d14ba804ec1fc8c12f0398a10bf1610f9264c897`. The digest also distinguishes
+refs such as `feature/a/b` and `feature/a-b` without normalizing their names. Reuse the fragment
+already created for a contribution when updating its PR. List one string per line, as in a catalog's first
+column. The coverage command combines every valid fragment and the original `awaiting.txt`
+into a set of keys. It rejects invalid fragment filenames and unreadable lists. Independent
+contributions can add files without editing a shared list, and repeated keys count only once. The app shows a pending string in English
+until a catalog has it. The coverage command fails once a listed string is in every catalog,
+or is no longer shown. The PR that translates or removes it must take it out of every pending
+list that mentions it. The catalog tests require every catalog to have the same keys, so that PR adds
 each string to all of them at once. Only strings the command finds can be listed: a literal in
-`tr`, `trf` or a widget's label, not one passed through a constant (`tr(LABEL)`), which the
-command can't see and would report as not shown.
+`tr`, `trf` or a widget's label, including translation calls inside `format!` arguments. The local Settings helpers in
+`settings_ui.rs` are also covered: `row` translates its title and subtitle, and
+`row_with_subtitle` translates only its title. Other wrappers outside the recognized calls
+are not covered automatically. A label
+passed through a constant (`tr(LABEL)`) is still outside this check and reported as not shown.
 
 The existing snapshot example accepts any catalog code with `--lang`, such as
 `--lang zh-hant` or `--lang ko`, for example:

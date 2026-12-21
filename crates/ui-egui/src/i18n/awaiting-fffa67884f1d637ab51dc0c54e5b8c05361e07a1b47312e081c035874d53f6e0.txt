@@ -1,0 +1,7 @@
+Accessibility floor
+Adds a Raw tab to the Advanced console: everything each AI is sent and sends back, as it happens, with secrets hidden. It's kept in memory on this computer and never sent anywhere.
+Check a project against its quality marks
+Raw agent stream
+Saved rows
+Tighten a project's quality marks
+Websites: every page must give its controls a name, its pictures an alt attribute and say its language, even where the original doesn't. A floor, not an accessibility audit.
