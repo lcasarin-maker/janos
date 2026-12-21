@@ -50,6 +50,7 @@ impl<'ast> Visit<'ast> for Lookups {
                 ("", "row_with_subtitle") if self.settings_rows => &[1],
                 ("widgets", "primary" | "link" | "suggestion" | "caption" | "pill" | "working" | "working_since" | "segmented" | "segmented_sized") => &[1],
                 ("widgets", "named") => &[1],
+                ("widgets", "name_resize_handle") => &[2],
                 ("widgets", "primary_icon" | "primary_sized" | "secondary") => &[2],
                 ("widgets", "toggle") => &[2],
                 ("widgets", "choice_tile" | "big_card") => &[3, 4],
