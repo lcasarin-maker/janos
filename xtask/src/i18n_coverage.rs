@@ -269,6 +269,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn resize_handle_labels_are_translation_lookups_but_panel_ids_are_not() {
+        let file = syn::parse_file(
+            r#"
+            fn screen() {
+                crate::widgets::name_resize_handle(ui.ctx(), "wb-rail", "Resize the list");
+                crate::widgets::name_resize_handle(ui.ctx(), "wb-right", "Resize the side panel");
+                other::name_resize_handle(ui.ctx(), "other-panel", "Not translated");
+            }
+            #[cfg(test)] mod tests {
+                fn other() {
+                    crate::widgets::name_resize_handle(ui.ctx(), "test-panel", "Test only");
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        let mut lookups = Lookups::default();
+        lookups.visit_file(&file);
+        assert_eq!(lookups.strings.0, set(&["Resize the list", "Resize the side panel"]));
+    }
+
     fn set(keys: &[&str]) -> BTreeSet<String> {
         keys.iter().map(|k| k.to_string()).collect()
     }
