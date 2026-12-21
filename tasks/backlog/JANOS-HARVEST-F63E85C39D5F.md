@@ -15,6 +15,7 @@ close_check:
 owns:
 - tasks/backlog/JANOS-HARVEST-F63E85C39D5F.md
 - tasks/evidence/JANOS-HARVEST-LENS/matriz.md
+- tasks/evidence/JANOS-HARVEST-LENS/procedencia-identidad.md
 triage: unclear
 ---
 
@@ -33,3 +34,5 @@ Si falta evidencia, formular únicamente una comprobación documental estática 
 ## Antecedente
 
 Evaluación de Delfos fijada en `9eb9ac41d8907267b3b04331a4196c3e581204d3`, artefactos de ATENEA-COORDINACION-ESTADO-DEL-ARTE-01. Relación con JANOS-12-HARVEST y JANOS-DONANTE-SYMPHONY-01. JANOS-15-GOLD-CASE supersedido según despacho. La matriz es una reconciliación preliminar; falta dictamen de revisión.
+
+Evidencia candidata de procedencia e identidad: [comparación documental de los siete donantes](../evidence/JANOS-HARVEST-LENS/procedencia-identidad.md). Persiste el criterio y queda pendiente la conciliación independiente; la evaluación no acredita efectividad real ni atribución durable.
