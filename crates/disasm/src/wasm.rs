@@ -23,10 +23,12 @@
 //! - `return` and the function's last `end` return; `unreachable` and the `throw` family stop.
 //!
 //! Locals and globals are named `local<N>` and `global<N>` in [`Insn::reads`] and
-//! [`Insn::writes`]; the operand stack isn't modelled. Basic blocks and the call graph are built
-//! from this output elsewhere. Everything is bounded by [`WasmLimits`] and cancellable, and
-//! nothing here panics on hostile input: a body that can't be read is decoded up to the operator
-//! that failed, and the function says why it stopped.
+//! [`Insn::writes`]; the operand stack isn't modelled. [`build_cfg`] and [`build_call_graph`]
+//! construct per-function basic-block CFGs (including `try_table` and legacy `try`/`catch`
+//! exception edges) and the module's direct call graph from the decoded output. Everything is
+//! bounded by [`WasmLimits`] and cancellable, and nothing here panics on hostile input: a body
+//! that can't be read is decoded up to the operator that failed, and the function says why it
+//! stopped.
 
 use std::collections::HashMap;
 
@@ -73,6 +75,27 @@ impl Default for WasmLimits {
 /// `br_table` label depths written out in an operator's text; longer tables are summarised.
 const TABLE_TEXT_DEPTHS: usize = 32;
 
+/// Kind of catch clause on a `try_table` or legacy `try` block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum WasmCatchKind {
+    One { tag: u32 },
+    OneRef { tag: u32 },
+    All,
+    AllRef,
+    LegacyOne { tag: u32 },
+    LegacyAll,
+}
+
+/// An exception edge target resolved from a `try_table` catch clause or legacy `try`/`catch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WasmExceptionTarget {
+    /// File offset of the `try_table` or `try` operator.
+    pub try_addr: u64,
+    /// File offset of the catch handler or target block.
+    pub target: u64,
+    pub kind: WasmCatchKind,
+}
+
 /// One decoded function body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WasmFunctionCode {
@@ -85,6 +108,8 @@ pub struct WasmFunctionCode {
     /// File offset of the first operator, after the local declarations.
     pub code_offset: Option<u64>,
     pub insns: Vec<Insn>,
+    /// Exception edges from `try_table` catch clauses and legacy `try`/`catch` handlers.
+    pub exception_targets: Vec<WasmExceptionTarget>,
     /// `br_table` targets read into this function's operators. Targets whose block never
     /// closed (the body stopped early) are dropped afterwards but still counted here, since they
     /// were held while decoding.
@@ -97,9 +122,19 @@ pub struct WasmFunctionCode {
     pub error: Option<String>,
 }
 
+/// An imported function in the module's function index space.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WasmImportedFunction {
+    pub index: u32,
+    pub module: String,
+    pub name: String,
+    pub signature: String,
+}
+
 /// Every decoded function body of a module.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WasmCode {
+    pub imports: Vec<WasmImportedFunction>,
     pub functions: Vec<WasmFunctionCode>,
     pub total_insns: usize,
     /// `br_table` targets read across every decoded function (at most
@@ -128,7 +163,22 @@ pub fn decode_module(data: &[u8], limits: &WasmLimits, ctl: &dyn Control) -> Res
         return Err(DisasmError::Unsupported(format!("WebAssembly {}: only core modules have a code section to decode", report.encoding)));
     }
     let bodies: HashMap<u32, u64> = report.functions.iter().map(|f| (f.index, f.body_offset)).collect();
+    let imports: Vec<WasmImportedFunction> = report
+        .imports
+        .iter()
+        .filter(|i| i.kind == "func")
+        .enumerate()
+        .filter_map(|(idx, i)| {
+            Some(WasmImportedFunction {
+                index: u32::try_from(idx).ok()?,
+                module: i.module.clone(),
+                name: i.name.clone(),
+                signature: i.signature.clone(),
+            })
+        })
+        .collect();
     let mut out = WasmCode {
+        imports,
         functions: Vec::new(),
         total_insns: 0,
         total_targets: 0,
@@ -196,6 +246,8 @@ struct Frame {
     /// The `if` whose target is the operator after `else`, or `end` when there is no `else`.
     if_fix: Option<Fix>,
     pending: Vec<Fix>,
+    /// `try_table` catch clauses waiting for this frame's `end`.
+    pending_exceptions: Vec<(u64, WasmCatchKind)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -217,6 +269,7 @@ fn decode_function(
         body_size,
         code_offset: None,
         insns: Vec::new(),
+        exception_targets: Vec::new(),
         table_targets: 0,
         complete: false,
         truncated: false,
@@ -240,7 +293,7 @@ fn decode_function(
         }
     };
     code.code_offset = Some(reader.original_position());
-    let mut stack = vec![Frame { kind: FrameKind::Function, start: reader.original_position(), if_fix: None, pending: Vec::new() }];
+    let mut stack = vec![Frame { kind: FrameKind::Function, start: reader.original_position(), if_fix: None, pending: Vec::new(), pending_exceptions: Vec::new() }];
     let mut ended = false;
     while !reader.eof() {
         if code.insns.len().is_multiple_of(4096) && ctl.cancelled() {
@@ -290,7 +343,7 @@ fn decode_function(
             m.size = access_size(&insn.mnemonic);
         }
         let tables = Tables { per_op: limits.max_table_targets, left: budget.targets.saturating_sub(code.table_targets) };
-        match control(&op, &mut insn, &mut code.insns, start, &mut stack, bodies, tables) {
+        match control(&op, &mut insn, &mut code.insns, start, &mut stack, &mut code.exception_targets, bodies, tables) {
             Ok(Step::Next) => {}
             Ok(Step::FunctionEnd) => ended = true,
             Ok(Step::Targets { kept, cut: false }) => code.table_targets = code.table_targets.saturating_add(kept),
@@ -378,41 +431,65 @@ fn set_target(insns: &mut [Insn], fix: Fix, target: u64) {
 
 /// Close the innermost block at its `end` (at `end`): every branch waiting on it lands there, and
 /// so does an `if` with no `else`.
-fn close(insns: &mut [Insn], stack: &mut Vec<Frame>, end: u64) {
+fn close(insns: &mut [Insn], stack: &mut Vec<Frame>, end: u64, exception_targets: &mut Vec<WasmExceptionTarget>) {
     if let Some(frame) = stack.pop() {
         for &fix in frame.pending.iter().chain(frame.if_fix.iter()) {
             set_target(insns, fix, end);
+        }
+        for (try_addr, kind) in frame.pending_exceptions {
+            exception_targets.push(WasmExceptionTarget { try_addr, target: end, kind });
         }
     }
 }
 
 /// Fill in `insn`'s flow from a control operator, and keep the block stack.
+#[allow(clippy::too_many_arguments)]
 fn control(
     op: &Operator<'_>,
     insn: &mut Insn,
     insns: &mut [Insn],
     start: u64,
     stack: &mut Vec<Frame>,
+    exception_targets: &mut Vec<WasmExceptionTarget>,
     bodies: &HashMap<u32, u64>,
     tables: Tables,
 ) -> Result<Step, String> {
     let at = insns.len();
-    let open = |stack: &mut Vec<Frame>, kind| stack.push(Frame { kind, start, if_fix: None, pending: Vec::new() });
+    let open = |stack: &mut Vec<Frame>, kind| stack.push(Frame { kind, start, if_fix: None, pending: Vec::new(), pending_exceptions: Vec::new() });
     match op {
         Operator::Block { .. } => open(stack, FrameKind::Block),
         Operator::Loop { .. } => open(stack, FrameKind::Loop),
         Operator::Try { .. } => open(stack, FrameKind::Try),
-        Operator::TryTable { .. } => open(stack, FrameKind::TryTable),
+        Operator::TryTable { try_table } => {
+            // `try_table` catch labels are evaluated in the enclosing block context before
+            // pushing the `try_table` frame itself.
+            for catch in &try_table.catches {
+                let (kind, depth) = match *catch {
+                    wasmparser::Catch::One { tag, label } => (WasmCatchKind::One { tag }, label),
+                    wasmparser::Catch::OneRef { tag, label } => (WasmCatchKind::OneRef { tag }, label),
+                    wasmparser::Catch::All { label } => (WasmCatchKind::All, label),
+                    wasmparser::Catch::AllRef { label } => (WasmCatchKind::AllRef, label),
+                };
+                let frame = label_frame_mut(stack, depth)?;
+                if frame.kind == FrameKind::Loop {
+                    exception_targets.push(WasmExceptionTarget { try_addr: start, target: frame.start, kind });
+                } else {
+                    frame.pending_exceptions.push((start, kind));
+                }
+            }
+            open(stack, FrameKind::TryTable);
+        }
         Operator::If { .. } => {
             insn.flow = Flow::Cond { target: UNRESOLVED };
             insn.kind = Kind::Branch;
             let fix = Fix { insn: at, op: insn.ops.len(), flow: true };
             insn.ops.push(Op::Addr(UNRESOLVED));
-            stack.push(Frame { kind: FrameKind::If, start, if_fix: Some(fix), pending: Vec::new() });
+            stack.push(Frame { kind: FrameKind::If, start, if_fix: Some(fix), pending: Vec::new(), pending_exceptions: Vec::new() });
         }
         Operator::Else | Operator::Catch { .. } | Operator::CatchAll => {
             let want = if matches!(op, Operator::Else) { FrameKind::If } else { FrameKind::Try };
             let frame = stack.last_mut().filter(|f| f.kind == want).ok_or_else(|| format!("{} outside its block", insn.mnemonic))?;
+            let try_addr = frame.start;
             insn.flow = Flow::Jump { target: UNRESOLVED };
             insn.kind = Kind::Branch;
             let fix = Fix { insn: at, op: insn.ops.len(), flow: true };
@@ -424,6 +501,12 @@ fn control(
                 if let Some(fix) = frame.if_fix.take() {
                     set_target(insns, fix, insn.end());
                 }
+            } else {
+                let kind = match op {
+                    Operator::Catch { tag_index } => WasmCatchKind::LegacyOne { tag: *tag_index },
+                    _ => WasmCatchKind::LegacyAll,
+                };
+                exception_targets.push(WasmExceptionTarget { try_addr, target: insn.end(), kind });
             }
         }
         Operator::End | Operator::Delegate { .. } => {
@@ -432,12 +515,12 @@ fn control(
             }
             if stack.len() == 1 {
                 // The function's own label: a branch to it lands on this final `end`.
-                close(insns, stack, start);
+                close(insns, stack, start, exception_targets);
                 insn.flow = Flow::Return;
                 insn.kind = Kind::Ret;
                 return Ok(Step::FunctionEnd);
             }
-            close(insns, stack, start);
+            close(insns, stack, start, exception_targets);
         }
         Operator::Br { relative_depth } => branch(insn, at, *relative_depth, stack, Flow::Jump { target: UNRESOLVED })?,
         Operator::BrIf { relative_depth }
@@ -542,14 +625,18 @@ fn branch(insn: &mut Insn, at: usize, depth: u32, stack: &mut [Frame], flow: Flo
     label(stack, depth, fix, insn)
 }
 
-/// Point `fix` at the label `depth` blocks out: a loop's start now, any other block's `end` later.
-fn label(stack: &mut [Frame], depth: u32, fix: Fix, insn: &mut Insn) -> Result<(), String> {
+fn label_frame_mut(stack: &mut [Frame], depth: u32) -> Result<&mut Frame, String> {
     let n = stack.len();
     let i = usize::try_from(depth)
         .ok()
         .and_then(|d| n.checked_sub(d.checked_add(1)?))
         .ok_or_else(|| format!("branch depth {depth} with {n} enclosing block(s)"))?;
-    let frame = stack.get_mut(i).ok_or_else(|| format!("branch depth {depth} with {n} enclosing block(s)"))?;
+    stack.get_mut(i).ok_or_else(|| format!("branch depth {depth} with {n} enclosing block(s)"))
+}
+
+/// Point `fix` at the label `depth` blocks out: a loop's start now, any other block's `end` later.
+fn label(stack: &mut [Frame], depth: u32, fix: Fix, insn: &mut Insn) -> Result<(), String> {
+    let frame = label_frame_mut(stack, depth)?;
     if frame.kind == FrameKind::Loop {
         let target = frame.start;
         if let Some(op) = insn.ops.get_mut(fix.op) {
@@ -867,6 +954,331 @@ impl Raw {
     }
 }
 
+// ------------------------------------------------------------------------------------------------
+// Basic blocks, control-flow graph, and direct call graph
+
+/// Kind of control-flow edge between basic blocks in a WebAssembly function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum WasmEdgeKind {
+    /// Sequential execution into the next basic block.
+    Fallthrough,
+    /// Unconditional branch (`br`, `else`, `catch`, `catch_all`).
+    Jump,
+    /// Conditional branch (`if`, `br_if`, `br_on_*`).
+    Branch,
+    /// Multi-way branch (`br_table`).
+    Table,
+    /// Exception edge from `try_table` or legacy `try` to a catch handler/target.
+    Exception(WasmCatchKind),
+}
+
+/// One directed edge in a WebAssembly function's control-flow graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WasmCfgEdge {
+    /// Start address of the target basic block.
+    pub target: u64,
+    pub kind: WasmEdgeKind,
+}
+
+/// How a WebAssembly basic block ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum WasmTerminator {
+    Fallthrough,
+    Jump,
+    Branch,
+    Table,
+    Return,
+    TailCall,
+    Stop,
+    Unresolved,
+}
+
+/// One basic block in a WebAssembly function.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WasmBasicBlock {
+    pub start: u64,
+    pub end: u64,
+    /// Index of the first instruction in [`WasmFunctionCode::insns`].
+    pub first: usize,
+    /// Number of instructions in this block.
+    pub count: usize,
+    pub terminator: WasmTerminator,
+    pub edges: Vec<WasmCfgEdge>,
+}
+
+/// Control-flow graph of one WebAssembly function.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WasmCfg {
+    pub function_index: u32,
+    pub name: Option<String>,
+    pub entry: Option<u64>,
+    pub blocks: Vec<WasmBasicBlock>,
+    /// True when the function decoded completely without truncation or errors.
+    pub complete: bool,
+}
+
+/// Target of a direct WebAssembly call (`call` or `return_call`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum WasmCallTarget {
+    /// A function defined in this module.
+    Local {
+        function_index: u32,
+        name: Option<String>,
+        body_offset: u64,
+    },
+    /// An imported function.
+    Import {
+        function_index: u32,
+        module: String,
+        name: String,
+    },
+    /// A direct call whose target index is not in the decoded bodies or import table.
+    Unknown {
+        function_index: u32,
+    },
+}
+
+/// One direct call edge from a decoded function to a local function or an import.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WasmCallEdge {
+    pub caller: u32,
+    pub caller_name: Option<String>,
+    /// File offset of the `call` or `return_call` operator.
+    pub site: u64,
+    /// True for `return_call` tail calls.
+    pub tail: bool,
+    pub target: WasmCallTarget,
+}
+
+/// Direct call graph of a WebAssembly module.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WasmCallGraph {
+    pub imports: Vec<WasmImportedFunction>,
+    pub edges: Vec<WasmCallEdge>,
+    pub truncated: bool,
+}
+
+impl WasmCode {
+    /// Build the control-flow graph for the decoded function at `index`.
+    pub fn cfg(&self, index: u32) -> Option<WasmCfg> {
+        self.function(index).map(build_cfg)
+    }
+
+    /// Build the module's direct call graph across all decoded functions.
+    pub fn call_graph(&self) -> WasmCallGraph {
+        build_call_graph(self)
+    }
+}
+
+fn push_unique_edge(edges: &mut Vec<WasmCfgEdge>, target: u64, kind: WasmEdgeKind) {
+    if !edges.iter().any(|e| e.target == target && e.kind == kind) {
+        edges.push(WasmCfgEdge { target, kind });
+    }
+}
+
+/// Build basic blocks and a control-flow graph from a decoded WebAssembly function body.
+pub fn build_cfg(func: &WasmFunctionCode) -> WasmCfg {
+    use std::collections::BTreeSet;
+
+    let insns = &func.insns;
+    if insns.is_empty() {
+        return WasmCfg {
+            function_index: func.index,
+            name: func.name.clone(),
+            entry: None,
+            blocks: Vec::new(),
+            complete: func.complete,
+        };
+    }
+
+    let addr_to_idx: HashMap<u64, usize> = insns.iter().enumerate().map(|(i, n)| (n.addr, i)).collect();
+    let mut leaders: BTreeSet<usize> = BTreeSet::new();
+    leaders.insert(0);
+
+    for (idx, insn) in insns.iter().enumerate() {
+        let is_tail_call = insn.mnemonic.starts_with("return_call");
+        match insn.flow {
+            Flow::Jump { target } | Flow::Cond { target } => {
+                if !is_tail_call && let Some(&t_idx) = addr_to_idx.get(&target) {
+                    leaders.insert(t_idx);
+                }
+                if idx + 1 < insns.len() {
+                    leaders.insert(idx + 1);
+                }
+            }
+            Flow::IndirectJump { .. } => {
+                if insn.mnemonic == "br_table" {
+                    for op in &insn.ops {
+                        if let Op::Addr(target) = op
+                            && let Some(&t_idx) = addr_to_idx.get(target)
+                        {
+                            leaders.insert(t_idx);
+                        }
+                    }
+                }
+                if idx + 1 < insns.len() {
+                    leaders.insert(idx + 1);
+                }
+            }
+            Flow::Return | Flow::Stop => {
+                if idx + 1 < insns.len() {
+                    leaders.insert(idx + 1);
+                }
+            }
+            Flow::Next | Flow::Call { .. } | Flow::IndirectCall { .. } => {}
+        }
+    }
+
+    let mut exceptions_by_try: HashMap<u64, Vec<(u64, WasmCatchKind)>> = HashMap::new();
+    for exc in &func.exception_targets {
+        if let Some(&try_idx) = addr_to_idx.get(&exc.try_addr) {
+            leaders.insert(try_idx);
+        }
+        if let Some(&t_idx) = addr_to_idx.get(&exc.target) {
+            leaders.insert(t_idx);
+        }
+        exceptions_by_try.entry(exc.try_addr).or_default().push((exc.target, exc.kind));
+    }
+
+    let leader_list: Vec<usize> = leaders.into_iter().collect();
+    let mut blocks = Vec::with_capacity(leader_list.len());
+
+    for (pos, &first) in leader_list.iter().enumerate() {
+        let next_first = leader_list.get(pos + 1).copied().unwrap_or(insns.len());
+        let last = next_first - 1;
+        let start = insns[first].addr;
+        let end = insns[last].end();
+        let count = next_first - first;
+        let tail = &insns[last];
+        let is_tail_call = tail.mnemonic.starts_with("return_call");
+        let fallthrough_addr = insns.get(next_first).map(|i| i.addr);
+
+        let mut edges = Vec::new();
+        let terminator = match tail.flow {
+            Flow::Next | Flow::Call { .. } | Flow::IndirectCall { .. } => {
+                if let Some(next_addr) = fallthrough_addr {
+                    push_unique_edge(&mut edges, next_addr, WasmEdgeKind::Fallthrough);
+                }
+                WasmTerminator::Fallthrough
+            }
+            Flow::Jump { target } => {
+                if is_tail_call {
+                    WasmTerminator::TailCall
+                } else {
+                    if addr_to_idx.contains_key(&target) {
+                        push_unique_edge(&mut edges, target, WasmEdgeKind::Jump);
+                    }
+                    WasmTerminator::Jump
+                }
+            }
+            Flow::Cond { target } => {
+                if let Some(next_addr) = fallthrough_addr {
+                    push_unique_edge(&mut edges, next_addr, WasmEdgeKind::Fallthrough);
+                }
+                if addr_to_idx.contains_key(&target) {
+                    push_unique_edge(&mut edges, target, WasmEdgeKind::Branch);
+                }
+                WasmTerminator::Branch
+            }
+            Flow::IndirectJump { .. } => {
+                if tail.mnemonic == "br_table" {
+                    for op in &tail.ops {
+                        if let Op::Addr(target) = op
+                            && addr_to_idx.contains_key(target)
+                        {
+                            push_unique_edge(&mut edges, *target, WasmEdgeKind::Table);
+                        }
+                    }
+                    if edges.is_empty() { WasmTerminator::Unresolved } else { WasmTerminator::Table }
+                } else if is_tail_call {
+                    WasmTerminator::TailCall
+                } else {
+                    WasmTerminator::Unresolved
+                }
+            }
+            Flow::Return => WasmTerminator::Return,
+            Flow::Stop => WasmTerminator::Stop,
+        };
+
+        for insn in &insns[first..next_first] {
+            if let Some(excs) = exceptions_by_try.get(&insn.addr) {
+                for &(target, kind) in excs {
+                    if addr_to_idx.contains_key(&target) {
+                        push_unique_edge(&mut edges, target, WasmEdgeKind::Exception(kind));
+                    }
+                }
+            }
+        }
+
+        blocks.push(WasmBasicBlock { start, end, first, count, terminator, edges });
+    }
+
+    WasmCfg {
+        function_index: func.index,
+        name: func.name.clone(),
+        entry: Some(insns[0].addr),
+        blocks,
+        complete: func.complete,
+    }
+}
+
+/// Build the direct call graph (`call` and `return_call`) for a decoded WebAssembly module.
+pub fn build_call_graph(code: &WasmCode) -> WasmCallGraph {
+    let import_map: HashMap<u32, &WasmImportedFunction> = code.imports.iter().map(|i| (i.index, i)).collect();
+    let local_map: HashMap<u32, (&Option<String>, u64)> = code.functions.iter().map(|f| (f.index, (&f.name, f.body_offset))).collect();
+
+    let mut edges = Vec::new();
+    for func in &code.functions {
+        for insn in &func.insns {
+            let tail = match insn.mnemonic.as_str() {
+                "call" => false,
+                "return_call" => true,
+                _ => continue,
+            };
+            let Some(function_index) = insn.ops.first().and_then(|o| match o {
+                Op::Imm(v) => u32::try_from(*v).ok(),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let target = if let Some(imp) = import_map.get(&function_index) {
+                WasmCallTarget::Import {
+                    function_index,
+                    module: imp.module.clone(),
+                    name: imp.name.clone(),
+                }
+            } else if let Some((name, body_offset)) = local_map.get(&function_index) {
+                WasmCallTarget::Local {
+                    function_index,
+                    name: (*name).clone(),
+                    body_offset: *body_offset,
+                }
+            } else if let Flow::Call { target: body_offset } | Flow::Jump { target: body_offset } = insn.flow {
+                WasmCallTarget::Local {
+                    function_index,
+                    name: None,
+                    body_offset,
+                }
+            } else {
+                WasmCallTarget::Unknown { function_index }
+            };
+            edges.push(WasmCallEdge {
+                caller: func.index,
+                caller_name: func.name.clone(),
+                site: insn.addr,
+                tail,
+                target,
+            });
+        }
+    }
+
+    WasmCallGraph {
+        imports: code.imports.clone(),
+        edges,
+        truncated: code.truncated,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1162,5 +1574,194 @@ pub(crate) mod tests {
         let i = &code.function(1).unwrap().insns[1];
         assert_eq!((i.text(), i.kind), ("i64.load16_u offset=8 align=1".to_string(), Kind::Load));
         assert!(matches!(&i.ops[..], [Op::Mem(MemOp { disp: 8, size: 2, .. })]), "{:?}", i.ops);
+    }
+
+    #[test]
+    fn wasm_cfg_and_call_graph() {
+        // 1. CFG for block, loop, if/else, br, br_if, br_table, and direct call graph (local + import).
+        let code = decoded(&[BRANCHES, TABLE], &WasmLimits::default());
+        let f1 = code.function(1).unwrap();
+        let f2 = code.function(2).unwrap();
+        let cfg1 = code.cfg(1).unwrap();
+        assert!(cfg1.complete);
+        assert_eq!(cfg1.entry, Some(f1.insns[0].addr));
+
+        fn block_at(cfg: &WasmCfg, addr: u64) -> &WasmBasicBlock {
+            cfg.blocks.iter().find(|b| b.start == addr).unwrap()
+        }
+        // `loop` (insn 1) is a target of `br 0` (insn 4), so it starts a basic block ending at `br_if 1` (insn 3).
+        let loop_blk = block_at(&cfg1, f1.insns[1].addr);
+        assert_eq!(loop_blk.terminator, WasmTerminator::Branch);
+        assert_eq!(
+            loop_blk.edges,
+            vec![
+                WasmCfgEdge { target: f1.insns[4].addr, kind: WasmEdgeKind::Fallthrough },
+                WasmCfgEdge { target: f1.insns[6].addr, kind: WasmEdgeKind::Branch },
+            ]
+        );
+        // `br 0` jumps back to `loop`.
+        let br_blk = block_at(&cfg1, f1.insns[4].addr);
+        assert_eq!(br_blk.terminator, WasmTerminator::Jump);
+        assert_eq!(br_blk.edges, vec![WasmCfgEdge { target: f1.insns[1].addr, kind: WasmEdgeKind::Jump }]);
+        // `if` (insn 8) branches to `else` body (insn 11) and falls through to `then` body (insn 9).
+        let if_blk = block_at(&cfg1, f1.insns[6].addr);
+        assert_eq!(if_blk.terminator, WasmTerminator::Branch);
+        assert_eq!(
+            if_blk.edges,
+            vec![
+                WasmCfgEdge { target: f1.insns[9].addr, kind: WasmEdgeKind::Fallthrough },
+                WasmCfgEdge { target: f1.insns[11].addr, kind: WasmEdgeKind::Branch },
+            ]
+        );
+        // `else` (insn 10) jumps to `end` (insn 12).
+        let then_blk = block_at(&cfg1, f1.insns[9].addr);
+        assert_eq!(then_blk.terminator, WasmTerminator::Jump);
+        assert_eq!(then_blk.edges, vec![WasmCfgEdge { target: f1.insns[12].addr, kind: WasmEdgeKind::Jump }]);
+        // Last block ends in Return.
+        let tail_blk = block_at(&cfg1, f1.insns[12].addr);
+        assert_eq!(tail_blk.terminator, WasmTerminator::Return);
+        assert!(tail_blk.edges.is_empty());
+
+        // `br_table` in function 2 produces Table edges (deduplicated) to its targets.
+        let cfg2 = code.cfg(2).unwrap();
+        let tbl_blk = block_at(&cfg2, f2.insns[0].addr);
+        assert_eq!(tbl_blk.terminator, WasmTerminator::Table);
+        assert_eq!(
+            tbl_blk.edges,
+            vec![
+                WasmCfgEdge { target: f2.insns[4].addr, kind: WasmEdgeKind::Table },
+                WasmCfgEdge { target: f2.insns[7].addr, kind: WasmEdgeKind::Table },
+            ]
+        );
+
+        // Call graph: `call 0` -> import `env.f`, `call 2` -> local function 2.
+        let cg = code.call_graph();
+        assert!(!cg.truncated);
+        assert_eq!(cg.imports.len(), 1);
+        assert_eq!((cg.imports[0].index, cg.imports[0].module.as_str(), cg.imports[0].name.as_str()), (0, "env", "f"));
+        assert_eq!(
+            cg.edges,
+            vec![
+                WasmCallEdge {
+                    caller: 1,
+                    caller_name: None,
+                    site: f1.insns[13].addr,
+                    tail: false,
+                    target: WasmCallTarget::Import {
+                        function_index: 0,
+                        module: "env".to_string(),
+                        name: "f".to_string(),
+                    },
+                },
+                WasmCallEdge {
+                    caller: 1,
+                    caller_name: None,
+                    site: f1.insns[14].addr,
+                    tail: false,
+                    target: WasmCallTarget::Local {
+                        function_index: 2,
+                        name: None,
+                        body_offset: f2.body_offset,
+                    },
+                },
+            ]
+        );
+
+        // 2. `br_on_*` family + `return_call` (both local and import).
+        let br_on_body: &[u8] = &[
+            0x02, 0x40, // 0 block
+            0xd0, 0x70, // 1 ref.null func
+            0xd5, 0x00, // 2 br_on_null 0
+            0xd6, 0x00, // 3 br_on_non_null 0
+            0xfb, 0x18, 0x03, 0x00, 0x70, 0x70, // 4 br_on_cast 0 func func
+            0xfb, 0x19, 0x03, 0x00, 0x70, 0x70, // 5 br_on_cast_fail 0 func func
+            0xfb, 0x25, 0x03, 0x00, 0x70, 0x70, // 6 br_on_cast_desc_eq 0 func func
+            0xfb, 0x26, 0x03, 0x00, 0x70, 0x70, // 7 br_on_cast_desc_eq_fail 0 func func
+            0x1a, // 8 drop
+            0x0b, // 9 end (block)
+            0x20, 0, // 10 local.get 0
+            0x12, 0, // 11 return_call 0 (import)
+            0x0b, // 12 end (func)
+        ];
+        let br_on_code = decoded(&[br_on_body, TABLE], &WasmLimits::default());
+        let bf = br_on_code.function(1).unwrap();
+        assert!(bf.complete, "{:?}", bf.error);
+        let bcfg = br_on_code.cfg(1).unwrap();
+        // Every br_on_* ends a block with Branch terminator and targets `end (block)` (insn 9).
+        for idx in [2, 3, 4, 5, 6, 7] {
+            let blk = bcfg.blocks.iter().find(|b| b.first + b.count - 1 == idx).unwrap();
+            assert_eq!(blk.terminator, WasmTerminator::Branch, "insn {idx}");
+            assert!(blk.edges.contains(&WasmCfgEdge { target: bf.insns[9].addr, kind: WasmEdgeKind::Branch }));
+        }
+        // `return_call 0` is a TailCall terminator with no intra-procedural CFG edge, but appears in call graph.
+        let rc_blk = block_at(&bcfg, bf.insns[9].addr);
+        assert_eq!(rc_blk.terminator, WasmTerminator::TailCall);
+        assert!(rc_blk.edges.is_empty());
+        let bcg = br_on_code.call_graph();
+        assert_eq!(bcg.edges.len(), 1);
+        assert!(bcg.edges[0].tail);
+        assert!(matches!(bcg.edges[0].target, WasmCallTarget::Import { function_index: 0, .. }));
+
+        // 3. `try_table` exception edges (labeled Exception, NOT ordinary Branch) and legacy `try`/`catch`.
+        let eh_body: &[u8] = &[
+            0x02, 0x40, // 0 block (outer, catch_all target)
+            0x03, 0x40, // 1 loop (catch tag 0 target)
+            0x1f, 0x40, 0x02, 0x00, 0x00, 0x00, 0x02, 0x01, // 2 try_table (catch 0 0) (catch_all 1)
+            0x10, 0, // 3 call 0
+            0x0b, // 4 end (try_table)
+            0x0b, // 5 end (loop)
+            0x0b, // 6 end (outer block)
+            0x06, 0x40, // 7 legacy try
+            0x01, // 8 nop
+            0x07, 0x00, // 9 catch 0
+            0x01, // 10 nop (handler)
+            0x19, // 11 catch_all
+            0x01, // 12 nop (catch_all handler)
+            0x0b, // 13 end (try)
+            0x41, 0, // 14 i32.const 0
+            0x0b, // 15 end (func)
+        ];
+        let eh_code = decoded(&[eh_body], &WasmLimits::default());
+        let ef = eh_code.function(1).unwrap();
+        assert!(ef.complete, "{:?}", ef.error);
+        // `try_table` itself is NOT decoded as a branch.
+        assert_eq!(ef.insns[2].flow, Flow::Next);
+        let ecfg = eh_code.cfg(1).unwrap();
+        let try_tbl_blk = block_at(&ecfg, ef.insns[2].addr);
+        assert_eq!(try_tbl_blk.terminator, WasmTerminator::Fallthrough);
+        assert!(try_tbl_blk.edges.contains(&WasmCfgEdge {
+            target: ef.insns[1].addr, // loop start
+            kind: WasmEdgeKind::Exception(WasmCatchKind::One { tag: 0 }),
+        }));
+        assert!(try_tbl_blk.edges.contains(&WasmCfgEdge {
+            target: ef.insns[6].addr, // outer block end
+            kind: WasmEdgeKind::Exception(WasmCatchKind::All),
+        }));
+        let legacy_try_blk = block_at(&ecfg, ef.insns[7].addr);
+        assert!(legacy_try_blk.edges.contains(&WasmCfgEdge {
+            target: ef.insns[10].addr,
+            kind: WasmEdgeKind::Exception(WasmCatchKind::LegacyOne { tag: 0 }),
+        }));
+        assert!(legacy_try_blk.edges.contains(&WasmCfgEdge {
+            target: ef.insns[12].addr,
+            kind: WasmEdgeKind::Exception(WasmCatchKind::LegacyAll),
+        }));
+        // `catch 0` (insn 9) jumps to `end (try)` (insn 13).
+        assert_eq!(ef.insns[9].flow, Flow::Jump { target: ef.insns[13].addr });
+
+        // 4. Error / truncation: out-of-bounds `try_table` catch label and truncated body.
+        let bad_try_table: &[u8] = &[0x1f, 0x40, 0x01, 0x02, 0x05, 0x0b, 0x0b];
+        let bad_code = decoded(&[bad_try_table], &WasmLimits::default());
+        let bad_f = bad_code.function(1).unwrap();
+        assert!(!bad_f.complete);
+        assert!(bad_f.error.as_deref().is_some_and(|e| e.contains("branch depth 5")), "{:?}", bad_f.error);
+
+        let cut_m = module(&[BRANCHES]);
+        let report = craft_anything_formats::wasm::inspect(&cut_m).unwrap();
+        let rf = &report.functions[0];
+        let cut_f = decode_function(&cut_m, rf.index, None, rf.body_offset, 1 + 8, &HashMap::new(), &WasmLimits::default(), Budget { insns: usize::MAX, targets: usize::MAX }, &NoControl).unwrap();
+        let cut_cfg = build_cfg(&cut_f);
+        assert!(!cut_cfg.complete);
+        assert_eq!(cut_cfg.blocks.last().map(|b| b.terminator), Some(WasmTerminator::Unresolved));
     }
 }
