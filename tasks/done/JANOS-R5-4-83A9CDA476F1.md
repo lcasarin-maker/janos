@@ -2,7 +2,7 @@
 id: "JANOS-R5-4-83A9CDA476F1"
 kind: "debt"
 title: "Before pictures reach a builder, bound a request's pictures as a whole (how many and their total size: `MAX_IMAGE_BYTES` bounds each one alone) and ke…"
-status: "open"
+status: "done"
 severity: "P1"
 efecto: "codigo"
 tipo_tarea: "delicado"
@@ -30,3 +30,7 @@ Solo se ve límite por imagen MAX_IMAGE_BYTES; sumar límites de request y prove
 Asegurar cantidad, bytes totales y dimensiones por proveedor con rechazo determinista antes de envío.
 
 La prueba focal propuesta debe existir y fallar en la base antes de acreditar el candidato.
+
+## Cierre
+
+- Commit `900a34ce`, revisión ciega `03af63aa` (`APROBADA`).

@@ -56,6 +56,160 @@ pub enum Block {
 /// takes for one picture (OpenAI-style servers take more).
 pub const MAX_IMAGE_BYTES: usize = 3_750_000;
 
+/// Most pictures a single request may include.
+pub const MAX_REQUEST_IMAGES: usize = 20;
+
+/// Most decoded picture bytes a single request may include across all its pictures.
+pub const MAX_REQUEST_IMAGE_BYTES: usize = 15_000_000;
+
+/// Limits a request's pictures must fit before it is sent to a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageLimits {
+    pub max_count: usize,
+    pub max_total_bytes: usize,
+    pub max_image_bytes: usize,
+    pub max_dimension: u32,
+}
+
+impl ImageLimits {
+    /// Request-level bounds applied before a request reaches any builder or provider.
+    pub const REQUEST: Self =
+        Self { max_count: MAX_REQUEST_IMAGES, max_total_bytes: MAX_REQUEST_IMAGE_BYTES, max_image_bytes: MAX_IMAGE_BYTES, max_dimension: 8_000 };
+}
+
+/// Read `(width, height)` from a PNG, JPEG, GIF or WebP header, or `None` when the bytes are
+/// too short or lack a dimension header.
+pub fn image_dimensions(media_type: &str, bytes: &[u8]) -> Option<(u32, u32)> {
+    match media_type {
+        "image/png" => {
+            if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR" {
+                let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+                let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+                Some((w, h))
+            } else {
+                None
+            }
+        }
+        "image/gif" => {
+            if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+                let w = u16::from_le_bytes([bytes[6], bytes[7]]) as u32;
+                let h = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
+                Some((w, h))
+            } else {
+                None
+            }
+        }
+        "image/jpeg" => {
+            if !bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                return None;
+            }
+            let mut pos = 2;
+            while pos < bytes.len() {
+                if bytes[pos] != 0xFF {
+                    pos += 1;
+                    continue;
+                }
+                while pos < bytes.len() && bytes[pos] == 0xFF {
+                    pos += 1;
+                }
+                if pos >= bytes.len() {
+                    break;
+                }
+                let marker = bytes[pos];
+                pos += 1;
+                if marker == 0x00 || marker == 0x01 || marker == 0xD8 || marker == 0xD9 || (0xD0..=0xD7).contains(&marker) {
+                    continue;
+                }
+                if pos + 2 > bytes.len() {
+                    break;
+                }
+                let seg_len = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+                if seg_len < 2 || pos + seg_len > bytes.len() {
+                    break;
+                }
+                if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) && seg_len >= 7 {
+                    let h = u16::from_be_bytes([bytes[pos + 3], bytes[pos + 4]]) as u32;
+                    let w = u16::from_be_bytes([bytes[pos + 5], bytes[pos + 6]]) as u32;
+                    return Some((w, h));
+                }
+                pos += seg_len;
+            }
+            None
+        }
+        "image/webp" => {
+            if bytes.len() < 16 || !bytes.starts_with(b"RIFF") || &bytes[8..12] != b"WEBP" {
+                return None;
+            }
+            match &bytes[12..16] {
+                b"VP8 " if bytes.len() >= 30 && bytes[23..26] == [0x9D, 0x01, 0x2A] => {
+                    let w = (u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF) as u32;
+                    let h = (u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF) as u32;
+                    Some((w, h))
+                }
+                b"VP8L" if bytes.len() >= 25 && bytes[20] == 0x2F => {
+                    let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+                    Some(((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1))
+                }
+                b"VP8X" if bytes.len() >= 30 => {
+                    let w = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]) + 1;
+                    let h = u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]) + 1;
+                    Some((w, h))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Reject a request's live pictures when they exceed `limits` (count, per-picture bytes,
+/// aggregate bytes, or dimensions). Resumed/trimmed pictures with empty `data` are sent as text
+/// notes and do not count.
+pub fn validate_request_images(messages: &[Msg], limits: ImageLimits) -> Result<(), ToolError> {
+    use base64::Engine as _;
+    let mut count = 0usize;
+    let mut total_bytes = 0usize;
+    for msg in messages {
+        for block in &msg.blocks {
+            let Block::Image { media_type, name, data } = block else { continue };
+            if data.is_empty() {
+                continue;
+            }
+            count += 1;
+            if count > limits.max_count {
+                return Err(ToolError::invalid(format!("This request has {count} pictures, more than the {} a request may include.", limits.max_count))
+                    .with_remediation("Send fewer pictures in one request."));
+            }
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .map_err(|_| ToolError::invalid(format!("{name} has invalid base64 picture data.")))?;
+            if bytes.len() > limits.max_image_bytes {
+                return Err(ToolError::invalid(format!(
+                    "{name} is more than the {} MB a picture shown to this model may be.",
+                    limits.max_image_bytes as f64 / 1_000_000.0
+                ))
+                .with_remediation("Use a smaller picture: a lower resolution, or a JPEG."));
+            }
+            total_bytes = total_bytes.saturating_add(bytes.len());
+            if total_bytes > limits.max_total_bytes {
+                return Err(ToolError::invalid(format!(
+                    "This request's pictures total {:.2} MB, more than the {} MB a request may include.",
+                    total_bytes as f64 / 1_000_000.0,
+                    limits.max_total_bytes as f64 / 1_000_000.0
+                ))
+                .with_remediation("Send fewer or smaller pictures in one request."));
+            }
+            if let Some((w, h)) = image_dimensions(media_type, &bytes)
+                && (w > limits.max_dimension || h > limits.max_dimension)
+            {
+                return Err(ToolError::invalid(format!("{name} is {w}x{h} pixels, larger than this model's {} px limit.", limits.max_dimension))
+                    .with_remediation("Resize the picture to fit within the model's dimension limit."));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// About how many tokens a picture takes in a model's context (a screenshot of about 1,100 ×
 /// 1,100 at Anthropic's 750 pixels a token; local vision models are in the same range).
 pub const IMAGE_TOKENS: u64 = 1_600;
@@ -414,5 +568,56 @@ mod tests {
         let back: Msg = serde_json::from_str(&saved).unwrap();
         assert_eq!(back.blocks[1], Block::Image { media_type: "image/png".into(), name: "now.png".into(), data: String::new() });
         assert_eq!(back.text(), "Here:", "a picture isn't text");
+    }
+
+    #[test]
+    fn provider_request_rejects_excess_aggregate_image_bytes() {
+        let mut big = PNG.to_vec();
+        big.resize(MAX_IMAGE_BYTES, 0);
+        // Each picture alone fits MAX_IMAGE_BYTES, but 5 of them exceed the aggregate request cap.
+        let blocks = (0..5).map(|i| Block::image(format!("pic-{i}.png"), &big).unwrap()).collect();
+        let msgs = [Msg { role: Speaker::User, blocks }];
+        let req = TurnRequest { system: "S", messages: &msgs, tools: &[], effort: Effort::Low, max_tokens: 100, tag: Default::default() };
+
+        let mut anthropic = crate::anthropic::Anthropic::new(Some("http://127.0.0.1:1"), "sk-test".into(), "claude-opus-5-5");
+        let err = anthropic.turn(&req, &mut |_| {}, &Stop::default()).unwrap_err();
+        assert_eq!(err.code, craft_anything_evidence::ErrorCode::BadInput, "Anthropic: {err:?}");
+
+        let mut openai = crate::openai::OpenAi::compatible("Local", "http://127.0.0.1:1", None, "scripted");
+        let err = openai.turn(&req, &mut |_| {}, &Stop::default()).unwrap_err();
+        assert_eq!(err.code, craft_anything_evidence::ErrorCode::BadInput, "OpenAi: {err:?}");
+    }
+
+    #[test]
+    fn request_image_bounds_reject_excess_count_and_provider_dimensions() {
+        // Excess count is rejected even when total bytes are tiny.
+        let blocks = (0..=MAX_REQUEST_IMAGES).map(|i| Block::image(format!("pic-{i}.png"), PNG).unwrap()).collect();
+        let msgs = [Msg { role: Speaker::User, blocks }];
+        let err = validate_request_images(&msgs, ImageLimits::REQUEST).unwrap_err();
+        assert_eq!(err.code, craft_anything_evidence::ErrorCode::BadInput);
+        assert!(err.message.contains("more than the 20"), "{err:?}");
+
+        // Resumed (empty data) pictures do not count toward the limit.
+        let resumed = (0..=MAX_REQUEST_IMAGES)
+            .map(|i| Block::Image { media_type: "image/png".into(), name: format!("old-{i}.png"), data: String::new() })
+            .collect();
+        assert!(validate_request_images(&[Msg { role: Speaker::User, blocks: resumed }], ImageLimits::REQUEST).is_ok());
+
+        // A PNG with 8001x100 exceeds Anthropic's 8000 px limit but fits OpenAI's 16384 px limit.
+        let mut wide_png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        wide_png.extend_from_slice(&8_001u32.to_be_bytes());
+        wide_png.extend_from_slice(&100u32.to_be_bytes());
+        let wide_msg = [Msg { role: Speaker::User, blocks: vec![Block::image("wide.png", &wide_png).unwrap()] }];
+        let err = validate_request_images(&wide_msg, crate::anthropic::IMAGE_LIMITS).unwrap_err();
+        assert_eq!(err.code, craft_anything_evidence::ErrorCode::BadInput);
+        assert!(err.message.contains("8001x100"), "{err:?}");
+        assert!(validate_request_images(&wide_msg, crate::openai::IMAGE_LIMITS).is_ok());
+
+        // A PNG with 16385x100 exceeds OpenAI's 16384 px limit too.
+        let mut too_wide = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        too_wide.extend_from_slice(&16_385u32.to_be_bytes());
+        too_wide.extend_from_slice(&100u32.to_be_bytes());
+        let too_wide_msg = [Msg { role: Speaker::User, blocks: vec![Block::image("huge.png", &too_wide).unwrap()] }];
+        assert_eq!(validate_request_images(&too_wide_msg, crate::openai::IMAGE_LIMITS).unwrap_err().code, craft_anything_evidence::ErrorCode::BadInput);
     }
 }

@@ -3,7 +3,10 @@
 //! tool calling.
 
 use crate::http::{self, SseEvent};
-use crate::model::{Block, ChatModel, Delta, Msg, Speaker, Stop, StopReason, ToolDef, TurnRequest, TurnResult, Usage};
+use crate::model::{
+    Block, ChatModel, Delta, ImageLimits, MAX_IMAGE_BYTES, MAX_REQUEST_IMAGES, MAX_REQUEST_IMAGE_BYTES, Msg, Speaker, Stop, StopReason, ToolDef, TurnRequest,
+    TurnResult, Usage,
+};
 use crate::requests::{Count, Reported, Said, Tag};
 use craft_anything_engine::ai_requests::RequestType;
 use craft_anything_evidence::{ErrorCode, ToolError};
@@ -99,6 +102,14 @@ pub struct OpenAi {
 
 /// An answer cap smaller than this would cut a builder's file writes short: such a refusal stays one.
 const MIN_AFFORDABLE_ANSWER: u64 = 4096;
+
+/// Picture limits enforced before sending a request to OpenAI-compatible chat completions.
+pub const IMAGE_LIMITS: ImageLimits = ImageLimits {
+    max_count: MAX_REQUEST_IMAGES,
+    max_total_bytes: MAX_REQUEST_IMAGE_BYTES,
+    max_image_bytes: MAX_IMAGE_BYTES,
+    max_dimension: 16_384,
+};
 
 /// OpenRouter answers a key that isn't its own (one from the model's maker, such as Kimi's) with
 /// 401 "Missing Authentication header", so say which key it takes (#1506).
@@ -387,6 +398,7 @@ impl OpenAi {
     }
 
     fn stream_once(&self, req: &TurnRequest<'_>, on_delta: &mut dyn FnMut(Delta), stop: &Stop) -> Result<TurnResult, ToolError> {
+        crate::model::validate_request_images(req.messages, IMAGE_LIMITS)?;
         let agent = http::stream_agent(self.stream_limit);
         let count = Count::of(&self.backend, &self.model, &req.tag).map(|c| Count { stop: Some(stop), ..c });
         let (body, call) =

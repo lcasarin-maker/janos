@@ -705,8 +705,11 @@ impl AgentLoop {
         context_budget_from(configured, refused, read, slot.is_some_and(|s| s.local))
     }
 
-    /// Refuse requests that cannot fit a known local window, even after trimming.
+    /// Refuse requests that exceed image bounds or cannot fit a known local window, even after trimming.
     fn local_prompt_error(&self, system: &str, messages: &[Msg], tools: &[ToolDef]) -> Option<ToolError> {
+        if let Err(error) = crate::model::validate_request_images(messages, crate::model::ImageLimits::REQUEST) {
+            return Some(error);
+        }
         let slot = self.chain.get(self.current)?;
         if !slot.local {
             return None;
