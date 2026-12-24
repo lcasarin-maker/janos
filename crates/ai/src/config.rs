@@ -100,6 +100,34 @@ impl ToolList {
     }
 }
 
+/// Whether this AI's model sees pictures (`auto`, `yes`, or `no`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Vision {
+    /// Ask the server (llama.cpp `/props` modalities, Ollama capabilities); cloud APIs and agent
+    /// apps see pictures by default.
+    #[default]
+    Auto,
+    Yes,
+    No,
+}
+
+impl Vision {
+    pub const ALL: [Vision; 3] = [Vision::Auto, Vision::Yes, Vision::No];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Vision::Auto => "auto",
+            Vision::Yes => "yes",
+            Vision::No => "no",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Vision> {
+        Vision::ALL.into_iter().find(|v| v.as_str().eq_ignore_ascii_case(s.trim()))
+    }
+}
+
 /// Per-backend options beyond [`BackendConfig`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -140,6 +168,9 @@ pub struct BackendOptions {
     /// Which tools a builder on it is offered ([`ToolList`]). Omitted is Auto.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<ToolList>,
+    /// Whether this AI's model sees pictures ([`Vision`]). Omitted is Auto.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vision: Option<Vision>,
     /// Agent CLIs: the program to run instead of the default for `model`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
@@ -522,6 +553,26 @@ mod tests {
         assert_eq!(ToolList::parse(" Full "), Some(ToolList::Full));
         assert!(ToolList::ALL.iter().all(|t| ToolList::parse(t.as_str()) == Some(*t)));
         assert_eq!(ToolList::parse("everything"), None);
+    }
+
+    #[test]
+    fn backend_vision_is_optional_and_validated() {
+        let table = |line: &str| -> toml::Table {
+            toml::from_str(&format!("[[backends]]\nname = \"Local\"\nkind = \"openai_compatible\"\nmodel = \"qwen3:8b\"\n{line}")).unwrap()
+        };
+        for (line, expected) in
+            [("", None), ("vision = \"auto\"", Some(Vision::Auto)), ("vision = \"yes\"", Some(Vision::Yes)), ("vision = \"no\"", Some(Vision::No))]
+        {
+            let config = AiConfig::from_table(&table(line)).unwrap();
+            assert_eq!(config.backends[0].options.vision, expected, "{line}");
+            assert_eq!(AiConfig::from_table(&config.to_table().unwrap()).unwrap(), config);
+        }
+        for line in ["vision = \"maybe\"", "vision = true"] {
+            assert_eq!(AiConfig::from_table(&table(line)).unwrap_err().code, ErrorCode::BadSettings, "{line}");
+        }
+        assert_eq!(Vision::parse(" Yes "), Some(Vision::Yes));
+        assert!(Vision::ALL.iter().all(|v| Vision::parse(v.as_str()) == Some(*v)));
+        assert_eq!(Vision::parse("always"), None);
     }
 
     #[test]

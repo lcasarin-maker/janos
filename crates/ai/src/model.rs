@@ -593,6 +593,10 @@ pub trait ChatModel: Send {
     fn context_window(&self, _tag: &crate::requests::Tag) -> Option<crate::window::Window> {
         None
     }
+    /// Whether the model sees pictures, when known from the server or provider.
+    fn sees_pictures(&self, _tag: &crate::requests::Tag) -> Option<bool> {
+        None
+    }
 }
 
 #[cfg(test)]

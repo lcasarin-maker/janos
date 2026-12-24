@@ -920,7 +920,17 @@ impl Worker {
 
     /// The prompt for notes the person added while the agent worked, if there are any, and the
     /// Just-ask answers it carries so they're marked told once the turn finishes.
+    #[cfg(test)]
     fn added(&self, ws: &mut Workspace, deep: bool, sees_pictures: bool) -> Result<Option<(String, Vec<AskedQuestion>)>, ToolError> {
+        Ok(self.added_with_pictures(ws, deep, sees_pictures)?.map(|(prompt, questions, _)| (prompt, questions)))
+    }
+
+    fn added_with_pictures(
+        &self,
+        ws: &mut Workspace,
+        deep: bool,
+        sees_pictures: bool,
+    ) -> Result<Option<(String, Vec<AskedQuestion>, Vec<PathBuf>)>, ToolError> {
         let mut notes = std::mem::take(&mut *self.notes.lock().unwrap_or_else(PoisonError::into_inner));
         if notes.is_empty() {
             return Ok(None);
@@ -957,8 +967,13 @@ impl Worker {
         let mut questions = attached;
         questions.extend(extra);
         let context = just_asked(&questions);
-        let texts: Vec<String> = notes.into_iter().map(|n| n.text).collect();
-        Ok(Some((context + &added_prompt(&texts) + &pictures_reminder(ws, sees_pictures), questions)))
+        let mut pictures = Vec::new();
+        let mut texts = Vec::with_capacity(notes.len());
+        for n in notes {
+            pictures.extend(n.pictures);
+            texts.push(n.text);
+        }
+        Ok(Some((context + &added_prompt(&texts) + &pictures_reminder(ws, sees_pictures), questions, pictures)))
     }
 
     /// Decides an ACP builder's permission requests with the same policy Claude Code's approval
@@ -1155,9 +1170,20 @@ impl Worker {
         // A coding agent resumes its own session; our loop resumes its kept transcript.
         let resumable = api.as_ref().is_none_or(crate::agent::ApiConversation::resumed);
         let api_loop = api.is_some();
-        // Agent apps open pictures with their Read tool; the API loop sends text only, so its
-        // builder is told what to use instead (R5.4: models that can see get pictures later).
-        let sees_pictures = !api_loop;
+        let sees_pictures = match entry.options.vision.unwrap_or_default() {
+            crate::Vision::Yes => true,
+            crate::Vision::No => false,
+            crate::Vision::Auto => match &api {
+                None => true,
+                Some(a) => {
+                    a.sees_pictures()
+                        || matches!(
+                            entry.config.kind,
+                            crate::BackendKind::Anthropic | crate::BackendKind::Openai | crate::BackendKind::Openrouter | crate::BackendKind::Gemini
+                        )
+                }
+            },
+        };
         // A session another coding agent saved can't be continued by this one (#469).
         if !api_loop && ws.manifest.agent_session_by.as_deref() != Some(entry.config.model.as_str()) {
             ws.manifest.agent_session = ws.manifest.agent_session_for(&entry.config.model).map(str::to_string);
@@ -1254,6 +1280,15 @@ impl Worker {
         };
         // The builder finished and only the check didn't: the build is there to check.
         let mut only_check = carrying_on && !first && opts.message.is_none() && ws.manifest.awaiting_check && pending_move.is_none();
+        let mut pending_pictures = if sees_pictures && api_loop {
+            let mut paths = opts.shown_pictures.clone();
+            if first || opts.message.is_some() || !has_history {
+                paths.extend(ws.references());
+            }
+            load_picture_blocks(&paths)
+        } else {
+            Vec::new()
+        };
         loop {
             if !std::mem::take(&mut only_check) {
                 progress = BuildProgress::load(&ws.root)?;
@@ -1280,7 +1315,8 @@ impl Worker {
                     stacks::save_pending_move(&ws.inbox_dir(), s, &language_files);
                     pending_move = Some(stacks::PendingMove::from_before(s, &language_files));
                 }
-                let reply = self.builder_turn(ws, agent.as_mut(), &prompt, deep, fresh.take(), &mut fingerprints);
+                let turn_pics = std::mem::take(&mut pending_pictures);
+                let reply = self.builder_turn_with_pictures(ws, agent.as_mut(), &prompt, &turn_pics, deep, fresh.take(), &mut fingerprints);
                 // Kept even when the turn failed: the conversation is still worth carrying.
                 if let Some(a) = &keeper {
                     self.keep_session(ws, a.as_ref());
@@ -1346,12 +1382,13 @@ impl Worker {
                     progress.save(&ws.root)?;
                 }
                 // What the person added while the agent worked goes in before anything else.
-                if let Some((p, more)) = self.added(ws, deep, sees_pictures)? {
+                if let Some((p, more, pics)) = self.added_with_pictures(ws, deep, sees_pictures)? {
                     asked.extend(more);
                     progress.reset();
                     progress.save(&ws.root)?;
                     ws.manifest.not_working_checks = 0;
                     prompt = p;
+                    pending_pictures = if sees_pictures && api_loop { load_picture_blocks(&pics) } else { Vec::new() };
                     continue;
                 }
                 if !reminded && needs_decompile_reminder(deep, &ws.manifest) {
@@ -1401,12 +1438,13 @@ impl Worker {
             for c in &checks {
                 self.emit(RunEvent::Checked(c.clone()));
             }
-            if let Some((p, more)) = self.added(ws, deep, sees_pictures)? {
+            if let Some((p, more, pics)) = self.added_with_pictures(ws, deep, sees_pictures)? {
                 asked.extend(more);
                 progress.reset();
                 progress.save(&ws.root)?;
                 ws.manifest.not_working_checks = 0;
                 prompt = p;
+                pending_pictures = if sees_pictures && api_loop { load_picture_blocks(&pics) } else { Vec::new() };
                 continue;
             }
             let kind_checks = kind.checks(ws);
@@ -1434,6 +1472,10 @@ impl Worker {
             // It is asked to write the project and to show its build output (#736).
             let refined = if app_is_empty(ws) { NO_PROJECT_PROMPT.to_string() } else { kind.refine(check, sees_pictures) };
             prompt = refined + &pictures_reminder(ws, sees_pictures);
+            if sees_pictures && api_loop {
+                let shot_paths: Vec<PathBuf> = check.artifacts.iter().map(|rel| ws.root.join(rel)).collect();
+                pending_pictures = load_picture_blocks(&shot_paths);
+            }
             if !api_loop {
                 prompt.push_str(CHECK_BEFORE_REPLYING);
             }
@@ -1620,8 +1662,21 @@ impl Worker {
 
     /// `fresh`: what to send instead when the agent's saved session turns out not to be on this
     /// computer.
+    #[cfg(test)]
     fn turn(&mut self, ws: &mut Workspace, agent: &mut dyn Conversation, prompt: &str, deep: bool, fresh: Option<String>) -> Result<String, ToolError> {
-        self.turn_with_wait(ws, agent, prompt, deep, fresh, |stop, seconds| {
+        self.turn_with_pictures(ws, agent, prompt, &[], deep, fresh)
+    }
+
+    fn turn_with_pictures(
+        &mut self,
+        ws: &mut Workspace,
+        agent: &mut dyn Conversation,
+        prompt: &str,
+        pictures: &[crate::model::Block],
+        deep: bool,
+        fresh: Option<String>,
+    ) -> Result<String, ToolError> {
+        self.turn_with_wait_pictures(ws, agent, prompt, pictures, deep, fresh, |stop, seconds| {
             for _ in 0..seconds {
                 stop.check()?;
                 std::thread::sleep(Duration::from_secs(1));
@@ -1636,6 +1691,7 @@ impl Worker {
     /// turn ends the run with a problem that says so, rather than checking a build nobody touched
     /// as if the request had been carried out. A turn that did anything, was stopped or failed is
     /// left to [`Self::turn`]; when app/ can't be read, an empty turn isn't sent again.
+    #[cfg(test)]
     fn builder_turn(
         &mut self,
         ws: &mut Workspace,
@@ -1645,10 +1701,24 @@ impl Worker {
         fresh: Option<String>,
         fingerprints: &mut AppFingerprintCache,
     ) -> Result<String, ToolError> {
+        self.builder_turn_with_pictures(ws, agent, prompt, &[], deep, fresh, fingerprints)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn builder_turn_with_pictures(
+        &mut self,
+        ws: &mut Workspace,
+        agent: &mut dyn Conversation,
+        prompt: &str,
+        pictures: &[crate::model::Block],
+        deep: bool,
+        fresh: Option<String>,
+        fingerprints: &mut AppFingerprintCache,
+    ) -> Result<String, ToolError> {
         for attempt in 0..EMPTY_TURN_TRIES {
             let before = fingerprints.scan(ws, &self.stop).ok();
             // The empty turn never reached the agent, so the retry carries the same fresh context.
-            let reply = self.turn(ws, agent, prompt, deep, fresh.clone())?;
+            let reply = self.turn_with_pictures(ws, agent, prompt, pictures, deep, fresh.clone())?;
             if !agent.last_turn_empty() || before.is_none() || fingerprints.scan(ws, &self.stop).ok() != before {
                 return Ok(reply);
             }
@@ -1668,11 +1738,26 @@ impl Worker {
 
     /// Run one turn, retrying what the adapter calls retryable, and keep the session it reports
     /// with the mode this run started in.
+    #[cfg(test)]
     fn turn_with_wait(
         &mut self,
         ws: &mut Workspace,
         agent: &mut dyn Conversation,
         prompt: &str,
+        deep: bool,
+        fresh: Option<String>,
+        wait_for: impl FnMut(&CancelToken, u64) -> Result<(), ToolError>,
+    ) -> Result<String, ToolError> {
+        self.turn_with_wait_pictures(ws, agent, prompt, &[], deep, fresh, wait_for)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn turn_with_wait_pictures(
+        &mut self,
+        ws: &mut Workspace,
+        agent: &mut dyn Conversation,
+        prompt: &str,
+        pictures: &[crate::model::Block],
         deep: bool,
         mut fresh: Option<String>,
         mut wait_for: impl FnMut(&CancelToken, u64) -> Result<(), ToolError>,
@@ -1684,7 +1769,7 @@ impl Worker {
         // taken in this turn so far is one the feed already shows as delivered.
         self.taken_in_turn.clear();
         loop {
-            let result = self.converse_turn(ws, agent, &prompt, retry, tries >= TRANSIENT_RETRIES);
+            let result = self.converse_turn_with_pictures(ws, agent, &prompt, pictures, retry, tries >= TRANSIENT_RETRIES);
             let lost = result.is_err() && agent.session_lost();
             if lost {
                 // The id is for a session this computer doesn't have: never ask for it again.
@@ -1766,21 +1851,24 @@ impl Worker {
     /// Send one message and pump the agent until its turn ends, relaying events and inbox
     /// requests. Returns the agent's reply text.
     fn converse(&mut self, ws: &mut Workspace, agent: &mut dyn Conversation, text: &str) -> Result<String, ToolError> {
-        self.converse_turn(ws, agent, text, false, false)
+        self.converse_turn_with_pictures(ws, agent, text, &[], false, false)
     }
 
-    fn converse_turn(
+    fn converse_turn_with_pictures(
         &mut self,
         ws: &mut Workspace,
         agent: &mut dyn Conversation,
         text: &str,
+        pictures: &[crate::model::Block],
         retry: bool,
         transient_retries_exhausted: bool,
     ) -> Result<String, ToolError> {
         if retry {
             agent.retry(text);
-        } else {
+        } else if pictures.is_empty() {
             agent.send(text);
+        } else {
+            agent.send_with_pictures(text, pictures);
         }
         let mut reply = String::new();
         let mut failed = None;
@@ -2256,6 +2344,29 @@ fn kept_session_bytes(ws: &Workspace) -> Option<Vec<u8>> {
 /// The kept session as text, for a handoff (a broken byte doesn't lose the rest).
 fn kept_session(ws: &Workspace) -> Option<String> {
     kept_session_bytes(ws).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// Load up to `MAX_REQUEST_IMAGES` distinct image files as `Block::Image`s, skipping non-images
+/// or unreadable files.
+fn load_picture_blocks(paths: &[PathBuf]) -> Vec<crate::model::Block> {
+    let mut seen = Vec::new();
+    let mut blocks = Vec::new();
+    for path in paths {
+        if blocks.len() >= crate::model::MAX_REQUEST_IMAGES {
+            break;
+        }
+        let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        if path.is_file()
+            && let Ok(block) = crate::model::Block::image_file(path)
+        {
+            blocks.push(block);
+        }
+    }
+    blocks
 }
 
 /// What an API-backend builder is told first: its tools differ from an agent app's.

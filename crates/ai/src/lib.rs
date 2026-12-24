@@ -35,7 +35,7 @@ pub mod window;
 pub use agent::FULL_TOOLS_BUDGET;
 pub use billing::{Billing, SignIn, billing_of};
 pub use cli_agents::models::{AgentModel, ModelContext};
-pub use config::{AiConfig, BackendEntry, BackendOptions, Price, ToolList};
+pub use config::{AiConfig, BackendEntry, BackendOptions, Price, ToolList, Vision};
 pub use detect::first_chat_model;
 pub use failure::{FailureKind, TurnFailure};
 pub use keys::KeyStore;
@@ -520,6 +520,11 @@ pub enum AgentEvent {
 /// A chat with the agent about the current session.
 pub trait Conversation: Send {
     fn send(&mut self, text: &str);
+    /// Send a user message with attached pictures (used by vision-capable API builders).
+    fn send_with_pictures(&mut self, text: &str, pictures: &[crate::model::Block]) {
+        let _ = pictures;
+        self.send(text);
+    }
     /// Retry an interrupted turn. Stateless adapters resend `text`; a conversation that keeps
     /// its own history can continue it without appending the user's message again.
     fn retry(&mut self, text: &str) {
@@ -619,6 +624,10 @@ impl ChatModel for Tunneled {
 
     fn context_window(&self, tag: &requests::Tag) -> Option<window::Window> {
         self.inner.context_window(tag)
+    }
+
+    fn sees_pictures(&self, tag: &requests::Tag) -> Option<bool> {
+        self.inner.sees_pictures(tag)
     }
 }
 
@@ -1111,6 +1120,26 @@ impl AiHub {
         Ok(list)
     }
 
+    /// Whether this AI's model sees pictures (`auto`, `yes`, or `no`).
+    pub fn vision(&self, name: &str) -> Result<Vision, ToolError> {
+        let entry = self.entry(name)?;
+        Ok(entry.options.vision.unwrap_or_default())
+    }
+
+    /// Change whether future builders on this backend see pictures. Auto is saved as no setting.
+    pub fn set_vision(&self, name: &str, vision: Vision) -> Result<Vision, ToolError> {
+        let mut config = self.config_to_change()?;
+        let entry = config.backends.iter_mut().find(|entry| entry.config.name == name).ok_or_else(|| {
+            ToolError::invalid(format!("No AI backend named {name:?}")).with_remediation("See `craft-anything-cli ai list`, or add one in Settings → AI.")
+        })?;
+        let requested = Some(vision).filter(|v| *v != Vision::Auto);
+        if entry.options.vision != requested {
+            entry.options.vision = requested;
+            self.save_config(&config)?;
+        }
+        Ok(vision)
+    }
+
     fn api_only(entry: &BackendEntry, what: &str) -> Result<(), ToolError> {
         if entry.config.kind == BackendKind::AgentCli {
             return Err(ToolError::invalid(format!("Agent apps choose their own tools. Set a {what} on an API backend.")));
@@ -1582,7 +1611,8 @@ impl AiHub {
             Some(project) => Arc::new(PinnedProjectHost::new(self.engine.clone(), project)),
             None => Arc::new(EngineHost(self.engine.clone())),
         };
-        let cfg = LoopConfig { prices: self.config().prices.clone(), logs: self.failure_logs(), ..cfg };
+        let vision = if cfg.vision == Vision::Auto { entry.options.vision.unwrap_or_default() } else { cfg.vision };
+        let cfg = LoopConfig { prices: self.config().prices.clone(), logs: self.failure_logs(), vision, ..cfg };
         ApiConversation::start_with(host, vec![slot], cfg, toolsets.iter().copied().collect())
     }
 
