@@ -3632,6 +3632,97 @@ mod picking_up_a_build {
         assert!(!written.message.contains("has no files"), "{written:?}");
         assert_eq!(written.message, "The build stopped after two builder turns changed no files in app/.");
     }
+
+    #[test]
+    fn retry_after_stopped_turn_keeps_requested_stack() {
+        let b = bench();
+        let agent = b._dir.path().join("agent.sh");
+        let works = std::fs::read_to_string(&agent).unwrap();
+        let run_and_stop = |ws: &Workspace, mut opts: RunOptions, started: &Path| {
+            opts.kinds.register(Arc::new(FlakyKind));
+            opts.backend = Some("Stand-in".into());
+            let run = RebuildRun::start(&b.hub, Workspace::open(&ws.root).unwrap(), opts).unwrap();
+            let began = Instant::now();
+            while !started.is_file() {
+                assert!(began.elapsed() < Duration::from_secs(10), "builder turn never started");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            run.stop();
+            let mut ok = None;
+            while ok.is_none() {
+                assert!(began.elapsed() < Duration::from_secs(15), "stopped run never finished");
+                match run.rx.recv_timeout(Duration::from_secs(15)) {
+                    Ok(RunEvent::Finished { ok: o, .. }) => ok = Some(o),
+                    Ok(_) => {}
+                    Err(e) => panic!("the run went away: {e}"),
+                }
+            }
+            assert!(!ok.unwrap(), "stopped run must not succeed");
+        };
+
+        // Subcase 1: turn is cut off before writing any new-language files, then retried with no message.
+        let mut ws = worked_on(&b);
+        ws.manifest.stack = "Rust + macroquad".into();
+        ws.save().unwrap();
+        std::fs::write(ws.app_dir().join("Cargo.toml"), "[package]\nname = \"app\"\nversion = \"0.1.0\"\n").unwrap();
+
+        let started1 = ws.root.join("started-1");
+        std::fs::write(&agent, format!("#!/bin/sh\ntouch '{}'\nsleep 30\n", started1.display())).unwrap();
+        run_and_stop(&ws, RunOptions { message: Some("Rewrite this in Python".into()), ..RunOptions::default() }, &started1);
+        let after_stop = Workspace::open(&ws.root).unwrap();
+        assert_eq!(after_stop.manifest.stack, "Rust + macroquad", "a cut-off turn must keep the old stack");
+        assert_eq!(
+            stacks::toolchain_for(&after_stop.manifest.stack, after_stop.manifest.toolchain.as_deref(), &after_stop.app_dir()).map(|t| t.name.as_str()),
+            Some("Rust"),
+        );
+
+        std::fs::write(
+            &agent,
+            works.replace("echo Done.", &format!("printf 'print(\"hi\")\\n' > '{}'\necho Done.", ws.app_dir().join("main.py").display())),
+        )
+        .unwrap();
+        let (ok, feed) = try_with(&b, &ws, RunOptions::default());
+        assert!(ok, "{feed:?}");
+        let after_retry = Workspace::open(&ws.root).unwrap();
+        assert_eq!(after_retry.manifest.stack, "Python");
+        assert_eq!(after_retry.manifest.toolchain.as_deref(), Some("Python"));
+        let tool = stacks::toolchain_for(&after_retry.manifest.stack, after_retry.manifest.toolchain.as_deref(), &after_retry.app_dir()).unwrap();
+        assert_eq!(tool.name, "Python");
+
+        // Subcase 2: turn writes the new language's file and then stops; retry finishes without touching it.
+        let mut ws2 = Workspace::create(&b.projects, "y", "A thing", TargetRef::None).unwrap();
+        ws2.manifest.agent_session = Some("session-1".into());
+        ws2.manifest.stack = "Rust + macroquad".into();
+        ws2.manifest.capture_deep = Some(true);
+        ws2.manifest.awaiting_check = true;
+        ws2.save().unwrap();
+        std::fs::create_dir_all(ws2.capture_dir()).unwrap();
+        std::fs::create_dir_all(ws2.app_dir()).unwrap();
+        std::fs::write(ws2.app_dir().join("Cargo.toml"), "[package]\nname = \"app\"\nversion = \"0.1.0\"\n").unwrap();
+
+        let started2 = ws2.root.join("started-2");
+        std::fs::write(
+            &agent,
+            format!(
+                "#!/bin/sh\nprintf 'print(\"hi\")\\n' > '{}'\ntouch '{}'\nsleep 30\n",
+                ws2.app_dir().join("main.py").display(),
+                started2.display()
+            ),
+        )
+        .unwrap();
+        run_and_stop(&ws2, RunOptions { message: Some("Rewrite this in Python".into()), ..RunOptions::default() }, &started2);
+        let after_stop2 = Workspace::open(&ws2.root).unwrap();
+        assert_eq!(after_stop2.manifest.stack, "Rust + macroquad", "a cut-off turn must not record the move yet");
+
+        std::fs::write(&agent, &works).unwrap();
+        let (ok, feed) = try_with(&b, &ws2, RunOptions::default());
+        assert!(ok, "{feed:?}");
+        let after_retry2 = Workspace::open(&ws2.root).unwrap();
+        assert_eq!(after_retry2.manifest.stack, "Python");
+        assert_eq!(after_retry2.manifest.toolchain.as_deref(), Some("Python"));
+        let tool2 = stacks::toolchain_for(&after_retry2.manifest.stack, after_retry2.manifest.toolchain.as_deref(), &after_retry2.app_dir()).unwrap();
+        assert_eq!(tool2.name, "Python");
+    }
 }
 
 #[test]

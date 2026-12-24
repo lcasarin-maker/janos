@@ -1224,8 +1224,17 @@ impl Worker {
         }
         let mut refinements = 0;
         let mut reminded = false;
+        let asked_stack = opts.message.as_deref().and_then(|m| opts.kinds.named(m, &ws.manifest.target));
+        let mut pending_move = match asked_stack {
+            Some(s) if s == ws.manifest.stack => {
+                stacks::clear_pending_move(&ws.inbox_dir());
+                None
+            }
+            Some(_) => None,
+            None => stacks::load_pending_move(&ws.inbox_dir()),
+        };
         // The builder finished and only the check didn't: the build is there to check.
-        let mut only_check = carrying_on && !first && opts.message.is_none() && ws.manifest.awaiting_check;
+        let mut only_check = carrying_on && !first && opts.message.is_none() && ws.manifest.awaiting_check && pending_move.is_none();
         loop {
             if !std::mem::take(&mut only_check) {
                 progress = BuildProgress::load(&ws.root)?;
@@ -1245,6 +1254,13 @@ impl Worker {
                 self.check_build_budget(ws, &entry.config.model, api_loop)?;
                 ws.manifest.awaiting_check = false;
                 let language_files = stacks::language_files(&ws.app_dir());
+                if let Some(s) = asked_stack
+                    && s != ws.manifest.stack
+                    && pending_move.is_none()
+                {
+                    stacks::save_pending_move(&ws.inbox_dir(), s, &language_files);
+                    pending_move = Some(stacks::PendingMove::from_before(s, &language_files));
+                }
                 let reply = self.builder_turn(ws, agent.as_mut(), &prompt, deep, fresh.take(), &mut fingerprints);
                 // Kept even when the turn failed: the conversation is still worth carrying.
                 if let Some(a) = &keeper {
@@ -1285,8 +1301,13 @@ impl Worker {
                 // editor is found for it), unless a follow-up asked for a stack in another language
                 // and the build moved to it (#1837), or it is the Rust default and the build wrote
                 // another Rust library instead (#1398).
-                let moved = opts.message.as_deref().and_then(|m| opts.kinds.named(m, &ws.manifest.target));
-                if let Some((s, tool)) = moved.and_then(|s| stacks::moved_to(&ws.manifest.stack, s, &ws.app_dir(), &language_files)) {
+                let (moved, before) = match (asked_stack, pending_move.take()) {
+                    (Some(s), Some(p)) if s == p.stack => (Some(s), p.before_files()),
+                    (Some(s), _) => (Some(s), language_files),
+                    (None, Some(p)) => (stacks::resolve(&p.stack).map(|s| s.name.as_str()), p.before_files()),
+                    (None, None) => (None, language_files),
+                };
+                if let Some((s, tool)) = moved.and_then(|s| stacks::moved_to(&ws.manifest.stack, s, &ws.app_dir(), &before)) {
                     ws.manifest.stack = s.to_string();
                     ws.manifest.toolchain = Some(tool.to_string());
                 } else if let Some(s) = stacks::recorded_after_build(&ws.manifest.stack, &ws.app_dir()) {
@@ -1295,6 +1316,7 @@ impl Worker {
                 }
                 ws.manifest.awaiting_check = true;
                 ws.save()?;
+                stacks::clear_pending_move(&ws.inbox_dir());
                 // Keep the finished turn before scanning: a cancellation during the scan
                 // must not make Try again repeat work that only needs its checks.
                 // A consumed note starts another attempt, but its record I/O must not
