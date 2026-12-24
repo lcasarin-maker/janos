@@ -6343,7 +6343,7 @@ fn build_budget_stops_and_asks_on_unknown_cost_or_no_use_key_turn() {
     let mut worker = check_worker(&ws, true);
     worker.engine.session().settings.auto_mode = true;
     worker.turn_billing = crate::Billing::ApiKey;
-    worker.usage = Some(UsageClock { root: ws.root.clone(), since: Instant::now() });
+    worker.usage = Some(UsageClock::new(ws.root.clone()));
 
     // Unknown price on an API-key turn never counts as money left.
     worker.record_usage(Some(&AgentEvent::TurnDone {
@@ -6429,4 +6429,55 @@ fn starting_build_preserves_open_project_or_warns() {
         Some(ws_c.investigation_dir()),
         "build C's session remains isolated to build C"
     );
+}
+
+#[test]
+fn run_usage_survives_restart_and_exposes_total() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(dir.path(), "RunUsageTest", "Build", TargetRef::None).unwrap();
+
+    let mut worker = check_worker(&ws, true);
+    worker.usage = Some(UsageClock::new(ws.root.clone()));
+
+    let turn = |input, output, cost_usd, cost_is_estimate| AgentEvent::TurnDone {
+        backend: "Anthropic".into(),
+        input_tokens: input,
+        output_tokens: output,
+        tokens_unknown: false,
+        cost_usd,
+        cost_is_estimate,
+    };
+
+    worker.record_usage(Some(&turn(9_000, 3_000, Some(0.25), false)));
+    worker.record_usage(Some(&turn(9_000, 3_000, Some(0.25), false)));
+
+    let reopened = Engine::shared(craft_anything_engine::testing::session(), crate::rebuild::tools::specs());
+    let show = reopened.call("project_show", serde_json::json!({"project": ws.root}), CallOptions::new(Caller::Cli)).unwrap().to_json()["result"].clone();
+    assert_eq!(show["run_usage"]["turns"], 2, "{show}");
+    assert_eq!(show["run_usage"]["input_tokens"], 18_000, "{show}");
+    assert_eq!(show["run_usage"]["output_tokens"], 6_000, "{show}");
+    assert_eq!(show["run_usage"]["tokens_incomplete"], false, "{show}");
+    assert_eq!(show["run_usage"]["cost_usd"], 0.5, "{show}");
+    assert_eq!(show["run_usage"]["cost_unknown"], false, "{show}");
+
+    let status = reopened.call("rebuild_status", serde_json::json!({"project": ws.root}), CallOptions::new(Caller::Mcp)).unwrap().to_json()["result"].clone();
+    assert_eq!(status["run_usage"]["turns"], 2, "{status}");
+    assert_eq!(status["run_usage"]["input_tokens"], 18_000, "{status}");
+    assert_eq!(status["run_usage"]["output_tokens"], 6_000, "{status}");
+    assert_eq!(status["run_usage"]["cost_usd"], 0.5, "{status}");
+    assert_eq!(status["run_usage"]["cost_unknown"], false, "{status}");
+
+    worker.record_usage(Some(&turn(1_000, 500, None, true)));
+    let reopened = Engine::shared(craft_anything_engine::testing::session(), crate::rebuild::tools::specs());
+    let show = reopened.call("project_show", serde_json::json!({"project": ws.root}), CallOptions::new(Caller::Cli)).unwrap().to_json()["result"].clone();
+    assert_eq!(show["run_usage"]["turns"], 3, "{show}");
+    assert_eq!(show["run_usage"]["input_tokens"], 19_000, "{show}");
+    assert_eq!(show["run_usage"]["output_tokens"], 6_500, "{show}");
+    assert_eq!(show["run_usage"]["cost_unknown"], true, "{show}");
+    assert!(show["run_usage"]["cost_usd"].is_null(), "{show}");
+
+    let status = reopened.call("rebuild_status", serde_json::json!({"project": ws.root}), CallOptions::new(Caller::Mcp)).unwrap().to_json()["result"].clone();
+    assert_eq!(status["run_usage"]["turns"], 3, "{status}");
+    assert_eq!(status["run_usage"]["cost_unknown"], true, "{status}");
+    assert!(status["run_usage"]["cost_usd"].is_null(), "{status}");
 }

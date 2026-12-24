@@ -743,6 +743,7 @@ fn summary(ws: &Workspace) -> Value {
         "waiting": Inbox::new(ws.inbox_dir()).pending().len(),
         "usage": usage.known(),
         "usage_unreadable": usage_unreadable,
+        "run_usage": super::run_usage::RunUsage::read(&ws.root),
     });
     if usage_unreadable && let Some(o) = out.as_object_mut() {
         o.insert(

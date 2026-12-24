@@ -190,6 +190,27 @@ pub struct RunTally {
 }
 
 impl RunTally {
+    pub fn load(root: &Path) -> Option<Self> {
+        craft_anything_engine::tools::run_usage::RunUsage::read(root).map(|u| Self::from_run_usage(&u))
+    }
+
+    pub fn from_run_usage(u: &craft_anything_engine::tools::run_usage::RunUsage) -> Self {
+        let mut used = ProjectUsage {
+            input_tokens: u.input_tokens,
+            output_tokens: u.output_tokens,
+            tokens_incomplete: u.tokens_incomplete,
+            ..ProjectUsage::default()
+        };
+        if let Some(c) = u.cost_usd.filter(|c| c.is_finite() && *c >= 0.0)
+            && !u.cost_unknown
+        {
+            used.cost_usd = c;
+            used.api_billed_usd = u.api_billed_usd;
+            used.priced = true;
+        }
+        RunTally { used, turns: u.turns, unpriced: u.cost_unknown }
+    }
+
     pub fn add_turn(&mut self, input: u64, output: u64, tokens_unknown: bool, cost_usd: Option<f64>, estimate: bool) {
         self.turns += 1;
         self.used.tokens_incomplete |= tokens_unknown;
@@ -391,6 +412,22 @@ mod tests {
         unknown.add_turn(0, 0, true, None, false);
         let words = unknown.words().unwrap();
         assert!(words.contains("didn't report") && !words.contains('0'), "{words}");
+
+        // Persisted RunUsage restores the same Try again line after a restart.
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = craft_anything_engine::tools::run_usage::RunUsage::default();
+        saved.add_turn(9_000, 3_000, false, Some(0.25), false);
+        saved.add_turn(9_000, 3_000, false, Some(0.25), false);
+        saved.save(dir.path()).unwrap();
+        assert_eq!(RunTally::load(dir.path()).and_then(|t| t.words()), priced.words());
+
+        saved.add_turn(9_000, 3_000, false, None, false);
+        saved.save(dir.path()).unwrap();
+        let reloaded = RunTally::load(dir.path()).unwrap().words().unwrap();
+        assert!(reloaded.contains("36k tokens") && reloaded.contains("isn't known") && !reloaded.contains('$'), "{reloaded}");
+
+        craft_anything_engine::tools::run_usage::RunUsage::clear(dir.path()).unwrap();
+        assert!(RunTally::load(dir.path()).is_none());
     }
 
     #[test]
