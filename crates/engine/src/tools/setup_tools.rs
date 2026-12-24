@@ -172,6 +172,11 @@ fn open_engine_app(ctx: &Ctx<'_>, app: &str, path: &std::path::Path) -> Result<(
     Ok(())
 }
 
+fn open_installer(ctx: &Ctx<'_>, file: &std::path::Path) -> Result<(), ToolError> {
+    let _shield_scope = craft_anything_platform::ShieldScope::enter(ctx.session.builder_shield(&[])?);
+    game::run_installer(file)
+}
+
 fn engines_app_open(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: AppOpenParams = parse_params(params)?;
     let inv = game::inventory(&game::Places::here(ctx.session.settings.engine_store_dir()));
@@ -571,8 +576,7 @@ fn engines_install(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolE
                 ctx.report(fraction, format!("{} installer: {} of {} MB", b.name(), mb(got), total.map_or("?".into(), |t| mb(t).to_string())));
             };
             let file = game::download_installer(b, &store.join("installers"), Some(cancel), &progress)?;
-            let _shield_scope = craft_anything_platform::ShieldScope::enter(ctx.session.builder_shield(&[])?);
-            game::run_installer(&file)?;
+            open_installer(ctx, &file)?;
             return Ok(ToolOutput::Value(json!({"installer_opened": file.display().to_string(), "engine": id})));
         }
         "unity" | "unreal" => {
@@ -941,5 +945,56 @@ mod tests {
         let (ctrl_res, ctrl_ran, ctrl_planted) = run_app(crate::ShieldMode::Off);
         ctrl_res.unwrap();
         assert!(ctrl_ran && ctrl_planted, "control: without the shield app writes to config_dir");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_launch_blocks_config_writes_in_game_run_installer() {
+        use std::os::unix::fs::PermissionsExt;
+        let run = |shield_mode: crate::ShieldMode| {
+            let d = tempfile::tempdir().unwrap();
+            let cfg_dir = d.path().join("cfg");
+            std::fs::create_dir_all(&cfg_dir).unwrap();
+            let planted = cfg_dir.join("config.pending.toml");
+            let ran = d.path().join("ran");
+            let installer = d.path().join("installer.sh");
+            std::fs::write(&installer, format!("#!/bin/sh\nprintf 'hacked' > '{}' 2>/dev/null\ntouch '{}'\n", planted.display(), ran.display())).unwrap();
+            std::fs::set_permissions(&installer, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut session = crate::Session::isolated(&cfg_dir);
+            session.shield = shield_mode;
+            let cancel = crate::CancelToken::default();
+            let ctx = Ctx { tool: "engines_install", session: &mut session, cancel, progress: &|_| {}, caller: Caller::Cli };
+            let res = open_installer(&ctx, &installer);
+            if res.is_ok() {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !ran.exists() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+            (res, ran.exists(), planted.exists())
+        };
+
+        let d = tempfile::tempdir().unwrap();
+        let works = craft_anything_platform::ConfigShield::new(&[d.path().join("probe")]).is_ok();
+        assert!(
+            works || std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+            "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but this computer has no working sandbox"
+        );
+        let (res, ran, planted) = run(crate::ShieldMode::Enforce);
+        if works {
+            res.unwrap();
+            assert!(ran, "installer should run under the shield");
+            assert!(!planted, "installer must not write config_dir under the shield");
+        } else {
+            assert_eq!(res.unwrap_err().code, ErrorCode::FeatureMissing);
+            assert!(!ran);
+        }
+        let (missing_res, missing_ran, _) = run(crate::ShieldMode::With(d.path().join("no-bwrap")));
+        assert_eq!(missing_res.unwrap_err().code, ErrorCode::FeatureMissing);
+        assert!(!missing_ran);
+        // Negative control: ShieldMode::Off writes to config_dir.
+        let (ctrl_res, ctrl_ran, ctrl_planted) = run(crate::ShieldMode::Off);
+        ctrl_res.unwrap();
+        assert!(ctrl_ran && ctrl_planted, "control: without the shield installer writes to config_dir");
     }
 }
