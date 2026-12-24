@@ -17,7 +17,8 @@ pub const SHOWN_ENTRIES: usize = 300;
 pub const SHOWN_BYTES: usize = 8 * 1024;
 
 /// The filters, in the order they're drawn, with their names.
-const FILTERS: [(RawFilter, &str); 3] = [(RawFilter::Messages, "Messages"), (RawFilter::ToolCalls, "Tool calls"), (RawFilter::Results, "Results")];
+const FILTERS: [(RawFilter, &str); 4] =
+    [(RawFilter::Messages, "Messages"), (RawFilter::Requests, "Requests"), (RawFilter::ToolCalls, "Tool calls"), (RawFilter::Results, "Results")];
 
 /// The raw stream's name for the console's AI.
 pub fn console_agent(backend: Option<&str>) -> String {
@@ -130,7 +131,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
 
 fn entry(ui: &mut Ui, t: &Tokens, e: &RawEntry, open: bool) {
     let colour = match e.kind {
-        RawKind::Sent => t.accent,
+        RawKind::Sent | RawKind::Request => t.accent,
         RawKind::Received => t.success,
         RawKind::ToolCall | RawKind::ToolResult => t.text,
         RawKind::Summary => t.warning,

@@ -14,6 +14,7 @@
 //! the entries back: the GUI draws them, the CLI prints them.
 
 use crate::AgentEvent;
+use crate::model::TurnRequest;
 use craft_anything_engine::journal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -37,6 +38,8 @@ const CALL_LOOKBACK: usize = 256;
 pub enum RawKind {
     /// A message the agent was sent.
     Sent,
+    /// A turn's request as sent to the backend (system prompt, tool list, and history).
+    Request,
     /// Text the agent sent back.
     Received,
     /// A tool call the agent made, with its input as JSON.
@@ -55,6 +58,7 @@ pub enum RawKind {
 #[serde(rename_all = "snake_case")]
 pub enum RawFilter {
     Messages,
+    Requests,
     ToolCalls,
     Results,
 }
@@ -62,6 +66,7 @@ pub enum RawFilter {
 impl RawKind {
     pub fn filter(self) -> RawFilter {
         match self {
+            RawKind::Request => RawFilter::Requests,
             RawKind::ToolCall => RawFilter::ToolCalls,
             RawKind::ToolResult => RawFilter::Results,
             RawKind::Sent | RawKind::Received | RawKind::Summary | RawKind::Note | RawKind::Error => RawFilter::Messages,
@@ -72,6 +77,7 @@ impl RawKind {
     pub fn label(self) -> &'static str {
         match self {
             RawKind::Sent => "Sent",
+            RawKind::Request => "Request",
             RawKind::Received => "Received",
             RawKind::ToolCall => "Tool call",
             RawKind::ToolResult => "Tool result",
@@ -132,6 +138,20 @@ fn scrub_value(v: &Value) -> Value {
 /// `input` as readable JSON, with secret-named fields and credential-looking text hidden.
 pub fn scrub_json(input: &Value) -> String {
     serde_json::to_string_pretty(&scrub_value(&journal::redacted(input))).unwrap_or_default()
+}
+
+/// A turn's request (system prompt, tool list, and message history) as readable, redacted JSON.
+pub fn scrub_request(req: &TurnRequest<'_>) -> String {
+    let tools: Vec<Value> = req
+        .tools
+        .iter()
+        .map(|t| serde_json::json!({ "name": t.name, "description": t.description, "schema": t.schema }))
+        .collect();
+    scrub_json(&serde_json::json!({
+        "system": req.system,
+        "tools": tools,
+        "messages": req.messages,
+    }))
 }
 
 /// `text` cut to at most `max` bytes at a character boundary; true when it was cut.
