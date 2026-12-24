@@ -216,6 +216,7 @@ impl Activity {
     fn lines_for(&self, e: &RunEvent, state: &mut State, new: &mut Vec<(LineKind, String)>) {
         match e {
             RunEvent::Step { text, .. } => new.push((LineKind::Stage, text.clone())),
+            RunEvent::AgentAs { .. } => {}
             RunEvent::Agent(a) => match a {
                 // The raw stream's own text (#547): not a line of the activity log.
                 AgentEvent::TextDelta { .. } | AgentEvent::Raw { .. } => {}

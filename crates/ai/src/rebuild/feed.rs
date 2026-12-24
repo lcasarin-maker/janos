@@ -69,6 +69,7 @@ pub fn apply(feed: &mut Vec<FeedItem>, e: &RunEvent) {
             feed.push(FeedItem::Error { message: message.clone(), remediation: remediation.clone(), log: log.clone() });
         }
         RunEvent::Agent(_) => end_stream(feed),
+        RunEvent::AgentAs { .. } => {}
         RunEvent::Note { shown, pictures } => {
             end_stream(feed);
             feed.push(FeedItem::User(UserItem::new(shown.clone(), pictures.clone())));

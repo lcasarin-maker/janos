@@ -5524,6 +5524,11 @@ fn a_question_names_a_replaced_saved_builder() {
     ws.set_person(|m| m.builder = Some("Off".into())).unwrap();
     let answered = super::question::ask(&hub, &settings, None, &ws, "where is it?", &CancelToken::default(), Ok(None)).unwrap();
     assert_eq!(answered.backend, "Claude");
+    let mut raw = crate::raw::RawStreams::default();
+    hub.drain_raw_into(&mut raw);
+    let q_log = raw.get(&crate::raw::question_agent(&ws.root)).expect("question raw stream");
+    assert!(q_log.entries().any(|e| e.kind == crate::raw::RawKind::Sent && e.text.contains("where is it?")));
+    assert!(q_log.entries().any(|e| e.kind == crate::raw::RawKind::Received && e.text.contains("In app/src.")));
     let notice = answered.builder_notice.as_deref().unwrap_or_default();
     assert_eq!(notice, "The AI chosen for this project (Off) is turned off or no longer set up. Claude builds instead.");
     let response = serde_json::to_value(&answered).unwrap();
@@ -6608,4 +6613,63 @@ fn vision_capable_builder_receives_check_and_user_pictures() {
         "refinement user message must attach check screenshot.png: {:?}",
         last_req
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn compare_mode_and_extractor_keep_separate_raw_streams() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::Builder::new().prefix("ca").tempdir().unwrap();
+    let left_script = d.path().join("left.sh");
+    let right_script = d.path().join("right.sh");
+    std::fs::write(
+        &left_script,
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Left answer.\"}]}}'\nprintf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1}'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &right_script,
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Right answer.\"}]}}'\nprintf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&left_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&right_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut session = craft_anything_engine::testing::session();
+    session.settings.ai = toml::from_str(&format!(
+        "[[backends]]\nname = \"Left\"\nkind = \"agent_cli\"\nmodel = \"claude-code\"\ncommand = \"{}\"\nenabled = true\n\n[[backends]]\nname = \"Right\"\nkind = \"agent_cli\"\nmodel = \"claude-code\"\ncommand = \"{}\"\nenabled = true\n",
+        left_script.display(),
+        right_script.display(),
+    ))
+    .unwrap();
+    let engine = Arc::new(Engine::new(session));
+    let hub = crate::AiHub::with_stores(engine, d.path().join("config.toml"), crate::KeyStore::file_only(d.path().join("keys.toml")));
+    let mut sides = hub.compare("Left", "Right", false).unwrap();
+    for (_, conv) in &mut sides {
+        conv.send("Compare prompt");
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut done = [false, false];
+    while Instant::now() < deadline && (!done[0] || !done[1]) {
+        for (idx, (_, conv)) in sides.iter_mut().enumerate() {
+            for ev in conv.poll() {
+                if matches!(ev, AgentEvent::TurnDone { .. }) {
+                    done[idx] = true;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(done[0] && done[1], "both compare sides must finish");
+
+    let mut raw = crate::raw::RawStreams::default();
+    hub.drain_raw_into(&mut raw);
+    let left_log = raw.get(&crate::raw::compare_agent("Left")).expect("left compare stream");
+    let right_log = raw.get(&crate::raw::compare_agent("Right")).expect("right compare stream");
+    assert!(left_log.entries().any(|e| e.kind == crate::raw::RawKind::Sent && e.text == "Compare prompt"));
+    assert!(left_log.entries().any(|e| e.kind == crate::raw::RawKind::Received && e.text == "Left answer."));
+    assert!(!left_log.entries().any(|e| e.text.contains("Right answer.")));
+    assert!(right_log.entries().any(|e| e.kind == crate::raw::RawKind::Sent && e.text == "Compare prompt"));
+    assert!(right_log.entries().any(|e| e.kind == crate::raw::RawKind::Received && e.text == "Right answer."));
+    assert!(!right_log.entries().any(|e| e.text.contains("Left answer.")));
 }

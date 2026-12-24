@@ -575,6 +575,63 @@ pub trait Conversation: Send {
 /// A conversation tagged with its backend's name (compare mode).
 pub type Labeled = (String, Box<dyn Conversation>);
 
+struct CompareConversation {
+    agent: String,
+    raw: Arc<raw::RawQueue>,
+    inner: Box<dyn Conversation>,
+}
+
+impl Conversation for CompareConversation {
+    fn send(&mut self, text: &str) {
+        self.raw.record_sent(&self.agent, text);
+        self.inner.send(text);
+    }
+
+    fn send_with_pictures(&mut self, text: &str, pictures: &[model::Block]) {
+        self.raw.record_sent(&self.agent, text);
+        self.inner.send_with_pictures(text, pictures);
+    }
+
+    fn retry(&mut self, text: &str) {
+        self.raw.record_sent(&self.agent, text);
+        self.inner.retry(text);
+    }
+
+    fn session_lost(&self) -> bool {
+        self.inner.session_lost()
+    }
+
+    fn last_failure(&self) -> Option<TurnFailure> {
+        self.inner.last_failure()
+    }
+
+    fn last_turn_empty(&self) -> bool {
+        self.inner.last_turn_empty()
+    }
+
+    fn poll(&mut self) -> Vec<AgentEvent> {
+        let events = self.inner.poll();
+        self.raw.record(&self.agent, events.clone());
+        events
+    }
+
+    fn answer_consent(&mut self, call_id: &str, allow: bool) {
+        self.inner.answer_consent(call_id, allow);
+    }
+
+    fn refuse_consent(&mut self, call_id: &str, why: &str) {
+        self.inner.refuse_consent(call_id, why);
+    }
+
+    fn stop(&mut self) {
+        self.inner.stop();
+    }
+
+    fn is_busy(&self) -> bool {
+        self.inner.is_busy()
+    }
+}
+
 /// Result of a backend test.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TestReport {
@@ -650,16 +707,17 @@ pub struct AiHub {
     /// has deleted the key and the backend. Held across a keychain call or a settings save, so a
     /// waiter is a job, not a stuck lock.
     backend_edits: Mutex<()>,
+    raw_queue: Arc<raw::RawQueue>,
 }
 
 impl AiHub {
     pub fn new(engine: Arc<Engine>) -> Self {
-        AiHub { engine, settings_path: None, keys: KeyStore::system(), backend_edits: Mutex::new(()) }
+        AiHub { engine, settings_path: None, keys: KeyStore::system(), backend_edits: Mutex::new(()), raw_queue: Arc::new(raw::RawQueue::default()) }
     }
 
     /// A hub with explicit settings file and key store (tests, portable installs).
     pub fn with_stores(engine: Arc<Engine>, settings_path: PathBuf, keys: KeyStore) -> Self {
-        AiHub { engine, settings_path: Some(settings_path), keys, backend_edits: Mutex::new(()) }
+        AiHub { engine, settings_path: Some(settings_path), keys, backend_edits: Mutex::new(()), raw_queue: Arc::new(raw::RawQueue::default()) }
     }
 
     /// This hub with an engine of its own for one run (see [`Engine::for_a_run`]). While the
@@ -672,7 +730,28 @@ impl AiHub {
         };
         let engine = self.engine.for_a_run(busy);
         engine.session().deep_for_run = Some(deep);
-        AiHub { engine, settings_path: self.settings_path.clone(), keys: self.keys.clone(), backend_edits: Mutex::new(()) }
+        AiHub {
+            engine,
+            settings_path: self.settings_path.clone(),
+            keys: self.keys.clone(),
+            backend_edits: Mutex::new(()),
+            raw_queue: Arc::clone(&self.raw_queue),
+        }
+    }
+
+    /// Record a prompt sent to `agent` into the hub's raw stream queue.
+    pub fn record_raw_sent(&self, agent: impl Into<String>, text: impl Into<String>) {
+        self.raw_queue.record_sent(agent, text);
+    }
+
+    /// Record polled events from `agent` into the hub's raw stream queue.
+    pub fn record_raw(&self, agent: impl Into<String>, events: Vec<AgentEvent>) {
+        self.raw_queue.record(agent, events);
+    }
+
+    /// Drain queued raw stream updates into `raw`.
+    pub fn drain_raw_into(&self, raw: &mut raw::RawStreams) {
+        self.raw_queue.drain_into(raw);
     }
 
     fn settings_path(&self) -> PathBuf {
@@ -1637,7 +1716,17 @@ impl AiHub {
         let cfg = self.config();
         let a_entry = Self::entry_on(&cfg, a)?;
         let b_entry = Self::entry_on(&cfg, b)?;
-        Ok(vec![(a.to_string(), self.start_selected(a_entry, &cfg, beginner, false)?), (b.to_string(), self.start_selected(b_entry, &cfg, beginner, false)?)])
+        let a_conv = Box::new(CompareConversation {
+            agent: raw::compare_agent(a),
+            raw: Arc::clone(&self.raw_queue),
+            inner: self.start_selected(a_entry, &cfg, beginner, false)?,
+        });
+        let b_conv = Box::new(CompareConversation {
+            agent: raw::compare_agent(b),
+            raw: Arc::clone(&self.raw_queue),
+            inner: self.start_selected(b_entry, &cfg, beginner, false)?,
+        });
+        Ok(vec![(a.to_string(), a_conv), (b.to_string(), b_conv)])
     }
 
     /// Live model list for a backend. Blocking (bounded); run it off the UI thread.

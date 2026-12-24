@@ -1928,6 +1928,7 @@ impl CraftApp {
     }
 
     fn poll_conversation(&mut self) {
+        self.hub.drain_raw_into(&mut self.raw);
         let Some(c) = self.conversation.as_mut() else { return };
         let events = c.poll();
         if events.is_empty() {

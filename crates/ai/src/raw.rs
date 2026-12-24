@@ -19,7 +19,39 @@ use craft_anything_engine::journal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::Mutex;
 use std::time::Instant;
+
+/// Project label used in per-agent raw stream names.
+pub fn project_name(root: &Path) -> String {
+    root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string())
+}
+
+/// Stable raw stream identity for a project's builder.
+pub fn builder_agent(root: &Path) -> String {
+    format!("Build: {}", project_name(root))
+}
+
+/// Stable raw stream identity for a project's checker.
+pub fn checker_agent(root: &Path) -> String {
+    format!("Check: {}", project_name(root))
+}
+
+/// Stable raw stream identity for a project's asset extractor.
+pub fn extractor_agent(root: &Path) -> String {
+    format!("Extract: {}", project_name(root))
+}
+
+/// Stable raw stream identity for questions about a project's build.
+pub fn question_agent(root: &Path) -> String {
+    format!("Question: {}", project_name(root))
+}
+
+/// Stable raw stream identity for one side of compare mode.
+pub fn compare_agent(backend: &str) -> String {
+    format!("Compare: {backend}")
+}
 
 /// Longest text kept in one entry (bytes). Longer text is cut, and the entry says so.
 pub const ENTRY_BYTES: usize = 64 * 1024;
@@ -414,6 +446,48 @@ impl RawStreams {
     }
 }
 
+#[derive(Debug)]
+enum RawOp {
+    Sent { agent: String, text: String },
+    Events { agent: String, events: Vec<AgentEvent> },
+}
+
+/// Thread-safe queue for background callers (questions, compare mode) to feed [`RawStreams`].
+#[derive(Debug, Default)]
+pub struct RawQueue {
+    ops: Mutex<Vec<RawOp>>,
+}
+
+impl RawQueue {
+    pub fn record_sent(&self, agent: impl Into<String>, text: impl Into<String>) {
+        if let Ok(mut ops) = self.ops.lock() {
+            ops.push(RawOp::Sent { agent: agent.into(), text: text.into() });
+        }
+    }
+
+    pub fn record(&self, agent: impl Into<String>, events: Vec<AgentEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        if let Ok(mut ops) = self.ops.lock() {
+            ops.push(RawOp::Events { agent: agent.into(), events });
+        }
+    }
+
+    pub fn drain_into(&self, raw: &mut RawStreams) {
+        let ops = match self.ops.lock() {
+            Ok(mut guard) => std::mem::take(&mut *guard),
+            Err(_) => return,
+        };
+        for op in ops {
+            match op {
+                RawOp::Sent { agent, text } => raw.record_sent(&agent, &text),
+                RawOp::Events { agent, events } => raw.record(&agent, &events),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,18 +614,110 @@ mod tests {
     #[test]
     fn agents_running_at_once_keep_separate_records() {
         let mut s = RawStreams::default();
-        s.record_sent("builder: snake", "build it");
-        s.record_sent("builder: notes", "make notes");
-        // Their replies arrive interleaved; neither stream joins the other's.
-        s.record("builder: snake", &[delta("Snake ")]);
-        s.record("builder: notes", &[delta("Notes ")]);
-        s.record("builder: snake", &[delta("game.")]);
-        s.record("builder: notes", &[delta("app.")]);
-        let snake = s.get("builder: snake").map(texts).unwrap_or_default();
-        let notes = s.get("builder: notes").map(texts).unwrap_or_default();
-        assert_eq!(snake, vec![(RawKind::Sent, "build it".into()), (RawKind::Received, "Snake game.".into())]);
-        assert_eq!(notes, vec![(RawKind::Sent, "make notes".into()), (RawKind::Received, "Notes app.".into())]);
-        assert_eq!(s.agents().collect::<Vec<_>>(), vec!["builder: snake", "builder: notes"]);
+        let root = Path::new("/p/snake");
+        let builder = builder_agent(root);
+        let checker = checker_agent(root);
+        let extractor = extractor_agent(root);
+        let question = question_agent(root);
+        let cmp_a = compare_agent("Claude");
+        let cmp_b = compare_agent("Codex");
+
+        s.record_sent(&builder, "build it");
+        s.record_sent(&extractor, "extract assets");
+        s.record_sent(&checker, "check build");
+        s.record_sent(&question, "where is main?");
+        s.record_sent(&cmp_a, "explain");
+        s.record_sent(&cmp_b, "explain");
+
+        // Interleaved replies, tool calls, and results stay exclusively under each agent.
+        s.record(
+            &builder,
+            &[
+                delta("Builder "),
+                AgentEvent::ToolStarted { call_id: "b1".into(), tool: "write_file".into(), input: json!({"path": "main.rs"}) },
+            ],
+        );
+        s.record(
+            &extractor,
+            &[
+                delta("Extractor "),
+                AgentEvent::ToolStarted { call_id: "e1".into(), tool: "extract_pak".into(), input: json!({"src": "data.pak"}) },
+            ],
+        );
+        s.record(&checker, &[AgentEvent::Status { text: "retrying check".into() }]);
+        s.record(
+            &question,
+            &[
+                AgentEvent::ToolStarted { call_id: "q1".into(), tool: "read_file".into(), input: json!({"path": "main.rs"}) },
+                AgentEvent::Raw { kind: RawKind::ToolResult, call_id: Some("q1".into()), text: "fn main() {}".into() },
+            ],
+        );
+        s.record(&cmp_a, &[delta("Claude ")]);
+        s.record(&cmp_b, &[delta("Codex ")]);
+
+        s.record(
+            &builder,
+            &[
+                AgentEvent::Raw { kind: RawKind::ToolResult, call_id: Some("b1".into()), text: "wrote main.rs".into() },
+                delta("done."),
+            ],
+        );
+        s.record(
+            &extractor,
+            &[
+                AgentEvent::Raw { kind: RawKind::ToolResult, call_id: Some("e1".into()), text: "extracted 3 files".into() },
+                delta("done."),
+            ],
+        );
+        s.record(&question, &[delta("It is in main.rs.")]);
+        s.record(&cmp_a, &[delta("answer.")]);
+        s.record(&cmp_b, &[delta("answer.")]);
+
+        assert_eq!(
+            s.get(&builder).map(texts).unwrap_or_default(),
+            vec![
+                (RawKind::Sent, "build it".into()),
+                (RawKind::Received, "Builder ".into()),
+                (RawKind::ToolCall, "{\n  \"path\": \"main.rs\"\n}".into()),
+                (RawKind::ToolResult, "wrote main.rs".into()),
+                (RawKind::Received, "done.".into()),
+            ]
+        );
+        assert_eq!(
+            s.get(&extractor).map(texts).unwrap_or_default(),
+            vec![
+                (RawKind::Sent, "extract assets".into()),
+                (RawKind::Received, "Extractor ".into()),
+                (RawKind::ToolCall, "{\n  \"src\": \"data.pak\"\n}".into()),
+                (RawKind::ToolResult, "extracted 3 files".into()),
+                (RawKind::Received, "done.".into()),
+            ]
+        );
+        assert_eq!(
+            s.get(&checker).map(texts).unwrap_or_default(),
+            vec![(RawKind::Sent, "check build".into()), (RawKind::Note, "retrying check".into())]
+        );
+        assert_eq!(
+            s.get(&question).map(texts).unwrap_or_default(),
+            vec![
+                (RawKind::Sent, "where is main?".into()),
+                (RawKind::ToolCall, "{\n  \"path\": \"main.rs\"\n}".into()),
+                (RawKind::ToolResult, "fn main() {}".into()),
+                (RawKind::Received, "It is in main.rs.".into()),
+            ]
+        );
+        assert_eq!(
+            s.get(&cmp_a).map(texts).unwrap_or_default(),
+            vec![(RawKind::Sent, "explain".into()), (RawKind::Received, "Claude answer.".into())]
+        );
+        assert_eq!(
+            s.get(&cmp_b).map(texts).unwrap_or_default(),
+            vec![(RawKind::Sent, "explain".into()), (RawKind::Received, "Codex answer.".into())]
+        );
+        assert_eq!(
+            s.agents().collect::<Vec<_>>(),
+            vec![builder.as_str(), extractor.as_str(), checker.as_str(), question.as_str(), cmp_a.as_str(), cmp_b.as_str()]
+        );
     }
 
     #[test]

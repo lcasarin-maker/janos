@@ -6,8 +6,8 @@ use crate::i18n::{tr, trf};
 use crate::theme::{self, Tokens};
 use crate::{CraftApp, icons, widgets};
 use craft_anything_ai::AgentEvent;
-use craft_anything_ai::raw::{RawEntry, RawFilter, RawKind, RawStreams};
-use craft_anything_ai::rebuild::RunEvent;
+use craft_anything_ai::raw::{RawEntry, RawFilter, RawKind, RawStreams, builder_agent, checker_agent, extractor_agent};
+use craft_anything_ai::rebuild::{AgentRole, RunEvent};
 use egui::{RichText, Ui};
 use std::path::{Path, PathBuf};
 
@@ -27,37 +27,52 @@ pub fn console_agent(backend: Option<&str>) -> String {
 
 /// The raw stream's name for a project's build.
 pub fn build_agent(root: &Path) -> String {
-    let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
-    format!("Build: {name}")
+    builder_agent(root)
 }
 
-/// Record what builds polled this frame, each project's agent events together, in order.
+fn role_agent(root: &Path, role: AgentRole) -> String {
+    match role {
+        AgentRole::Builder => builder_agent(root),
+        AgentRole::Checker => checker_agent(root),
+        AgentRole::Extractor => extractor_agent(root),
+    }
+}
+
+/// Record what builds polled this frame, each project's and role's agent events together, in order.
 pub fn record_runs(raw: &mut RawStreams, events: &[(PathBuf, RunEvent)]) {
     let mut batch: Vec<AgentEvent> = Vec::new();
-    let mut batch_root: Option<&Path> = None;
-    let flush = |raw: &mut RawStreams, root: Option<&Path>, batch: &mut Vec<AgentEvent>| {
-        if let Some(root) = root
+    let mut batch_target: Option<(&Path, AgentRole)> = None;
+    let flush = |raw: &mut RawStreams, target: Option<(&Path, AgentRole)>, batch: &mut Vec<AgentEvent>| {
+        if let Some((root, role)) = target
             && !batch.is_empty()
         {
-            raw.record(&build_agent(root), batch);
+            raw.record(&role_agent(root, role), batch);
         }
         batch.clear();
     };
     for (root, e) in events {
-        if batch_root != Some(root.as_path()) {
-            flush(raw, batch_root, &mut batch);
-            batch_root = Some(root.as_path());
+        let target = match e {
+            RunEvent::Agent(_) | RunEvent::Note { .. } => Some((root.as_path(), AgentRole::Builder)),
+            RunEvent::AgentAs { role, .. } => Some((root.as_path(), *role)),
+            _ => None,
+        };
+        if let Some(t) = target
+            && batch_target != Some(t)
+        {
+            flush(raw, batch_target, &mut batch);
+            batch_target = Some(t);
         }
         match e {
             RunEvent::Agent(a) => batch.push(a.clone()),
+            RunEvent::AgentAs { event, .. } => batch.push(event.clone()),
             RunEvent::Note { shown, .. } => {
-                flush(raw, batch_root, &mut batch);
+                flush(raw, batch_target, &mut batch);
                 raw.record_sent(&build_agent(root), shown);
             }
             _ => {}
         }
     }
-    flush(raw, batch_root, &mut batch);
+    flush(raw, batch_target, &mut batch);
 }
 
 fn short(text: &str, max: usize) -> (&str, bool) {
@@ -198,6 +213,28 @@ mod tests {
         let texts = |root: &Path| raw.get(&build_agent(root)).map(|l| l.entries().map(|e| (e.kind, e.text.clone())).collect::<Vec<_>>()).unwrap_or_default();
         assert_eq!(texts(&a), vec![(RawKind::Sent, "make it faster".into()), (RawKind::Received, "Snake game.".into())]);
         assert_eq!(texts(&b), vec![(RawKind::Received, "Notes app.".into())]);
+    }
+
+    #[test]
+    fn builder_checker_and_extractor_keep_separate_streams() {
+        let mut raw = RawStreams::default();
+        let root = PathBuf::from("/p/snake");
+        let delta = |t: &str| AgentEvent::TextDelta { text: t.into() };
+        record_runs(
+            &mut raw,
+            &[
+                (root.clone(), RunEvent::Note { shown: "build snake".into(), pictures: Vec::new() }),
+                (root.clone(), RunEvent::Agent(delta("Building "))),
+                (root.clone(), RunEvent::AgentAs { role: AgentRole::Extractor, event: delta("Extracting ") }),
+                (root.clone(), RunEvent::AgentAs { role: AgentRole::Checker, event: AgentEvent::Status { text: "Checking".into() } }),
+                (root.clone(), RunEvent::Agent(delta("done."))),
+                (root.clone(), RunEvent::AgentAs { role: AgentRole::Extractor, event: delta("done.") }),
+            ],
+        );
+        let texts = |agent: String| raw.get(&agent).map(|l| l.entries().map(|e| (e.kind, e.text.clone())).collect::<Vec<_>>()).unwrap_or_default();
+        assert_eq!(texts(builder_agent(&root)), vec![(RawKind::Sent, "build snake".into()), (RawKind::Received, "Building done.".into())]);
+        assert_eq!(texts(extractor_agent(&root)), vec![(RawKind::Received, "Extracting done.".into())]);
+        assert_eq!(texts(checker_agent(&root)), vec![(RawKind::Note, "Checking".into())]);
     }
 
     #[test]
