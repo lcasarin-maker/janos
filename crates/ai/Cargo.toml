@@ -26,6 +26,7 @@ toml = { workspace = true }
 ureq = "3"
 # Pictures are sent to models as base64 (the same version the engine crate uses).
 base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 dirs = "6"
 yaml-rust2 = "0.10"
 
