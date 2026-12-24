@@ -59,6 +59,11 @@ pub struct RebuildArgs {
     /// within the project's asset budget). Change it later with `project-assets-allow`.
     #[arg(long)]
     pub generate_assets: bool,
+    /// Study a website target in a new tab of your own running browser instead of a private one
+    /// (give its loopback debugging port or address, e.g. 9222 or http://127.0.0.1:9222, from
+    /// starting it with --remote-debugging-port).
+    #[arg(long)]
+    pub cdp_endpoint: Option<String>,
 }
 
 pub fn rebuild(cli: &Cli, a: &RebuildArgs) -> u8 {
@@ -102,6 +107,41 @@ fn ensure_agent(hub: &AiHub, requested: Option<&str>) -> Result<(), ToolError> {
     Ok(())
 }
 
+fn resolve_cli_cdp_endpoint(cdp_endpoint: Option<&str>, agent: bool) -> Result<Option<String>, ToolError> {
+    let Some(raw) = cdp_endpoint else { return Ok(None) };
+    if agent && !raw.trim().is_empty() {
+        return Err(ToolError::new(
+            craft_anything_evidence::ErrorCode::ConsentRequired,
+            "--cdp-endpoint can't be used by a coding agent: only the person can open their own browser.",
+        )
+        .with_remediation("Leave out --cdp-endpoint, or run craft-anything-cli rebuild yourself."));
+    }
+    craft_anything_engine::tools::website_tools::validate_cdp_endpoint(raw)
+}
+
+fn build_run_options(
+    a: &RebuildArgs,
+    message: Option<String>,
+    shown: Option<String>,
+    good_enough: f64,
+    beginner: bool,
+    clean_room: bool,
+    cdp_endpoint: Option<String>,
+) -> RunOptions {
+    RunOptions {
+        backend: a.backend.clone(),
+        message,
+        shown,
+        continuing: a.resume,
+        max_rounds: a.rounds,
+        good_enough,
+        beginner,
+        clean_room: Some(clean_room),
+        cdp_endpoint,
+        ..RunOptions::default()
+    }
+}
+
 /// The `rebuild` command: open or make the project, start the run, and print its events until it ends.
 fn run(cli: &Cli, a: &RebuildArgs) -> Result<bool, ToolError> {
     let engine = make_engine(None, cli.deep_for_run())?;
@@ -123,6 +163,8 @@ fn run(cli: &Cli, a: &RebuildArgs) -> Result<bool, ToolError> {
     if let Some(name) = a.backend.as_deref() {
         rebuild::builder_backend(&hub.config(), Some(name))?;
     }
+    let agent = std::env::var_os(craft_anything_engine::AGENT_ENV).is_some();
+    let cdp_endpoint = resolve_cli_cdp_endpoint(a.cdp_endpoint.as_deref(), agent)?;
     let (ws, message) = match &a.continue_in {
         Some(dir) => (Workspace::open(&std::path::absolute(dir).map_err(|e| ToolError::io(dir.display(), e))?)?, (!a.resume).then(|| a.request.clone())),
         None => {
@@ -174,17 +216,7 @@ fn run(cli: &Cli, a: &RebuildArgs) -> Result<bool, ToolError> {
     // A follow-up shows in the project's feed as the person typed it.
     let shown = message.clone();
     let good_enough = engine.session().settings.build.good_enough;
-    let opts = RunOptions {
-        backend: a.backend.clone(),
-        message,
-        shown,
-        continuing: a.resume,
-        max_rounds: a.rounds,
-        good_enough,
-        beginner: !cli.json,
-        clean_room: Some(engine.session().clean_room()),
-        ..RunOptions::default()
-    };
+    let opts = build_run_options(a, message, shown, good_enough, !cli.json, engine.session().clean_room(), cdp_endpoint);
     let mut run = RebuildRun::start(&hub, ws, opts)?;
     if let Some(replacement) = replacement {
         eprintln!("{}", rebuild::replaced_builder_notice(&replacement.saved, &replacement.used));
@@ -320,5 +352,34 @@ fn prompt_answer(r: &Request) -> Answer {
             let line = read_line().to_lowercase();
             Answer { allow: Some(line.starts_with('y') || line.starts_with('a')), always: line.starts_with('a'), ..Default::default() }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser as _;
+
+    #[test]
+    fn cli_rebuild_uses_selected_browser_endpoint() {
+        let cli = Cli::try_parse_from([
+            "craft-anything-cli",
+            "rebuild",
+            "https://example.com",
+            "Recreate it",
+            "--cdp-endpoint",
+            "9222",
+        ])
+        .unwrap();
+        let crate::Command::Rebuild(args) = &cli.command else { panic!("expected rebuild") };
+        let resolved = resolve_cli_cdp_endpoint(args.cdp_endpoint.as_deref(), false).unwrap();
+        let opts = build_run_options(args, Some(args.request.clone()), Some(args.request.clone()), 90.0, true, true, resolved);
+        assert_eq!(opts.cdp_endpoint.as_deref(), Some("9222"));
+
+        let agent_err = resolve_cli_cdp_endpoint(Some("9222"), true).unwrap_err();
+        assert_eq!(agent_err.code, craft_anything_evidence::ErrorCode::ConsentRequired);
+
+        let remote_err = resolve_cli_cdp_endpoint(Some("http://192.0.2.1:9222"), false).unwrap_err();
+        assert_eq!(remote_err.code, craft_anything_evidence::ErrorCode::BadSettings);
     }
 }

@@ -60,7 +60,24 @@ impl Worker {
 
     /// Look at the target before the first build. `deep` is this run's mode, fixed at its start:
     /// the notes and the capture's recorded mode both come from it.
+    #[cfg(test)]
     pub(super) fn study(&mut self, ws: &mut Workspace, kind: &dyn TargetKind, deep: bool) -> Result<(), ToolError> {
+        self.study_with_browser(ws, kind, deep, None)
+    }
+
+    /// Look at the target before the first build, optionally opening a website target in the
+    /// person's own running browser (`cdp_endpoint`).
+    pub(super) fn study_with_browser(
+        &mut self,
+        ws: &mut Workspace,
+        kind: &dyn TargetKind,
+        deep: bool,
+        cdp_endpoint: Option<&str>,
+    ) -> Result<(), ToolError> {
+        let cdp_endpoint = cdp_endpoint
+            .map(craft_anything_engine::tools::website_tools::validate_cdp_endpoint)
+            .transpose()?
+            .flatten();
         // The capture about to be written belongs to this run's mode. Clear the old record first:
         // a study that fails partway must not leave a capture a later run trusts.
         ws.manifest.capture_deep = None;
@@ -70,8 +87,13 @@ impl Worker {
         }
         match ws.manifest.target.clone() {
             TargetRef::Website { url } => {
-                self.step(ws, Step::Study, Status::Inspecting, &format!("Opening {url} in a private browser…"))?;
-                self.call("web_site_open", json!({"url": url}))?;
+                let open_msg = if cdp_endpoint.is_some() {
+                    format!("Opening {url} in your browser…")
+                } else {
+                    format!("Opening {url} in a private browser…")
+                };
+                self.step(ws, Step::Study, Status::Inspecting, &open_msg)?;
+                self.call("web_site_open", open_website_params(&url, cdp_endpoint.as_deref()))?;
                 self.step(ws, Step::Study, Status::Inspecting, "Photographing the page and reading its layout…")?;
                 let capture = ws.capture_dir();
                 if capture.exists() {
@@ -91,9 +113,9 @@ impl Worker {
                         self.step(ws, Step::Study, Status::Inspecting, &format!("Couldn't open its menus and pop-ups at {width} px: {}", e.message))?;
                     }
                 }
-                self.capture_routes(ws, &url, &widths)?;
+                self.capture_routes(ws, &url, &widths, cdp_endpoint.as_deref())?;
                 if deep {
-                    self.how_it_works(ws, &url)?;
+                    self.how_it_works(ws, &url, cdp_endpoint.as_deref())?;
                 }
             }
             TargetRef::Local { path } if !deep => self.study_from_outside(ws, &path)?,
@@ -191,10 +213,10 @@ impl Worker {
     /// Deep mode: how the site works, not only how it looks, into capture/how-it-works.md: what its
     /// JavaScript is made of (with readable sources where its maps allow) and ten seconds of what the
     /// start page does (requests, console, WebSocket messages). A part that fails is said, not fatal.
-    fn how_it_works(&mut self, ws: &mut Workspace, url: &str) -> Result<(), ToolError> {
+    fn how_it_works(&mut self, ws: &mut Workspace, url: &str, cdp_endpoint: Option<&str>) -> Result<(), ToolError> {
         self.step(ws, Step::Study, Status::Inspecting, "Reading its JavaScript and watching what it does…")?;
         // The routes left the browser on another page; these look at the start page.
-        let _ = self.call("web_site_open", json!({"url": url}));
+        let _ = self.call("web_site_open", open_website_params(url, cdp_endpoint));
         let mut notes = String::from("# How it works\n\nDeep mode: what the site's JavaScript is made of and what its start page did while we watched.\n");
         let looks = [
             ("Its JavaScript", "web_page_js_analyze", json!({"load_source_maps": true})),
@@ -276,18 +298,18 @@ impl Worker {
     /// page, then links from those pages while there's room), each captured into
     /// capture/routes/<name>/ and listed in capture/routes.json. A page that can't be captured is
     /// left out; it never stops the study.
-    fn capture_routes(&mut self, ws: &mut Workspace, start: &str, widths: &[u32]) -> Result<(), ToolError> {
+    fn capture_routes(&mut self, ws: &mut Workspace, start: &str, widths: &[u32], cdp_endpoint: Option<&str>) -> Result<(), ToolError> {
         let capture = ws.capture_dir();
         let read = |dir: &Path| std::fs::read(dir.join("capture.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
         let found = read(&capture).unwrap_or(Value::Null);
         let max = self.engine.session().settings.build.max_pages.min(kinds::website::MAX_ROUTES);
         let picked = kinds::website::pick_routes(&found, start, max);
-        let mut kept = self.capture_pages(ws, &picked, widths)?;
+        let mut kept = self.capture_pages(ws, &picked, widths, cdp_endpoint)?;
         // One level deeper: pages linked from the ones just captured, while there's room.
         if kept.len() < max && !kept.is_empty() {
             let captures: Vec<Value> = kept.iter().filter_map(|r| read(&capture.join("routes").join(&r.slug))).collect();
             let deeper = kinds::website::pick_deeper_routes(&captures, start, &kept, max - kept.len());
-            kept.extend(self.capture_pages(ws, &deeper, widths)?);
+            kept.extend(self.capture_pages(ws, &deeper, widths, cdp_endpoint)?);
         }
         if !kept.is_empty() {
             let json = serde_json::to_vec_pretty(&kept).map_err(|e| ToolError::internal(e.to_string()))?;
@@ -297,7 +319,7 @@ impl Worker {
     }
 
     /// Capture each page into capture/routes/<slug>/; returns the ones that worked.
-    fn capture_pages(&mut self, ws: &mut Workspace, picked: &[kinds::website::Route], widths: &[u32]) -> Result<Vec<kinds::website::Route>, ToolError> {
+    fn capture_pages(&mut self, ws: &mut Workspace, picked: &[kinds::website::Route], widths: &[u32], cdp_endpoint: Option<&str>) -> Result<Vec<kinds::website::Route>, ToolError> {
         let capture = ws.capture_dir();
         let mut kept = Vec::new();
         if !picked.is_empty() {
@@ -307,7 +329,7 @@ impl Worker {
         for (i, r) in picked.iter().enumerate() {
             self.step(ws, Step::Study, Status::Inspecting, &format!("Photographing more pages ({} of {}): {}…", i + 1, picked.len(), r.path))?;
             let dir = capture.join("routes").join(&r.slug);
-            let got = self.call("web_site_open", json!({"url": r.url})).and_then(|_| {
+            let got = self.call("web_site_open", open_website_params(&r.url, cdp_endpoint)).and_then(|_| {
                 self.call(
                     "web_site_capture",
                     json!({"output_directory": dir.display().to_string(), "include_html": false, "widths": widths, "noise_pass": true}),
@@ -369,6 +391,13 @@ impl Worker {
     }
 }
 
+fn open_website_params(url: &str, cdp_endpoint: Option<&str>) -> Value {
+    match cdp_endpoint {
+        Some(ep) => json!({"url": url, "cdp_endpoint": ep}),
+        None => json!({"url": url}),
+    }
+}
+
 /// Deep mode's notes on how a website works, in capture/.
 pub(super) const HOW_IT_WORKS: &str = "how-it-works.md";
 /// The start page's traffic as a HAR recording, so `web_standin_build` can replay its answers.
@@ -419,5 +448,95 @@ pub(super) fn describe(out: &ToolOutput) -> String {
             format!("{}\n\nEvidence {}.\n\n```json\n{}\n```\n", e.summary, e.id, body.chars().take(20_000).collect::<String>())
         }
         ToolOutput::Value(v) => format!("```json\n{}\n```\n", serde_json::to_string_pretty(v).unwrap_or_default().chars().take(20_000).collect::<String>()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn study_receives_selected_browser_endpoint() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hit = Arc::new(AtomicBool::new(false));
+        let hit_server = hit.clone();
+        listener.set_nonblocking(true).unwrap();
+        let stop_server = Arc::new(AtomicBool::new(false));
+        let stop_flag = stop_server.clone();
+        let handle = std::thread::spawn(move || {
+            while !stop_flag.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        hit_server.store(true, Ordering::SeqCst);
+                        let mut buf = [0u8; 512];
+                        let _ = stream.read(&mut buf);
+                        let _ = stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let d = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::create(
+            d.path(),
+            "web",
+            "Recreate this site",
+            TargetRef::Website { url: "https://example.com".into() },
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut session = craft_anything_engine::testing::session();
+        session.settings.engines.tools.chromium = Some(std::env::current_exe().unwrap());
+        let mut w = Worker {
+            wake: Default::default(),
+            engine: Arc::new(Engine::new(session)),
+            tx,
+            stop: CancelToken::default(),
+            preview: Arc::default(),
+            seen: HashSet::new(),
+            inbox: Inbox::new(ws.inbox_dir()),
+            editor: None,
+            notes: Arc::default(),
+            feed: Arc::new(Mutex::new(feed::FeedLog::open(&ws))),
+            keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
+            kept_checks: Mutex::default(),
+            long_step: Default::default(),
+            starting_project: Mutex::default(),
+            turn_billing: crate::Billing::OwnServer,
+            turn_unknown_cost: None,
+            assets: false,
+            usage: None,
+            self_check: None,
+            reset_progress_after_notes: false,
+            taken_in_turn: Vec::new(),
+        };
+        let registry = KindRegistry::built_in();
+        let kind = registry.detect("Recreate this site", &ws.manifest.target, "HTML + CSS + JS").unwrap();
+        let endpoint = format!("http://127.0.0.1:{port}");
+        let _ = w.study_with_browser(&mut ws, kind.as_ref(), false, Some(&endpoint));
+        stop_server.store(true, Ordering::SeqCst);
+        let _ = handle.join();
+
+        let steps: Vec<String> = rx
+            .try_iter()
+            .filter_map(|ev| match ev {
+                RunEvent::Step { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(hit.load(Ordering::SeqCst), "Study must pass cdp_endpoint to web_site_open (steps: {steps:?})");
+        assert!(
+            steps.iter().any(|s| s.contains("your browser")),
+            "Study step must say it is opening in the person's browser (steps: {steps:?})"
+        );
     }
 }
