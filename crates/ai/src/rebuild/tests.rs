@@ -3777,9 +3777,9 @@ fn a_key_removed_through_a_run_stops_being_spent_by_every_run_and_the_app() {
         w.attach(&ws).unwrap();
         (ws, w)
     };
-    let ((_, mut a), (ws_b, mut b)) = (worker("a"), worker("b"));
+    let ((_, mut a), (_, mut b)) = (worker("a"), worker("b"));
     let shown = app.session();
-    assert_eq!(shown.project.as_ref().unwrap().root, ws_b.investigation_dir(), "the app still shows the project");
+    assert!(shown.project.is_none(), "attaching runs keeps the app session's open project untouched");
     // A run in the app's session beside them would post its questions to their inbox (#943 review).
     assert!(shown.ext.get::<InboxDir>().is_none(), "their inbox stays theirs");
     drop(shown);
@@ -6058,14 +6058,18 @@ fn build_detach_and_api_chat_keep_build_investigations_isolated() {
         panic!("agent turn timed out without TurnDone: {events:?}");
     };
 
-    // 1. A `for_a_run` build attaches A to both its own run engine and the app's shared session.
-    //    Even while the build is running, starting an API "Just look inside" chat on the app
+    // 1. A `for_a_run` build attaches A only to its own run engine, leaving the app's session
+    //    untouched. Even if A's investigation is also open in the app's shared session while the
+    //    build is running, starting an API "Just look inside" chat on the app
     //    (`detach_workspace_investigation: true`) detaches A from the app session before
     //    journaling user_message, while the run engine keeps writing into A uninterrupted.
     {
         let mut worker_a = check_worker(&ws_a, false);
         worker_a.engine = app.for_a_run(craft_anything_engine::testing::session);
         worker_a.attach(&ws_a).unwrap();
+        assert!(app.session().project.is_none(), "for_a_run build attach leaves app session untouched");
+        let project_a = Project::open(&ws_a.investigation_dir()).unwrap();
+        app.session().open_project(project_a).unwrap();
         assert_eq!(app.session().project.as_ref().map(|p| p.root.clone()), Some(ws_a.investigation_dir()));
 
         run_turn(&app, true, "Question during build A");
@@ -6086,14 +6090,16 @@ fn build_detach_and_api_chat_keep_build_investigations_isolated() {
         );
     }
 
-    // 2. After a `for_a_run` build ends (its run engine is dropped) leaving A attached in the
-    //    app's shared session, starting an API or AgentCli "Just look inside" chat on the app
-    //    detaches A instead of writing into A's investigation.
+    // 2. When A's investigation was left open in the app's shared session after a build,
+    //    starting an API or AgentCli "Just look inside" chat on the app detaches A instead of
+    //    writing into A's investigation.
     {
         let mut worker_a = check_worker(&ws_a, false);
         worker_a.engine = app.for_a_run(craft_anything_engine::testing::session);
         worker_a.attach(&ws_a).unwrap();
     }
+    let project_a = Project::open(&ws_a.investigation_dir()).unwrap();
+    app.session().open_project(project_a.clone()).unwrap();
     assert_eq!(app.session().project.as_ref().map(|p| p.root.clone()), Some(ws_a.investigation_dir()));
     run_turn(&app, true, "Unrelated Just look inside question");
     assert!(app.session().project.is_none(), "post-build API Just look inside chat detached A");
@@ -6102,13 +6108,9 @@ fn build_detach_and_api_chat_keep_build_investigations_isolated() {
         "post-build Just look inside user_message must not leak into build A's journal"
     );
 
-    // Re-attach A via a finished `for_a_run` build and verify `AiHub::start_detached` creates a
+    // Re-open A in the app session and verify `AiHub::start_detached` creates a
     // fresh `investigations/session-*.cany` store for an AgentCli chat.
-    {
-        let mut worker_a = check_worker(&ws_a, false);
-        worker_a.engine = app.for_a_run(craft_anything_engine::testing::session);
-        worker_a.attach(&ws_a).unwrap();
-    }
+    app.session().open_project(project_a).unwrap();
     let hub = crate::AiHub::with_stores(app.clone(), cfg_dir.join("config.toml"), crate::KeyStore::file_only(cfg_dir.join("keys.toml")));
     hub.add_backend(
         crate::BackendConfig { name: "MissingCli".into(), kind: BackendKind::AgentCli, model: "copilot".into(), base_url: None, ssh_host: None, enabled: true },
@@ -6366,4 +6368,65 @@ fn build_budget_stops_and_asks_on_unknown_cost_or_no_use_key_turn() {
     }));
     let err = worker.check_build_budget(&mut ws, "claude-opus-5-5", true).unwrap_err();
     assert_eq!(err.code, ErrorCode::OverLimit);
+}
+
+#[test]
+fn starting_build_preserves_open_project_or_warns() {
+    use craft_anything_engine::project::{Project, Purpose};
+    use craft_anything_engine::target::Target;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = Engine::shared(craft_anything_engine::testing::session(), Vec::new());
+
+    // Open project A with a target in the app's session.
+    let project_a = Project::create(&dir.path().join("a.cany"), "A", Purpose::Education).unwrap();
+    let project_a_root = project_a.root.clone();
+    let target_id = {
+        let mut session = app.session();
+        session.open_project(project_a).unwrap();
+        session.add_target(Target::from_bytes(dir.path().join("target_a.bin"), "target_a.bin".into(), b"\x7fELF\x02\x01".to_vec()));
+        assert_eq!(session.targets().count(), 1, "target A is open before any build starts");
+        session.active_id().expect("target A is active").to_string()
+    };
+
+    // (a) Starting build B with a for_a_run engine preserves target A intact in the app's session.
+    let ws_b = Workspace::create(&dir.path().join("builds"), "BuildB", "Build B", TargetRef::None).unwrap();
+    let mut worker_b = check_worker(&ws_b, false);
+    worker_b.engine = app.for_a_run(craft_anything_engine::testing::session);
+    worker_b.attach(&ws_b).unwrap();
+
+    {
+        let session = app.session();
+        assert_eq!(session.project.as_ref().map(|p| p.root.clone()), Some(project_a_root.clone()), "app session keeps project A open");
+        assert_eq!(session.targets().count(), 1, "app session keeps target A open");
+        assert_eq!(session.active_id(), Some(&target_id), "app session keeps target A active");
+    }
+    assert_eq!(
+        worker_b.engine.session().project.as_ref().map(|p| p.root.clone()),
+        Some(ws_b.investigation_dir()),
+        "build B's own session has build B's investigation open"
+    );
+
+    // (b) Starting build C concurrently keeps B, C, and A isolated from each other.
+    let ws_c = Workspace::create(&dir.path().join("builds"), "BuildC", "Build C", TargetRef::None).unwrap();
+    let mut worker_c = check_worker(&ws_c, false);
+    worker_c.engine = app.for_a_run(craft_anything_engine::testing::session);
+    worker_c.attach(&ws_c).unwrap();
+
+    {
+        let session = app.session();
+        assert_eq!(session.project.as_ref().map(|p| p.root.clone()), Some(project_a_root), "app session still keeps project A open");
+        assert_eq!(session.targets().count(), 1, "app session still keeps target A open");
+        assert_eq!(session.active_id(), Some(&target_id), "app session still keeps target A active");
+    }
+    assert_eq!(
+        worker_b.engine.session().project.as_ref().map(|p| p.root.clone()),
+        Some(ws_b.investigation_dir()),
+        "build B's session remains isolated to build B"
+    );
+    assert_eq!(
+        worker_c.engine.session().project.as_ref().map(|p| p.root.clone()),
+        Some(ws_c.investigation_dir()),
+        "build C's session remains isolated to build C"
+    );
 }

@@ -877,21 +877,21 @@ impl Worker {
             || craft_anything_engines::assets::AssetProviders::built_in().ids().into_iter().any(|id| keys.get(id).is_some());
     }
 
-    /// The engine whose session the app shows: the app's, beside a run with an engine of its own.
-    fn shown(&self) -> Arc<Engine> {
-        self.engine.app().unwrap_or_else(|| self.engine.clone())
+    /// Refresh `ws`'s investigation in `app`'s session only if `app` already has it open.
+    fn refresh_app_if_open(&self, ws: &Workspace) {
+        if let Some(app) = self.engine.app()
+            && let Some(mut app_session) = app.try_session()
+        {
+            refresh_investigation(&mut app_session, ws);
+        }
     }
 
-    /// Point the engine at this workspace: its investigation project and inbox. A run with an
-    /// engine of its own opens the project in the app's session too, for what the app shows, as
-    /// a run in that session does. Not its inbox: none of this run's tools ask there, and a run
-    /// working in the app's session beside it would post its questions to this project (#943).
+    /// Point this run's own engine at this workspace: its investigation project and inbox.
+    /// Never opens the project in `app.session()`, so starting a build preserves whatever target
+    /// or project the person has open and keeps parallel builds isolated (#943, R2.9).
     fn attach(&self, ws: &Workspace) -> Result<(), ToolError> {
         let dir = ws.investigation_dir();
         let project = Project::open(&dir).or_else(|_| Project::create(&dir, &ws.manifest.name, Purpose::default()))?;
-        if let Some(app) = self.engine.app() {
-            app.session().open_project(project.clone())?;
-        }
         let mut s = self.engine.session();
         s.open_project(project)?;
         s.ext.insert(Arc::new(InboxDir(ws.inbox_dir())));
@@ -1796,7 +1796,8 @@ impl Worker {
                 long.observe(&e, Instant::now(), &roots);
                 refresh |= matches!(e, AgentEvent::ToolFinished { .. });
                 if matches!(e, AgentEvent::TurnDone { .. }) {
-                    refresh_investigation(&mut self.shown().session(), ws);
+                    refresh_investigation(&mut self.engine.session(), ws);
+                    self.refresh_app_if_open(ws);
                     refresh = false;
                 }
                 match &e {
@@ -1847,8 +1848,9 @@ impl Worker {
                     return Ok(reply);
                 }
             }
-            if refresh && let Some(mut session) = self.shown().try_session() {
+            if refresh && let Some(mut session) = self.engine.try_session() {
                 refresh_investigation(&mut session, ws);
+                self.refresh_app_if_open(ws);
                 refresh = false;
             }
             if !self.stop.is_cancelled() {
@@ -1867,8 +1869,9 @@ impl Worker {
                 if refresh {
                     let until = Instant::now() + LEAVING_REFRESH_WAIT;
                     loop {
-                        if let Some(mut session) = self.shown().try_session() {
+                        if let Some(mut session) = self.engine.try_session() {
                             refresh_investigation(&mut session, ws);
+                            self.refresh_app_if_open(ws);
                             break;
                         }
                         if Instant::now() >= until {
