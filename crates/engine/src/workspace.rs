@@ -32,6 +32,47 @@ use std::sync::PoisonError;
 pub mod progress;
 
 pub const MANIFEST: &str = "craft.json";
+/// Project-wide lock serializing every read-modify-write of `craft.json` across processes.
+pub const MANIFEST_LOCK: &str = "inbox/craft.lock";
+const MANIFEST_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const MANIFEST_LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(5);
+
+fn lock_manifest(root: &Path) -> Result<std::fs::File, ToolError> {
+    let inbox = root.join("inbox");
+    let mut directory = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        directory.mode(0o700);
+    }
+    // Create only `inbox`, never `root`: a missing project root must remain missing, and a linked
+    // `inbox` must not be followed.
+    match directory.create(&inbox) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(ToolError::io(inbox.display(), error)),
+    }
+    let metadata = std::fs::symlink_metadata(&inbox).map_err(|error| ToolError::io(inbox.display(), error))?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(ToolError::invalid("This project's inbox isn't a regular directory. The project file was not saved."));
+    }
+    let path = root.join(MANIFEST_LOCK);
+    let file = craft_anything_platform::fs::open_lock_file(&path, true)?;
+    let started = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < MANIFEST_LOCK_WAIT => {
+                std::thread::sleep(MANIFEST_LOCK_POLL);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(ToolError::new(ErrorCode::TimedOut, "Another writer is saving this project.")
+                    .with_remediation("Retry after that save finishes."));
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(ToolError::io(path.display(), error)),
+        }
+    }
+}
 
 /// Folders a copy of a project leaves out: what a build makes again, which can be gigabytes.
 const REBUILT: &[&str] = &["node_modules", "target", ".godot", "Library", "Temp", ".venv", "__pycache__", ".next", ".turbo"];
@@ -1239,22 +1280,27 @@ impl Workspace {
     /// they are on disk, so a writer holding an older copy (a run that started before the person
     /// raised the budget) can't undo their change.
     pub fn save(&self) -> Result<(), ToolError> {
+        let _lock = lock_manifest(&self.root)?;
         let mut m = self.manifest.clone();
         if let Ok(disk) = Workspace::open(&self.root) {
             m.take_person_fields(&disk.manifest);
         }
-        self.write_manifest(&m)
+        self.write_manifest_locked(&m)
     }
 
     /// Change the fields the person owns (the asset budget, whether assets are generated, the
     /// actions always allowed): start from what's on disk, apply `f` and save. This is the only
     /// way they change.
     pub fn set_person(&mut self, f: impl FnOnce(&mut Manifest)) -> Result<(), ToolError> {
-        if let Ok(disk) = Workspace::open(&self.root) {
-            self.manifest.take_person_fields(&disk.manifest);
-        }
-        f(&mut self.manifest);
-        self.write_manifest(&self.manifest)
+        let _lock = lock_manifest(&self.root)?;
+        let mut next = match Workspace::open(&self.root) {
+            Ok(disk) => disk.manifest,
+            Err(_) => self.manifest.clone(),
+        };
+        f(&mut next);
+        self.write_manifest_locked(&next)?;
+        self.manifest.take_person_fields(&next);
+        Ok(())
     }
 
     /// As [`Workspace::set_person`], but `f` sees the person's fields as saved now and may refuse
@@ -1262,13 +1308,15 @@ impl Workspace {
     /// earlier read: the person may have saved since. A project file that can't be read now is an
     /// error here, so `f` never decides on this copy's older values.
     pub fn try_set_person(&mut self, f: impl FnOnce(&mut Manifest) -> Result<(), ToolError>) -> Result<(), ToolError> {
-        let disk = Workspace::open(&self.root)?;
-        self.manifest.take_person_fields(&disk.manifest);
-        f(&mut self.manifest)?;
-        self.write_manifest(&self.manifest)
+        let _lock = lock_manifest(&self.root)?;
+        let mut next = Workspace::open(&self.root)?.manifest;
+        f(&mut next)?;
+        self.write_manifest_locked(&next)?;
+        self.manifest.take_person_fields(&next);
+        Ok(())
     }
 
-    fn write_manifest(&self, m: &Manifest) -> Result<(), ToolError> {
+    fn write_manifest_locked(&self, m: &Manifest) -> Result<(), ToolError> {
         let newer = self.manifest.version.max(self.version_on_disk());
         if newer > MANIFEST_VERSION {
             return Err(ToolError::unsupported(format!(
@@ -3186,5 +3234,111 @@ mod tests {
     fn normalized_resolves_dot_and_parent_components() {
         let root = std::env::current_dir().unwrap();
         assert_eq!(normalized(&root.join("a/../b/./c")), root.join("b/c"));
+    }
+
+    #[test]
+    fn concurrent_manifest_writers_preserve_person_changes_and_lower_budget() {
+        const CHILD_ENV: &str = "CRAFT_MANIFEST_RACE_CHILD";
+        const ROOT_ENV: &str = "CRAFT_MANIFEST_RACE_ROOT";
+        const READY_ENV: &str = "CRAFT_MANIFEST_RACE_READY";
+
+        if let Ok(mode) = std::env::var(CHILD_ENV) {
+            let root = PathBuf::from(std::env::var_os(ROOT_ENV).unwrap());
+            let ready = PathBuf::from(std::env::var_os(READY_ENV).unwrap());
+            let mut ws = Workspace::open(&root).unwrap();
+            std::fs::write(&ready, b"ready").unwrap();
+            match mode.as_str() {
+                "person_lower_budget" => {
+                    ws.set_person(|m| {
+                        m.asset_budget_usd = 2.0;
+                        m.generate_assets = true;
+                    })
+                    .unwrap();
+                }
+                "agent_higher_budget" => {
+                    let result = ws.try_set_person(|m| {
+                        if 5.0 > m.asset_budget_usd {
+                            return Err(ToolError::invalid("agent cannot raise the asset budget"));
+                        }
+                        m.asset_budget_usd = 5.0;
+                        Ok(())
+                    });
+                    assert!(result.is_err(), "agent must see the lower budget 2.0 and refuse 5.0");
+                }
+                other => panic!("unexpected child mode: {other}"),
+            }
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::create(dir.path(), "race", "Test manifest lock", TargetRef::None).unwrap();
+        ws.set_person(|m| {
+            m.asset_budget_usd = 10.0;
+            m.generate_assets = false;
+        })
+        .unwrap();
+
+        // 1. Agent is mid-transaction in `try_set_person` (lowering 10.0 -> 5.0) while another
+        //    process saves a still-lower person budget (2.0) and enables `generate_assets`.
+        //    With one project file lock across read-modify-write, the person's 2.0 and
+        //    `generate_assets = true` are preserved instead of being overwritten by 5.0.
+        let ready_1 = dir.path().join("ready-1");
+        let mut child_1: Option<std::process::Child> = None;
+        let mut agent = Workspace::open(&ws.root).unwrap();
+        agent
+            .try_set_person(|m| {
+                assert_eq!(m.asset_budget_usd, 10.0);
+                let child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "workspace::tests::concurrent_manifest_writers_preserve_person_changes_and_lower_budget"])
+                    .env(CHILD_ENV, "person_lower_budget")
+                    .env(ROOT_ENV, &ws.root)
+                    .env(READY_ENV, &ready_1)
+                    .spawn()
+                    .unwrap();
+                child_1 = Some(child);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !ready_1.exists() {
+                    assert!(std::time::Instant::now() < deadline, "child 1 did not signal ready");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                // Give an unlocked child ample time to finish its read-modify-write before we write.
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                m.asset_budget_usd = 5.0;
+                Ok(())
+            })
+            .unwrap();
+        assert!(child_1.unwrap().wait().unwrap().success());
+        let after_1 = Workspace::open(&ws.root).unwrap().manifest;
+        assert_eq!(after_1.asset_budget_usd, 2.0, "lower person budget must not be replaced by agent's 5.0");
+        assert!(after_1.generate_assets, "person's generate_assets change must be preserved");
+
+        // 2. Person is mid-transaction in `try_set_person` (setting 2.0) while another process
+        //    (agent) tries to set 5.0. The agent must wait for the lock, read 2.0, and refuse 5.0.
+        let ready_2 = dir.path().join("ready-2");
+        let mut child_2: Option<std::process::Child> = None;
+        let mut person = Workspace::open(&ws.root).unwrap();
+        person
+            .try_set_person(|m| {
+                let child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "workspace::tests::concurrent_manifest_writers_preserve_person_changes_and_lower_budget"])
+                    .env(CHILD_ENV, "agent_higher_budget")
+                    .env(ROOT_ENV, &ws.root)
+                    .env(READY_ENV, &ready_2)
+                    .spawn()
+                    .unwrap();
+                child_2 = Some(child);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !ready_2.exists() {
+                    assert!(std::time::Instant::now() < deadline, "child 2 did not signal ready");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                m.asset_budget_usd = 2.0;
+                Ok(())
+            })
+            .unwrap();
+        assert!(child_2.unwrap().wait().unwrap().success());
+        let after_2 = Workspace::open(&ws.root).unwrap().manifest;
+        assert_eq!(after_2.asset_budget_usd, 2.0);
     }
 }
