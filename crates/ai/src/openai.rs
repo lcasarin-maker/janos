@@ -454,6 +454,107 @@ impl ChatModel for OpenAi {
         let count = Count::of(&self.backend, &self.model, &tag);
         crate::window::read_from_server(&server, &self.headers(), self.on_this_network, count)
     }
+
+    fn sees_pictures(&self, tag: &Tag) -> Option<bool> {
+        if self.on_this_network {
+            let server = crate::window::Server { base: &self.base_url, model: &self.model };
+            let headers = self.headers();
+            let fetch = HttpVisionFetch {
+                agent: http::quick_agent(VISION_ASK_TIMEOUT),
+                label: &self.label,
+                headers: &headers,
+                count: Count::of(&self.backend, &self.model, tag),
+                seen: std::cell::RefCell::new(BTreeMap::new()),
+            };
+            return probe_vision(&server, &fetch, true);
+        }
+        if self.openrouter || self.base_url == OPENAI_BASE || self.base_url == GEMINI_BASE {
+            return Some(true);
+        }
+        None
+    }
+}
+
+const VISION_ASK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+trait VisionFetch: crate::window::Fetch {
+    fn post(&self, url: &str, body: &Value) -> Option<Value>;
+}
+
+struct HttpVisionFetch<'a> {
+    agent: ureq::Agent,
+    label: &'a str,
+    headers: &'a [(&'static str, String)],
+    count: Option<Count<'a>>,
+    seen: std::cell::RefCell<BTreeMap<String, Option<Value>>>,
+}
+
+impl crate::window::Fetch for HttpVisionFetch<'_> {
+    fn get(&self, url: &str) -> Option<Value> {
+        if let Some(v) = self.seen.borrow().get(url) {
+            return v.clone();
+        }
+        let deadline = std::time::Instant::now() + VISION_ASK_TIMEOUT;
+        let v = http::get_json(&self.agent, self.label, url, self.headers, deadline, self.count).ok();
+        self.seen.borrow_mut().insert(url.to_string(), v.clone());
+        v
+    }
+}
+
+impl VisionFetch for HttpVisionFetch<'_> {
+    fn post(&self, url: &str, body: &Value) -> Option<Value> {
+        let (reader, call) = http::post_json(&self.agent, self.label, url, self.headers, body, self.count).ok()?;
+        let parsed: Option<Value> = serde_json::from_reader(reader).ok();
+        call.finish(&Ok(()));
+        parsed
+    }
+}
+
+fn query_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn props_vision(props: &Value) -> Option<bool> {
+    let modalities = props.get("modalities")?;
+    if let Some(obj) = modalities.as_object() {
+        return obj.get("vision").and_then(Value::as_bool);
+    }
+    if let Some(arr) = modalities.as_array() {
+        return Some(arr.iter().any(|v| v.as_str() == Some("vision")));
+    }
+    None
+}
+
+fn ollama_vision(show: &Value) -> Option<bool> {
+    let caps = show.get("capabilities")?.as_array()?;
+    Some(caps.iter().any(|v| v.as_str() == Some("vision")))
+}
+
+fn probe_vision(server: &crate::window::Server<'_>, fetch: &dyn VisionFetch, on_this_network: bool) -> Option<bool> {
+    if !on_this_network || crate::window::would_start_it(server, fetch) {
+        return None;
+    }
+    if let Some(id) = crate::window::loaded_swap_model(server, fetch)
+        && let Some(props) = fetch.get(&format!("{}/upstream/{id}/props", server.root()))
+        && let Some(vision) = props_vision(&props)
+    {
+        return Some(vision);
+    }
+    if let Some(props) = fetch.get(&format!("{}/props?model={}&autoload=false", server.root(), query_text(server.model)))
+        && let Some(vision) = props_vision(&props)
+    {
+        return Some(vision);
+    }
+    let show = fetch.post(&format!("{}/api/show", server.root()), &json!({"model": server.model}))?;
+    ollama_vision(&show)
 }
 
 impl OpenAi {
@@ -1748,5 +1849,81 @@ mod tests {
         assert_eq!(m.len(), 3, "system + 2 separate user messages expected: {m:?}");
         assert_eq!(m[1]["content"], "First instruction");
         assert_eq!(m[2]["content"], "Second instruction");
+    }
+
+    struct CannedVision {
+        gets: BTreeMap<String, Value>,
+        posts: BTreeMap<String, Value>,
+        asked: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl CannedVision {
+        fn new(gets: &[(&str, Value)], posts: &[(&str, Value)]) -> Self {
+            Self {
+                gets: gets.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+                posts: posts.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+                asked: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl crate::window::Fetch for CannedVision {
+        fn get(&self, url: &str) -> Option<Value> {
+            self.asked.borrow_mut().push(format!("GET {url}"));
+            self.gets.get(url).cloned()
+        }
+    }
+
+    impl VisionFetch for CannedVision {
+        fn post(&self, url: &str, _body: &Value) -> Option<Value> {
+            self.asked.borrow_mut().push(format!("POST {url}"));
+            self.posts.get(url).cloned()
+        }
+    }
+
+    #[test]
+    fn probes_llamacpp_props_modalities_for_vision() {
+        let f_yes = CannedVision::new(&[("http://h:8080/props?model=vl&autoload=false", json!({"modalities": {"vision": true, "audio": false}}))], &[]);
+        assert_eq!(probe_vision(&crate::window::Server { base: "http://h:8080/v1", model: "vl" }, &f_yes, true), Some(true));
+
+        let f_no = CannedVision::new(&[("http://h:8080/props?model=txt&autoload=false", json!({"modalities": {"vision": false}}))], &[]);
+        assert_eq!(probe_vision(&crate::window::Server { base: "http://h:8080/v1", model: "txt" }, &f_no, true), Some(false));
+    }
+
+    #[test]
+    fn probes_llama_swap_upstream_props_and_skips_unloaded() {
+        let loaded = CannedVision::new(
+            &[
+                ("http://h/v1/models", json!({"data": [{"id": "alias", "status": {"value": "loaded"}, "meta": {"llamaswap": {"modelID": "alias"}}}]})),
+                ("http://h/upstream/alias/props", json!({"modalities": {"vision": true}})),
+            ],
+            &[],
+        );
+        assert_eq!(probe_vision(&crate::window::Server { base: "http://h/v1", model: "alias" }, &loaded, true), Some(true));
+
+        let unloaded = CannedVision::new(
+            &[("http://h/v1/models", json!({"data": [{"id": "alias", "status": {"value": "unloaded"}, "meta": {"llamaswap": {"modelID": "alias"}}}]}))],
+            &[],
+        );
+        assert_eq!(probe_vision(&crate::window::Server { base: "http://h/v1", model: "alias" }, &unloaded, true), None);
+        assert!(!unloaded.asked.borrow().iter().any(|u| u.contains("/props")), "must not probe unloaded llama-swap model: {:?}", *unloaded.asked.borrow());
+    }
+
+    #[test]
+    fn probes_ollama_show_capabilities_for_vision() {
+        let f_yes = CannedVision::new(&[], &[("http://127.0.0.1:11434/api/show", json!({"capabilities": ["completion", "vision", "tools"]}))]);
+        assert_eq!(probe_vision(&crate::window::Server { base: "http://127.0.0.1:11434/v1", model: "qwen3-vl" }, &f_yes, true), Some(true));
+
+        let f_no = CannedVision::new(&[], &[("http://127.0.0.1:11434/api/show", json!({"capabilities": ["completion", "tools"]}))]);
+        assert_eq!(probe_vision(&crate::window::Server { base: "http://127.0.0.1:11434/v1", model: "qwen3" }, &f_no, true), Some(false));
+    }
+
+    #[test]
+    fn cloud_providers_see_pictures_without_probing_while_unknown_remote_stays_none() {
+        let tag = Tag::default();
+        assert_eq!(OpenAi::official(None, "k".into(), "gpt-5").sees_pictures(&tag), Some(true));
+        assert_eq!(OpenAi::openrouter(None, "k".into(), "m").sees_pictures(&tag), Some(true));
+        assert_eq!(OpenAi::gemini(None, "k".into(), "g").sees_pictures(&tag), Some(true));
+        assert_eq!(OpenAi::compatible("Remote", "https://api.example.com/v1", None, "m").sees_pictures(&tag), None);
     }
 }

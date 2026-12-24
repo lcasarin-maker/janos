@@ -314,6 +314,8 @@ pub struct LoopConfig {
     pub detach_workspace_investigation: bool,
     /// Request records go to this project instead of the host's.
     pub project: Option<std::path::PathBuf>,
+    /// Whether this AI's model sees pictures (`auto`, `yes`, or `no`).
+    pub vision: crate::config::Vision,
 }
 
 impl Default for LoopConfig {
@@ -330,6 +332,7 @@ impl Default for LoopConfig {
             notes: None,
             detach_workspace_investigation: false,
             project: None,
+            vision: crate::config::Vision::Auto,
         }
     }
 }
@@ -527,24 +530,32 @@ impl AgentLoop {
 
     /// Handle one user message to completion.
     pub fn handle(&mut self, text: &str) {
-        self.handle_turn(Some(text));
+        self.handle_turn(Some((text, &[])));
     }
 
     /// A retry has no new user message: keep completed tool calls and their results, then
     /// continue the failed model request using the same history.
-    fn handle_turn(&mut self, text: Option<&str>) {
+    fn handle_turn(&mut self, msg: Option<(&str, &[Block])>) {
         self.stop.reset();
-        self.resend = text.is_none();
+        self.resend = msg.is_none();
         let cancel = CancelToken::default();
         *self.cancel.lock().unwrap_or_else(PoisonError::into_inner) = cancel.clone();
         if self.cfg.detach_workspace_investigation {
             self.host.detach_workspace_investigation();
         }
-        if let Some(text) = text {
+        if let Some((text, pictures)) = msg {
             self.host.journal("user_message", json!({"text": crate::journal_text(text)}));
-        }
-        if let Some(text) = text {
-            context::push_user_text(&mut self.history, text);
+            if pictures.is_empty() {
+                context::push_user_text(&mut self.history, text);
+            } else {
+                let mut blocks = Vec::with_capacity(1 + pictures.len());
+                blocks.push(Block::Text { text: text.into() });
+                blocks.extend(pictures.iter().cloned());
+                match self.history.last_mut() {
+                    Some(m) if m.role == Speaker::User => m.blocks.extend(blocks),
+                    _ => self.history.push(Msg { role: Speaker::User, blocks }),
+                }
+            }
         }
         let max_turns = self.chain.get(self.current).map(|s| s.max_turns).unwrap_or(DEFAULT_MAX_TURNS).max(1);
         let mut msg_usage = Usage::default();
@@ -1137,7 +1148,7 @@ fn wait_answer(rx: &Receiver<Answer>, stop: &Stop) -> Option<Answer> {
 
 /// A conversation with an API backend: a worker thread runs [`AgentLoop`].
 pub struct ApiConversation {
-    to_worker: Sender<(Option<String>, Duration)>,
+    to_worker: Sender<(Option<(String, Vec<Block>)>, Duration)>,
     waited: Duration,
     events: Receiver<AgentEvent>,
     busy: Arc<AtomicBool>,
@@ -1146,6 +1157,7 @@ pub struct ApiConversation {
     waiters: Waiters,
     queued: Vec<AgentEvent>,
     resumed: bool,
+    sees_pictures: bool,
     failure: Arc<Mutex<Option<TurnFailure>>>,
     asked: Arc<Mutex<Asked>>,
 }
@@ -1160,8 +1172,16 @@ impl ApiConversation {
         if chain.is_empty() {
             return Err(ToolError::unavailable("No AI backend could be started.").with_remediation("Add one in Settings → AI."));
         }
+        let sees_pictures = match cfg.vision {
+            crate::config::Vision::Yes => true,
+            crate::config::Vision::No => false,
+            crate::config::Vision::Auto => chain
+                .first()
+                .and_then(|s| s.model.sees_pictures(&crate::requests::Tag::of(RequestType::ModelList)))
+                .unwrap_or(false),
+        };
         let (etx, erx) = std::sync::mpsc::channel();
-        let (wtx, wrx) = std::sync::mpsc::channel::<(Option<String>, Duration)>();
+        let (wtx, wrx) = std::sync::mpsc::channel::<(Option<(String, Vec<Block>)>, Duration)>();
         let asked: Arc<Mutex<Asked>> = Arc::default();
         let busy = Arc::new(AtomicBool::new(false));
         let stop = Stop::default();
@@ -1199,9 +1219,11 @@ impl ApiConversation {
         std::thread::Builder::new()
             .name("ai-agent".into())
             .spawn(move || {
-                while let Ok((text, held)) = wrx.recv() {
+                while let Ok((msg, held)) = wrx.recv() {
                     agent.held = held;
-                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| agent.handle_turn(text.as_deref())));
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        agent.handle_turn(msg.as_ref().map(|(text, pics)| (text.as_str(), pics.as_slice())))
+                    }));
                     if r.is_err() {
                         let _ = etx.send(AgentEvent::Error {
                             message: "The assistant hit a bug and stopped safely.".into(),
@@ -1213,7 +1235,7 @@ impl ApiConversation {
                 }
             })
             .map_err(|e| ToolError::internal(format!("couldn't start the AI worker: {e}")))?;
-        Ok(ApiConversation { waited: Duration::ZERO, to_worker: wtx, events: erx, busy, stop, cancel, waiters, queued: Vec::new(), resumed, failure, asked })
+        Ok(ApiConversation { waited: Duration::ZERO, to_worker: wtx, events: erx, busy, stop, cancel, waiters, queued: Vec::new(), resumed, sees_pictures, failure, asked })
     }
 
     /// It continues a conversation kept in its transcript file.
@@ -1221,10 +1243,15 @@ impl ApiConversation {
         self.resumed
     }
 
-    fn submit(&mut self, text: Option<String>) {
+    /// Whether the active model sees pictures.
+    pub fn sees_pictures(&self) -> bool {
+        self.sees_pictures
+    }
+
+    fn submit(&mut self, msg: Option<(String, Vec<Block>)>) {
         *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.busy.store(true, Ordering::SeqCst);
-        if self.to_worker.send((text, std::mem::take(&mut self.waited))).is_err() {
+        if self.to_worker.send((msg, std::mem::take(&mut self.waited))).is_err() {
             self.busy.store(false, Ordering::SeqCst);
             self.queued.push(AgentEvent::Error {
                 message: "The assistant isn't running any more.".into(),
@@ -1237,7 +1264,11 @@ impl ApiConversation {
 
 impl Conversation for ApiConversation {
     fn send(&mut self, text: &str) {
-        self.submit(Some(text.to_string()));
+        self.submit(Some((text.to_string(), Vec::new())));
+    }
+
+    fn send_with_pictures(&mut self, text: &str, pictures: &[Block]) {
+        self.submit(Some((text.to_string(), pictures.to_vec())));
     }
 
     fn retry(&mut self, _text: &str) {

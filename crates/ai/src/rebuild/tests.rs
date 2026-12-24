@@ -6481,3 +6481,131 @@ fn run_usage_survives_restart_and_exposes_total() {
     assert_eq!(status["run_usage"]["cost_unknown"], true, "{status}");
     assert!(status["run_usage"]["cost_usd"].is_null(), "{status}");
 }
+
+#[test]
+fn vision_capable_builder_receives_check_and_user_pictures() {
+    use crate::agent::tests::{Scripted, turn};
+    use crate::agent::{ApiConversation, EngineHost, LoopConfig, ModelSlot};
+    use crate::model::{Block, Speaker, StopReason};
+
+    const PNG: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15,
+        0xC4, 0x89, 0, 0, 0, 0x0A, b'I', b'D', b'A', b'T', 0x78, 0x9C, 0x63, 0, 1, 0, 0, 5, 0, 1, 0x0D, 0x0A, 0x2D, 0xB4, 0, 0, 0, 0, b'I', b'E',
+        b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    struct ShotCheck;
+    impl Check for ShotCheck {
+        fn id(&self) -> &'static str {
+            "app-screenshot"
+        }
+        fn run(&self, cx: &mut CheckCx) -> Result<CheckResult, ToolError> {
+            let rel = PathBuf::from(format!("checks/round-{}/screenshot.png", cx.round));
+            let abs = cx.ws.root.join(&rel);
+            std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+            std::fs::write(&abs, PNG).unwrap();
+            let sim = if cx.round == 1 { 50.0 } else { 95.0 };
+            Ok(CheckResult { artifacts: vec![rel], similarity: Some(sim), ..CheckResult::new(self.id(), cx.round, true, "Checked screenshot.") })
+        }
+    }
+
+    struct ShotKind;
+    impl TargetKind for ShotKind {
+        fn id(&self) -> &'static str {
+            "shot-kind"
+        }
+        fn words(&self) -> KindWords {
+            SlidesKind.words()
+        }
+        fn detect(&self, _: &DetectCx) -> Option<u32> {
+            Some(u32::MAX)
+        }
+        fn default_stack(&self, _: &DetectCx) -> &'static str {
+            "Anything"
+        }
+        fn goal(&self) -> &'static str {
+            "Build an app"
+        }
+        fn checks(&self, _: &Workspace) -> Vec<Box<dyn Check>> {
+            vec![Box::new(ShotCheck)]
+        }
+    }
+
+    let d = tempfile::tempdir().unwrap();
+    let user_src = d.path().join("user.png");
+    std::fs::write(&user_src, PNG).unwrap();
+    let proj = d.path().join("proj");
+    let mut ws = Workspace::create(&proj, "Shot", "Build an app", TargetRef::None).unwrap();
+    ws.manifest.stack = "Anything".into();
+    ws.save().unwrap();
+    ws.add_references(&[user_src]).unwrap();
+    let ref_pics = ws.references();
+
+    let mut worker = check_worker(&ws, false);
+    worker.attach(&ws).unwrap();
+    let seen: Arc<Mutex<Vec<Vec<crate::model::Msg>>>> = Arc::default();
+    let script = Scripted {
+        turns: std::collections::VecDeque::from([
+            turn(
+                vec![Block::ToolUse {
+                    id: "write".into(),
+                    name: "build_file_write".into(),
+                    input: serde_json::json!({"path": "app/README.md", "content": "# App\n"}),
+                }],
+                StopReason::ToolUse,
+            ),
+            turn(vec![Block::Text { text: "Built v1".into() }], StopReason::EndTurn),
+            turn(
+                vec![Block::ToolUse {
+                    id: "write-2".into(),
+                    name: "build_file_write".into(),
+                    input: serde_json::json!({"path": "app/README.md", "content": "# App v2\n"}),
+                }],
+                StopReason::ToolUse,
+            ),
+            turn(vec![Block::Text { text: "Fixed v2".into() }], StopReason::EndTurn),
+        ]),
+        seen: seen.clone(),
+    };
+    let slot =
+        ModelSlot { name: "Anthropic".into(), model: Box::new(script), local: false, effort: None, max_turns: 10, context_tokens: 0, tools: Default::default() };
+    let enabled = std::collections::BTreeSet::from([craft_anything_engine::Toolset::Core, craft_anything_engine::Toolset::Build]);
+    let api = ApiConversation::start_with(Arc::new(EngineHost(worker.engine.clone())), vec![slot], LoopConfig::default(), enabled).unwrap();
+    let entry = crate::BackendEntry {
+        config: crate::BackendConfig {
+            name: "Anthropic".into(),
+            kind: BackendKind::Anthropic,
+            model: "claude-opus-5-5".into(),
+            base_url: None,
+            ssh_host: None,
+            enabled: true,
+        },
+        options: Default::default(),
+    };
+    let mut kinds = KindRegistry::built_in();
+    kinds.register(Arc::new(ShotKind));
+    let opts = RunOptions {
+        message: Some("Make it match".into()),
+        shown_pictures: ref_pics,
+        kinds,
+        ..RunOptions::default()
+    };
+    worker.run(&mut ws, entry, Some(api), None, super::KeptHistory::default(), &opts).unwrap();
+
+    let requests = seen.lock().unwrap();
+    let first_user = requests.first().unwrap().iter().find(|m| m.role == Speaker::User).unwrap();
+    assert!(
+        first_user.blocks.iter().any(|b| matches!(b, Block::Image { name, data, .. } if name == "picture-1.png" && !data.is_empty())),
+        "first user message must attach picture-1.png: {:?}",
+        first_user.blocks
+    );
+    let last_req = requests.last().unwrap();
+    assert!(
+        last_req.iter().any(|m| {
+            m.role == Speaker::User
+                && m.blocks.iter().any(|b| matches!(b, Block::Image { name, data, .. } if name == "screenshot.png" && !data.is_empty()))
+        }),
+        "refinement user message must attach check screenshot.png: {:?}",
+        last_req
+    );
+}

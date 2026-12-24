@@ -323,6 +323,15 @@ impl CraftApp {
         })
     }
 
+    /// Whether future builders on this backend see pictures. Returns the job, so Settings can wait for it.
+    pub fn set_vision(&mut self, name: &str, vision: craft_anything_ai::Vision) -> u64 {
+        let (hub, name) = (self.hub.clone(), name.to_string());
+        self.jobs.spawn(tr("Change whether this AI sees pictures"), false, move |_| {
+            hub.set_vision(&name, vision).map_err(|e| e.message)?;
+            Ok(crate::backends(&hub))
+        })
+    }
+
     /// Connect what the Custom endpoint form holds: a server by its address (asked for its models
     /// first), or a named service with its key. Its key goes to the keychain; the form keeps what
     /// was typed until it's added, so a mistake can be fixed.

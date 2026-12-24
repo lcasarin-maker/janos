@@ -618,6 +618,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
     let mut chosen_effort = None;
     let mut save_request_rate = None;
     let mut chosen_tools = None;
+    let mut chosen_vision = None;
     let (mut pick_agent_model, mut chosen_agent_model, mut remote_program) = (None, None, None);
     let (mut tune_models, mut save_tuning) = (Vec::new(), None);
     // A saved API key being replaced or forgotten (the keychain work happens off this frame).
@@ -898,6 +899,35 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                         ui.label(RichText::new(auto).color(t.text_faint).size(theme::CAPTION));
                     });
                 });
+                let vision = app.backend_options.get(&b.name).and_then(|o| o.vision).unwrap_or_default();
+                let vision_auto = if craft_anything_ai::runs_here(b) {
+                    tr("Auto: asks the server (llama.cpp, Ollama) whether the model sees pictures.")
+                } else {
+                    tr("Auto: cloud models see pictures.")
+                };
+                let vision_job_id = egui::Id::new(("settings-vision-job", &b.name));
+                let pending_vision_job = ui.data(|data| data.get_temp::<u64>(vision_job_id));
+                let pending_vision = app.jobs.running().any(|job| Some(job.id) == pending_vision_job);
+                if !pending_vision && pending_vision_job.is_some() {
+                    ui.data_mut(|data| data.remove::<u64>(vision_job_id));
+                }
+                ui.add_enabled_ui(!pending_vision, |ui| {
+                    controls(ui, |ui| {
+                        let label = ui.label(tr("Sees pictures"));
+                        widgets::dropdown(("vision", &b.name))
+                            .selected_text(vision.as_str())
+                            .show_ui(ui, |ui| {
+                                for v in craft_anything_ai::Vision::ALL {
+                                    if widgets::menu_item(ui, v == vision, v.as_str()).clicked() && v != vision {
+                                        chosen_vision = Some((b.name.clone(), v, vision_job_id));
+                                    }
+                                }
+                            })
+                            .response
+                            .labelled_by(label.id);
+                        ui.label(RichText::new(vision_auto).color(t.text_faint).size(theme::CAPTION));
+                    });
+                });
                 let saved = app.backend_options.get(&b.name).and_then(|o| o.requests_per_minute).unwrap_or_default();
                 // Drafts and pending jobs belong to this backend, independently of the
                 // responsive parent UI or a new error's scroll-area identity.
@@ -1058,6 +1088,10 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
     }
     if let Some((name, list, id)) = chosen_tools {
         let job = app.set_tool_list(&name, list);
+        ui.data_mut(|data| data.insert_temp(id, job));
+    }
+    if let Some((name, vision, id)) = chosen_vision {
+        let job = app.set_vision(&name, vision);
         ui.data_mut(|data| data.insert_temp(id, job));
     }
     if let Some((name, key)) = save_key {
