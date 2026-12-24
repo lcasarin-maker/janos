@@ -1043,7 +1043,12 @@ impl CraftApp {
             }
             // The `ai` table belongs to the ai crate (it edits it in the session); keep its copy.
             self.settings.ai = s.settings.ai.clone();
-            s.settings = self.settings.clone();
+            if let Ok(merged) = self.settings.merge_onto(&s.settings) {
+                s.settings = merged.clone();
+                self.settings = merged;
+            } else {
+                s.settings = self.settings.clone();
+            }
             drop(s);
             self.settings_dirty = false;
             self.view_dirty = true;
@@ -1063,9 +1068,9 @@ impl CraftApp {
         self.saving = Some(self.jobs.spawn("Save settings", false, move |_| {
             // Keep the guard through the write so a model-selection save cannot be overtaken
             // by an older settings snapshot. This runs on the worker, never the UI thread.
-            let session = engine.session();
+            let mut session = engine.session();
             session.label("Save settings");
-            session.settings.save().map_err(|e| settings_ui::settings_not_saved(&e))?;
+            session.settings.save_merging().map_err(|e| settings_ui::settings_not_saved(&e))?;
             Ok(Done::Nothing)
         }));
     }
@@ -2020,6 +2025,12 @@ impl CraftApp {
         }
         if self.saving == Some(job) {
             self.saving = None;
+            if !self.settings_dirty
+                && self.save_due.is_none()
+                && let Some(s) = self.engine.try_session()
+            {
+                self.settings = s.settings.clone();
+            }
         }
         if self.creating == Some(job) {
             self.creating = None;
@@ -2880,8 +2891,12 @@ impl eframe::App for CraftApp {
                 session.label("Save settings on exit");
                 // AI changes belong to the session; keep the app's other pending edits.
                 self.settings.ai = session.settings.ai.clone();
-                session.settings = self.settings.clone();
-                session.settings.save().is_ok()
+                if let Ok(merged) = self.settings.merge_onto(&session.settings) {
+                    session.settings = merged;
+                } else {
+                    session.settings = self.settings.clone();
+                }
+                session.settings.save_merging().is_ok()
             } else {
                 false
             };

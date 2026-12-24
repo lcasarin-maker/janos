@@ -84,7 +84,7 @@ pub struct EngineSettings {
     pub only_configured: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// The config.toml format version ([`SETTINGS_VERSION`]). Missing means 0: written before versions.
@@ -147,6 +147,37 @@ pub struct Settings {
     /// saved, so code that rebuilds settings from their saved form carries it over.
     #[serde(skip)]
     pub not_loaded: Option<String>,
+    /// Snapshot of the TOML table last loaded from or saved to disk, used by [`Settings::save_to`]
+    /// to merge only this copy's changes over concurrent external edits.
+    #[serde(skip)]
+    pub loaded_snapshot: Option<toml::Table>,
+}
+
+impl PartialEq for Settings {
+    fn eq(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.mode == other.mode
+            && self.deep_mode == other.deep_mode
+            && self.theme == other.theme
+            && self.ui_scale == other.ui_scale
+            && self.language == other.language
+            && self.first_run_done == other.first_run_done
+            && self.engines == other.engines
+            && self.ai == other.ai
+            && self.ask_before_running == other.ask_before_running
+            && self.auto_mode == other.auto_mode
+            && self.questions == other.questions
+            && self.runtime_study == other.runtime_study
+            && self.recent == other.recent
+            && self.projects_dir == other.projects_dir
+            && self.project_folders == other.project_folders
+            && self.existing_files == other.existing_files
+            && self.assets == other.assets
+            && self.plugins == other.plugins
+            && self.build == other.build
+            && self.extra_mcp == other.extra_mcp
+            && self.not_loaded == other.not_loaded
+    }
 }
 
 pub const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 20 * 60;
@@ -282,6 +313,7 @@ impl Default for Settings {
             build: BuildSettings::default(),
             extra_mcp: Vec::new(),
             not_loaded: None,
+            loaded_snapshot: None,
         }
     }
 }
@@ -408,6 +440,40 @@ pub fn validate_extra_mcp(servers: &[ExtraMcpServer]) -> Result<(), ToolError> {
 }
 
 /// read as far as its keys are known and keeps its version, so [`Settings::save_to`] won't write it.
+fn toml_table(settings: &Settings) -> Result<toml::Table, ToolError> {
+    let text = toml::to_string(settings).map_err(|e| ToolError::new(ErrorCode::BadSettings, e.to_string()))?;
+    toml::from_str(&text).map_err(|e| ToolError::new(ErrorCode::BadSettings, e.to_string()))
+}
+
+fn merge_toml_tables(base: &toml::Table, mine: &toml::Table, disk: &toml::Table) -> toml::Table {
+    let mut keys: Vec<&String> = base.keys().chain(mine.keys()).chain(disk.keys()).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let mut merged = toml::Table::new();
+    for key in keys {
+        let b = base.get(key);
+        let m = mine.get(key);
+        let d = disk.get(key);
+        let chosen = if m == b {
+            d.cloned()
+        } else {
+            match (m, d) {
+                (Some(toml::Value::Table(mt)), Some(toml::Value::Table(dt))) => {
+                    let empty = toml::Table::new();
+                    let bt = b.and_then(toml::Value::as_table).unwrap_or(&empty);
+                    Some(toml::Value::Table(merge_toml_tables(bt, mt, dt)))
+                }
+                (Some(mv), _) => Some(mv.clone()),
+                (None, _) => None,
+            }
+        };
+        if let Some(value) = chosen {
+            merged.insert(key.clone(), value);
+        }
+    }
+    merged
+}
+
 pub fn read_settings(text: &str) -> Result<Settings, String> {
     let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
     let found = match table.get("version") {
@@ -418,8 +484,9 @@ pub fn read_settings(text: &str) -> Result<Settings, String> {
         let reached = upgrade(&mut table, found, 0, SETTINGS_STEPS)?;
         table.insert("version".into(), toml::Value::Integer(reached.into()));
     }
-    let settings = table.try_into::<Settings>().map_err(|e| e.to_string())?;
+    let mut settings = table.try_into::<Settings>().map_err(|e| e.to_string())?;
     validate_extra_mcp(&settings.extra_mcp).map_err(|e| e.message)?;
+    settings.loaded_snapshot = toml_table(&settings).ok();
     Ok(settings)
 }
 
@@ -642,6 +709,7 @@ impl Settings {
             return Err(ToolError::new(ErrorCode::BadSettings, "Update Craft Anything to recover settings saved by a newer version."));
         }
         pending.ai = current.ai;
+        pending.loaded_snapshot = current.loaded_snapshot;
         pending.save_to(path)?;
         Self::discard_pending(path)
     }
@@ -656,7 +724,55 @@ impl Settings {
         self.save_to_with_dir_permissions(path, craft_anything_platform::fs::set_private_dir)
     }
 
+    /// Save settings to `path`, locking and merging with any concurrent external edits, then
+    /// update `self` to match the saved state.
+    pub fn save_to_merging(&mut self, path: &Path) -> Result<(), ToolError> {
+        let merged = self.save_to_with_dir_permissions_merging(path, craft_anything_platform::fs::set_private_dir)?;
+        *self = merged;
+        Ok(())
+    }
+
+    /// Save settings to the default path, locking and merging with concurrent external edits, then
+    /// update `self` to match the saved state.
+    pub fn save_merging(&mut self) -> Result<(), ToolError> {
+        self.save_to_merging(&Settings::path())
+    }
+
+    /// Apply only the changes made to `self` (relative to its loaded snapshot) onto `target`,
+    /// preserving any newer values already in `target`.
+    pub fn merge_onto(&self, target: &Settings) -> Result<Settings, ToolError> {
+        let (mut merged, _) = self.merge_with_disk(target)?;
+        merged.loaded_snapshot.clone_from(&target.loaded_snapshot);
+        Ok(merged)
+    }
+
+    fn merge_with_disk(&self, disk: &Settings) -> Result<(Settings, toml::Table), ToolError> {
+        let default_table;
+        let base = match &self.loaded_snapshot {
+            Some(snapshot) => snapshot,
+            None => {
+                default_table = toml_table(&Settings::default())?;
+                &default_table
+            }
+        };
+        let mine = toml_table(self)?;
+        let disk_table = toml_table(disk)?;
+        let merged_table = merge_toml_tables(base, &mine, &disk_table);
+        let merged_text = toml::to_string(&merged_table).map_err(|e| ToolError::new(ErrorCode::BadSettings, e.to_string()))?;
+        let mut merged = read_settings(&merged_text).map_err(|e| ToolError::new(ErrorCode::BadSettings, e))?;
+        merged.engines.only_configured = self.engines.only_configured || disk.engines.only_configured;
+        Ok((merged, merged_table))
+    }
+
     fn save_to_with_dir_permissions(&self, path: &Path, set_private_dir: impl FnOnce(&Path) -> Result<(), ToolError>) -> Result<(), ToolError> {
+        self.save_to_with_dir_permissions_merging(path, set_private_dir).map(|_| ())
+    }
+
+    fn save_to_with_dir_permissions_merging(
+        &self,
+        path: &Path,
+        set_private_dir: impl FnOnce(&Path) -> Result<(), ToolError>,
+    ) -> Result<Settings, ToolError> {
         if let Some(why) = &self.not_loaded {
             return Err(ToolError::new(ErrorCode::BadSettings, format!("Settings weren't saved: {why}, so these are defaults standing in for it."))
                 .with_remediation("Nothing was written. Make that file readable or move it aside, then start Craft Anything again."));
@@ -668,14 +784,42 @@ impl Settings {
             )
             .with_remediation("Update Craft Anything to change settings, or move config.toml aside to start fresh. Nothing was written."));
         }
-        let text = toml::to_string_pretty(self).map_err(|e| ToolError::new(ErrorCode::BadSettings, e.to_string()))?;
         // `config.toml` can hold plugin headers and environment (API keys), so it is owner-only,
         // as is the folder that holds it (audit: craft-anything #2).
         if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| ToolError::io(dir.display(), e))?;
             set_private_dir(dir)?;
         }
-        craft_anything_platform::write_atomic_private(path, text.as_bytes())
+        let lock_path = path.with_extension("lock");
+        let lock_file = craft_anything_platform::fs::open_lock_file(&lock_path, true)?;
+        lock_file.lock().map_err(|e| ToolError::io(lock_path.display(), e))?;
+        let mut to_write = match std::fs::read_to_string(path) {
+            Ok(text) => match read_settings(&text) {
+                Ok(disk) => {
+                    if disk.version > SETTINGS_VERSION {
+                        return Err(ToolError::new(
+                            ErrorCode::BadSettings,
+                            format!("{} was written by a newer Craft Anything (version {}), so this one doesn't change it.", path.display(), disk.version),
+                        )
+                        .with_remediation("Update Craft Anything to change settings, or move config.toml aside to start fresh. Nothing was written."));
+                    }
+                    let (merged, _) = self.merge_with_disk(&disk)?;
+                    merged
+                }
+                Err(_) => self.clone(),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(why) = link_without_target(path) {
+                    return Err(ToolError::new(ErrorCode::BadSettings, why));
+                }
+                self.clone()
+            }
+            Err(e) => return Err(ToolError::io(path.display(), e)),
+        };
+        let text = toml::to_string_pretty(&to_write).map_err(|e| ToolError::new(ErrorCode::BadSettings, e.to_string()))?;
+        craft_anything_platform::write_atomic_private(path, text.as_bytes())?;
+        to_write.loaded_snapshot = toml_table(&to_write).ok();
+        Ok(to_write)
     }
 
     pub fn save(&self) -> Result<(), ToolError> {
@@ -1496,5 +1640,28 @@ default = "Claude Code"
         std::fs::write(&target, "language = \"fr\"\n").unwrap();
         let s = Settings::load_from(&path);
         assert_eq!((s.language.as_str(), s.not_loaded), ("fr", None));
+    }
+
+    #[test]
+    fn settings_save_preserves_concurrent_external_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Settings { deep_mode: true, language: "en".into(), ..Settings::default() }.save_to(&path).unwrap();
+
+        let mut app = Settings::load_from(&path);
+        let mut external = Settings::load_from(&path);
+        external.auto_mode = false;
+        external.build.max_rounds = 10;
+        external.save_to(&path).unwrap();
+
+        app.language = "de".into();
+        app.build.good_enough = 85.0;
+        app.save_to(&path).unwrap();
+
+        let saved = Settings::load_from(&path);
+        assert_eq!(saved.language, "de");
+        assert_eq!(saved.build.good_enough, 85.0);
+        assert!(!saved.auto_mode, "concurrent external auto_mode change must not be overwritten");
+        assert_eq!(saved.build.max_rounds, 10, "concurrent external nested build change must not be overwritten");
     }
 }
