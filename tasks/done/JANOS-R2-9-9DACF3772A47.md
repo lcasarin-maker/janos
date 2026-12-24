@@ -2,7 +2,7 @@
 id: "JANOS-R2-9-9DACF3772A47"
 kind: "debt"
 title: "Show a command's output while it runs: Claude Code reports a tool's result only when it ends, so a long `cargo build` is one quiet line until then. Wa…"
-status: "open"
+status: "done"
 severity: "P3"
 efecto: "codigo"
 tipo_tarea: "desarrollo_normal"
