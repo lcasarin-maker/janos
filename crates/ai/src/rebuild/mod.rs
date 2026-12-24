@@ -23,7 +23,7 @@ use craft_anything_engine::inbox::{Answer, Inbox, InboxDir, Request};
 use craft_anything_engine::project::{Project, Purpose};
 use craft_anything_engine::questions::AskedQuestion;
 use craft_anything_engine::workspace::progress::{AppFingerprintCache, BuildProgress};
-use craft_anything_engine::workspace::{CheckResult, CheckState, ProjectUsage, Status, TargetRef, Workspace};
+use craft_anything_engine::workspace::{CheckResult, CheckState, ProjectUsage, Status, TargetRef, UsageRead, Workspace};
 use craft_anything_engine::{CallOptions, Caller, CancelToken, Engine, ToolOutput};
 use craft_anything_engines::game;
 use craft_anything_evidence::{ErrorCode, ToolError};
@@ -441,6 +441,8 @@ impl RebuildRun {
             kept_checks: Mutex::default(),
             long_step: Default::default(),
             starting_project: Mutex::new(Some(craft_anything_engine::workspace::normalized(&ws.investigation_dir()))),
+            turn_billing: crate::Billing::OwnServer,
+            turn_unknown_cost: None,
         };
         let r2 = running.clone();
         let key_store = hub.keys.clone();
@@ -688,6 +690,10 @@ struct Worker {
     /// The investigation project this job started in (normalized path), so a later project switch
     /// stops the job instead of recording evidence into the newly opened project.
     starting_project: Mutex<Option<PathBuf>>,
+    /// How the active builder backend is billed (used to track `build_budget_usd`).
+    turn_billing: crate::Billing,
+    /// Set when a turn's price couldn't be known or a key-billed turn reported no use.
+    turn_unknown_cost: Option<String>,
 }
 
 /// The project a run records its usage in, and when it last did.
@@ -784,6 +790,10 @@ impl Worker {
                 u.add_turn(*input_tokens, *output_tokens, *cost_usd, *cost_is_estimate);
             }
         });
+        if let Some(AgentEvent::TurnDone { input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate, .. }) = turn {
+            self.turn_unknown_cost =
+                crate::billing::turn_unknown_cost_reason(self.turn_billing, *input_tokens, *output_tokens, *tokens_unknown, *cost_usd, *cost_is_estimate);
+        }
         if let Err(e) = saved {
             log::warn!("Couldn't save the project's usage in {}: {}", clock.root.display(), e.message);
         }
@@ -1036,6 +1046,8 @@ impl Worker {
         kept_without_api: KeptHistory,
         opts: &RunOptions,
     ) -> Result<String, ToolError> {
+        self.turn_billing = crate::billing_of(&entry.config);
+        self.turn_unknown_cost = None;
         let mut progress = BuildProgress::load(&ws.root)?;
         *self.kept_checks.lock().unwrap_or_else(PoisonError::into_inner) = kept_check::KeptChecks::from_saved(&progress, ws);
         let mut progress_available = true;
@@ -1230,6 +1242,7 @@ impl Worker {
                     _ => "Improving the build…",
                 };
                 self.step(ws, Step::Build, Status::Building, doing)?;
+                self.check_build_budget(ws, &entry.config.model, api_loop)?;
                 ws.manifest.awaiting_check = false;
                 let language_files = stacks::language_files(&ws.app_dir());
                 let reply = self.builder_turn(ws, agent.as_mut(), &prompt, deep, fresh.take(), &mut fingerprints);
@@ -1918,6 +1931,99 @@ impl Worker {
         for r in self.inbox.pending() {
             if self.seen.insert(r.id.clone()) {
                 self.emit(RunEvent::Ask(r));
+            }
+        }
+    }
+
+    /// Enforce `ws.manifest.build_budget_usd` before each turn against what API keys were billed.
+    /// At the limit, Auto mode stops and says why; otherwise a card asks to raise it or stop.
+    /// With a limit set, an unknown-price or no-use key-billed turn stops and asks too.
+    fn check_build_budget(&mut self, ws: &mut Workspace, model: &str, api_loop: bool) -> Result<(), ToolError> {
+        let (auto_mode, prices) = {
+            let s = self.engine.session();
+            let prices = crate::AiConfig::from_table(&s.settings.ai).map(|c| c.prices).unwrap_or_default();
+            (s.settings.auto_mode, prices)
+        };
+        let pre_turn_unknown =
+            (api_loop && self.turn_billing == crate::Billing::ApiKey && crate::price::cost(model, &crate::model::Usage::default(), &prices, false).is_none())
+                .then(|| "This model's price isn't known, so its turn cost can't be tracked against the limit.".to_string());
+        let mut allow_unknown_once = false;
+        loop {
+            if let Ok(disk) = Workspace::open(&ws.root) {
+                ws.manifest.build_budget_usd = disk.manifest.build_budget_usd;
+            }
+            let billed = match ProjectUsage::read(&ws.root) {
+                UsageRead::None => Some(0.0),
+                UsageRead::Known(u) => Some(u.api_billed_usd),
+                UsageRead::Unreadable => None,
+            };
+            let unknown_reason = if allow_unknown_once { None } else { self.turn_unknown_cost.as_deref().or(pre_turn_unknown.as_deref()) };
+            match crate::billing::check_build_budget(ws.manifest.build_budget_usd, billed, unknown_reason) {
+                crate::billing::BudgetGate::Allow => return Ok(()),
+                crate::billing::BudgetGate::AtLimit { limit_usd, billed_usd } => {
+                    if auto_mode {
+                        return Err(ToolError::new(
+                            ErrorCode::OverLimit,
+                            format!("This project's ${limit_usd:.2} build budget is used up (${billed_usd:.2} billed to API keys so far)."),
+                        )
+                        .with_remediation("Raise the project's build budget in Settings or with project_build_budget, then try again."));
+                    }
+                    let id = self.inbox.post(
+                        craft_anything_engine::inbox::RequestKind::Question,
+                        &format!("Build spending limit reached (${billed_usd:.2} of ${limit_usd:.2} billed)"),
+                        "Raise the project's build budget in Settings or with project_build_budget, then choose \"I raised the limit\" to carry on, or stop the build.",
+                        vec!["I raised the limit".into(), "Stop".into()],
+                        true,
+                        None,
+                    )?;
+                    self.relay_inbox();
+                    let answer = loop {
+                        if let Some(a) = self.inbox.try_wait(&id, Duration::from_secs(3600), &|| self.stop.is_cancelled())? {
+                            break a;
+                        }
+                        self.stop.check()?;
+                    };
+                    if answer.as_text().trim().eq_ignore_ascii_case("stop") {
+                        return Err(ToolError::new(
+                            ErrorCode::OverLimit,
+                            format!("This project's ${limit_usd:.2} build budget is used up (${billed_usd:.2} billed to API keys so far)."),
+                        )
+                        .with_remediation("Raise the project's build budget in Settings or with project_build_budget, then try again."));
+                    }
+                }
+                crate::billing::BudgetGate::UnknownCost { limit_usd, reason } => {
+                    if auto_mode {
+                        return Err(ToolError::new(
+                            ErrorCode::OverLimit,
+                            format!("Stopped at the ${limit_usd:.2} build budget because spending can't be verified: {reason}"),
+                        )
+                        .with_remediation("Use a priced model, remove the build budget, or switch off Auto mode to decide turn by turn."));
+                    }
+                    let id = self.inbox.post(
+                        craft_anything_engine::inbox::RequestKind::Question,
+                        "Can't verify build spending against the limit",
+                        &format!("{reason} The build limit is ${limit_usd:.2}, and an unpriced or no-use turn never counts as money left. Raise or remove the limit, or choose \"Continue\" to run the next turn anyway."),
+                        vec!["Continue".into(), "Stop".into()],
+                        true,
+                        None,
+                    )?;
+                    self.relay_inbox();
+                    let answer = loop {
+                        if let Some(a) = self.inbox.try_wait(&id, Duration::from_secs(3600), &|| self.stop.is_cancelled())? {
+                            break a;
+                        }
+                        self.stop.check()?;
+                    };
+                    if answer.as_text().trim().eq_ignore_ascii_case("stop") {
+                        return Err(ToolError::new(
+                            ErrorCode::OverLimit,
+                            format!("Stopped at the ${limit_usd:.2} build budget because spending can't be verified: {reason}"),
+                        )
+                        .with_remediation("Use a priced model, remove the build budget, or switch off Auto mode to decide turn by turn."));
+                    }
+                    self.turn_unknown_cost = None;
+                    allow_unknown_once = true;
+                }
             }
         }
     }
