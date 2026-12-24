@@ -724,6 +724,10 @@ pub struct CraftApp {
     /// The system's light or dark appearance, read each frame: the System theme follows it.
     system_theme: Option<egui::Theme>,
     started: bool,
+    /// GPU 2D texture dimension limit reported by the active wgpu device, if any.
+    max_texture_dimension: Option<u32>,
+    /// Last logical `MaxInnerSize` sent to the viewport, so unchanged frames avoid repeating it.
+    applied_max_inner_size: Option<f32>,
 }
 
 impl CraftApp {
@@ -850,6 +854,8 @@ impl CraftApp {
             applied_theme: None,
             system_theme: None,
             started: false,
+            max_texture_dimension: None,
+            applied_max_inner_size: None,
         };
         // A config.toml that couldn't be read or set aside is said here, where the person is
         // looking, and not only in the log: every save is refused until it's fixed.
@@ -878,6 +884,31 @@ impl CraftApp {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = ctx;
+    }
+
+    /// Records the active GPU's 2D texture limit so window dimensions stay drawable.
+    pub fn set_max_texture_dimension(&mut self, max_texture_dimension: u32) {
+        self.max_texture_dimension = Some(max_texture_dimension);
+        self.applied_max_inner_size = None;
+    }
+
+    /// Clamps restored and resized window dimensions so physical pixels stay within the GPU's
+    /// 2D texture limit at the current DPI scale factor.
+    pub fn clamp_window_to_texture_limit(&mut self, ctx: &egui::Context) {
+        let Some(max_px) = self.max_texture_dimension else { return };
+        let scale = ctx.pixels_per_point();
+        let Some(max_logical) = max_logical_dimension(max_px, scale) else { return };
+        if self.applied_max_inner_size != Some(max_logical) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(egui::vec2(max_logical, max_logical)));
+            self.applied_max_inner_size = Some(max_logical);
+        }
+        let current_size = ctx.input(|i| i.viewport().inner_rect.or(i.raw.screen_rect).map(|r| r.size()));
+        if let Some(size) = current_size
+            && ((size.x * scale) > max_px as f32 || (size.y * scale) > max_px as f32 || size.x > max_logical || size.y > max_logical)
+        {
+            let clamped = egui::vec2(size.x.min(max_logical), size.y.min(max_logical));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(clamped));
+        }
     }
 
     /// Call `done` once [`FIRST_FRAMES`] frames have been drawn and shown: the window is really up by
@@ -2546,6 +2577,7 @@ impl CraftApp {
 
     fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        self.clamp_window_to_texture_limit(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
             let safe = self.safe_to_install();
@@ -2912,6 +2944,18 @@ impl eframe::App for CraftApp {
             }
         }
     }
+}
+
+/// Maximum logical dimension (in egui points) whose physical pixel size stays within `max_texture_px`.
+fn max_logical_dimension(max_texture_px: u32, pixels_per_point: f32) -> Option<f32> {
+    if max_texture_px == 0 || !pixels_per_point.is_finite() || pixels_per_point <= 0.0 {
+        return None;
+    }
+    let mut max_logical = (f64::from(max_texture_px) / f64::from(pixels_per_point)).floor() as f32;
+    while max_logical > 0.0 && (max_logical * pixels_per_point) > max_texture_px as f32 {
+        max_logical -= 1.0;
+    }
+    (max_logical >= 1.0).then_some(max_logical)
 }
 
 /// Short display of a path for recents.
