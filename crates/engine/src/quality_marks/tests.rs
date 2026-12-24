@@ -68,6 +68,7 @@ fn an_input_that_was_not_given_is_could_not_run_never_passed() {
 fn similarity_comes_from_the_latest_whole_result_of_the_named_check() {
     let result = |round, sim: Option<f64>, unknowns: &[&str]| CheckResult {
         round,
+        number: 0,
         check: "web_visual".into(),
         state: crate::workspace::CheckState::Passed,
         similarity: sim,

@@ -1,8 +1,10 @@
 //! Missing saved annotations are normal; unreadable saved annotations deserve a generic
-//! warning without disclosing private data. This binary installs its own test logger.
+//! warning without disclosing private data; readable ones load quietly. This binary installs its
+//! own test logger.
 
 use craft_anything_engine::Session;
 use craft_anything_engine::project::{Project, Purpose};
+use craft_anything_engine::session::Annotations;
 use craft_anything_engine::target::Target;
 use craft_anything_platform::sync::Mutex;
 use std::sync::PoisonError;
@@ -57,4 +59,12 @@ fn adding_a_target_warns_about_unreadable_annotations_but_not_missing_ones() {
         assert!(!warnings[0].contains(marker), "warning disclosed synthetic private data");
     }
     assert_eq!(warnings[0], "couldn't load the saved annotations");
+
+    let valid = Target::from_bytes(dir.join("valid-annotations.bin"), "valid-annotations.bin".into(), b"\x7fELF\x02\x01 three".to_vec());
+    let mut stored = Annotations::default();
+    stored.comments.insert(0x1000, "saved earlier".into());
+    project.save_annotations(&valid.sha256, &stored).unwrap();
+    let id = session.add_target(valid);
+    assert_eq!(session.target(&id).unwrap().annotations.comments.get(&0x1000).map(String::as_str), Some("saved earlier"));
+    assert!(take_warnings().is_empty(), "readable saved annotations load quietly");
 }

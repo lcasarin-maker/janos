@@ -445,6 +445,7 @@ fn choose_target(app: &mut CraftApp, ui: &mut Ui) {
                 .font(egui::FontId::proportional(theme::LEAD))
                 .frame(widgets::text_field_frame(&t).inner_margin(theme::pad::ROW)),
         );
+        // Named by the line above it; the hint text isn't a name (#2813).
         let r = r.labelled_by(label.id);
         if pick == Some(0) {
             r.request_focus();

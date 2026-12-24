@@ -97,7 +97,7 @@ impl Worker {
                 self.step(ws, Step::Study, Status::Inspecting, "Photographing the page and reading its layout…")?;
                 let capture = ws.capture_dir();
                 if capture.exists() {
-                    let _ = std::fs::remove_dir_all(&capture);
+                    crate::fsio::present(std::fs::remove_dir_all(&capture), "Removing the capture folder");
                 }
                 // The widths the check compares at, so every picture has its pair.
                 let widths = self.engine.session().settings.build.widths();
@@ -213,10 +213,12 @@ impl Worker {
     /// Deep mode: how the site works, not only how it looks, into capture/how-it-works.md: what its
     /// JavaScript is made of (with readable sources where its maps allow) and ten seconds of what the
     /// start page does (requests, console, WebSocket messages). A part that fails is said, not fatal.
-    fn how_it_works(&mut self, ws: &mut Workspace, url: &str, cdp_endpoint: Option<&str>) -> Result<(), ToolError> {
+    pub(super) fn how_it_works(&mut self, ws: &mut Workspace, url: &str, cdp_endpoint: Option<&str>) -> Result<(), ToolError> {
         self.step(ws, Step::Study, Status::Inspecting, "Reading its JavaScript and watching what it does…")?;
         // The routes left the browser on another page; these look at the start page.
-        let _ = self.call("web_site_open", open_website_params(url, cdp_endpoint));
+        if let Err(e) = self.call("web_site_open", open_website_params(url, cdp_endpoint)) {
+            log_reopen_failure(url, &e);
+        }
         let mut notes = String::from("# How it works\n\nDeep mode: what the site's JavaScript is made of and what its start page did while we watched.\n");
         let looks = [
             ("Its JavaScript", "web_page_js_analyze", json!({"load_source_maps": true})),
@@ -300,7 +302,10 @@ impl Worker {
     /// left out; it never stops the study.
     fn capture_routes(&mut self, ws: &mut Workspace, start: &str, widths: &[u32], cdp_endpoint: Option<&str>) -> Result<(), ToolError> {
         let capture = ws.capture_dir();
-        let read = |dir: &Path| std::fs::read(dir.join("capture.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        let read = |dir: &Path| {
+            let path = dir.join("capture.json");
+            crate::fsio::present(std::fs::read(&path), "Reading a capture file").and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        };
         let found = read(&capture).unwrap_or(Value::Null);
         let max = self.engine.session().settings.build.max_pages.min(kinds::website::MAX_ROUTES);
         let picked = kinds::website::pick_routes(&found, start, max);
@@ -451,6 +456,12 @@ pub(super) fn describe(out: &ToolOutput) -> String {
     }
 }
 
+/// Say that the site could not be opened again, naming it without any credential in its address.
+pub(super) fn log_reopen_failure(url: &str, e: &ToolError) {
+    // Only the error's code: its text can repeat a local path or a credential.
+    log::warn!("Opening {} again failed: {:?}", crate::detect::shown_address(url), e.code);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,6 +524,8 @@ mod tests {
             starting_project: Mutex::default(),
             turn_billing: crate::Billing::OwnServer,
             turn_unknown_cost: None,
+            spend: Default::default(),
+            gate: None,
             assets: false,
             usage: None,
             self_check: None,
