@@ -252,6 +252,7 @@ fn run(cli: &Cli, a: &RebuildArgs) -> Result<bool, ToolError> {
                     }
                 }
                 RunEvent::Agent(_) => {}
+                RunEvent::AgentAs { .. } => {}
                 RunEvent::Note { shown, .. } => {
                     end_line(&mut line_open);
                     println!("  + {shown}");

@@ -76,6 +76,14 @@ pub use stand_in::StandIns;
 
 pub use craft_anything_engine::workspace::Step;
 
+/// Which agent inside a rebuild run produced an event (#547).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AgentRole {
+    Builder,
+    Checker,
+    Extractor,
+}
+
 /// What the UI shows, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RunEvent {
@@ -83,6 +91,8 @@ pub enum RunEvent {
     Step { step: Step, text: String },
     /// Something from the coding agent (text, tool calls, errors).
     Agent(AgentEvent),
+    /// Something from another agent in the run (checker, extractor) (#547).
+    AgentAs { role: AgentRole, event: AgentEvent },
     /// A note the person added while it worked, now read by the agent (as the feed shows it),
     /// with the pictures attached to it (their copies in the project).
     Note { shown: String, pictures: Vec<PathBuf> },
@@ -1587,7 +1597,7 @@ impl Worker {
         self.step(ws, Step::Study, Status::Inspecting, &format!("{name} is taking the game's own files out…"))?;
         std::fs::create_dir_all(ws.app_dir().join("Original")).map_err(|e| ToolError::io(ws.app_dir().display(), e))?;
         // A failed extraction doesn't stop the build: it says why, and the builder uses what's there.
-        match self.converse(ws, &mut ex, &extract_brief(&folder)) {
+        match self.converse_as(ws, &mut ex, &extract_brief(&folder), AgentRole::Extractor) {
             Err(e) if e.code == ErrorCode::Cancelled => Err(e),
             Err(e) => {
                 let why = e.message.chars().take(200).collect::<String>();
@@ -1614,7 +1624,7 @@ impl Worker {
         if check::is_unavailable_tool_error(&e) || e.code == ErrorCode::TimedOut {
             return Err(self.unfinished_round(out, e));
         }
-        self.emit(RunEvent::Agent(AgentEvent::Status { text: format!("The check couldn't finish ({}). Trying it once more…", e.message) }));
+        self.emit_agent(AgentRole::Checker, AgentEvent::Status { text: format!("The check couldn't finish ({}). Trying it once more…", e.message) });
         match self.run_checks_partial(ws, kind, round, None) {
             (out, None) => Ok(out),
             (_, Some(e)) if e.code == ErrorCode::Cancelled => Err(e),
@@ -1848,10 +1858,22 @@ impl Worker {
         }
     }
 
+    fn emit_agent(&self, role: AgentRole, event: AgentEvent) {
+        match role {
+            AgentRole::Builder => self.emit(RunEvent::Agent(event)),
+            AgentRole::Checker | AgentRole::Extractor => self.emit(RunEvent::AgentAs { role, event }),
+        }
+    }
+
     /// Send one message and pump the agent until its turn ends, relaying events and inbox
     /// requests. Returns the agent's reply text.
+    #[cfg_attr(not(test), expect(dead_code, reason = "builder turns use converse_turn_with_pictures; tests call converse directly"))]
     fn converse(&mut self, ws: &mut Workspace, agent: &mut dyn Conversation, text: &str) -> Result<String, ToolError> {
-        self.converse_turn_with_pictures(ws, agent, text, &[], false, false)
+        self.converse_as(ws, agent, text, AgentRole::Builder)
+    }
+
+    fn converse_as(&mut self, ws: &mut Workspace, agent: &mut dyn Conversation, text: &str, role: AgentRole) -> Result<String, ToolError> {
+        self.converse_turn_as(ws, agent, text, &[], false, false, role)
     }
 
     fn converse_turn_with_pictures(
@@ -1863,6 +1885,23 @@ impl Worker {
         retry: bool,
         transient_retries_exhausted: bool,
     ) -> Result<String, ToolError> {
+        self.converse_turn_as(ws, agent, text, pictures, retry, transient_retries_exhausted, AgentRole::Builder)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn converse_turn_as(
+        &mut self,
+        ws: &mut Workspace,
+        agent: &mut dyn Conversation,
+        text: &str,
+        pictures: &[crate::model::Block],
+        retry: bool,
+        transient_retries_exhausted: bool,
+        role: AgentRole,
+    ) -> Result<String, ToolError> {
+        if role != AgentRole::Builder {
+            self.emit_agent(role, AgentEvent::Raw { kind: crate::raw::RawKind::Sent, call_id: None, text: text.to_string() });
+        }
         if retry {
             agent.retry(text);
         } else if pictures.is_empty() {
@@ -1936,7 +1975,7 @@ impl Worker {
                 // A saved session that isn't on this computer isn't the build failing: the turn
                 // starts a new one (or, with nothing to start it from, the run's error says why).
                 if !(matches!(e, AgentEvent::Error { .. }) && agent.session_lost()) {
-                    self.emit(RunEvent::Agent(e));
+                    self.emit_agent(role, e);
                 }
                 if relay_decisions {
                     self.relay_builder_decisions(ws);
@@ -1962,7 +2001,7 @@ impl Worker {
             }
             if !self.stop.is_cancelled() {
                 for text in long.due(Instant::now()) {
-                    self.emit(RunEvent::Agent(AgentEvent::Status { text }));
+                    self.emit_agent(role, AgentEvent::Status { text });
                 }
             }
             self.relay_inbox();

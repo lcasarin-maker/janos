@@ -165,8 +165,10 @@ pub fn ask(
     } else {
         None
     };
-    conv.send(&prompt(from));
-    let mut answered = collect(conv.as_mut(), cancel, WAIT);
+    let sent_prompt = prompt(from);
+    hub.record_raw_sent(crate::raw::question_agent(&ws.root), &sent_prompt);
+    conv.send(&sent_prompt);
+    let mut answered = collect_with_raw(conv.as_mut(), Some((hub, &ws.root)), cancel, WAIT);
     // The builder's session isn't on this computer (the project was copied here): the question
     // is answered from the files instead.
     if answered.is_err() && from == AnsweredFrom::BuildersSession && conv.session_lost() {
@@ -178,8 +180,10 @@ pub fn ask(
         from = AnsweredFrom::TheFiles;
         builder_before = None;
         conv = cli(None);
-        conv.send(&prompt(from));
-        answered = collect(conv.as_mut(), cancel, WAIT);
+        let fallback_prompt = prompt(from);
+        hub.record_raw_sent(crate::raw::question_agent(&ws.root), &fallback_prompt);
+        conv.send(&fallback_prompt);
+        answered = collect_with_raw(conv.as_mut(), Some((hub, &ws.root)), cancel, WAIT);
     }
     let (answer, cost_usd, cost_is_estimate) = answered?;
     // A copy of a session reports the whole session's running cost, not this question's (a
@@ -231,12 +235,29 @@ fn forget_lost_session(root: &Path, lost: &str) -> Result<bool, ToolError> {
 
 /// The answer's text and cost, once its turn is done. `cost_is_estimate` says whether the cost is
 /// the agent's own estimate rather than a key's charge.
+#[cfg_attr(not(test), expect(dead_code, reason = "called by unit tests without a hub"))]
 fn collect(conv: &mut dyn Conversation, cancel: &CancelToken, wait: Duration) -> Result<(String, Option<f64>, bool), ToolError> {
+    collect_with_raw(conv, None, cancel, wait)
+}
+
+fn collect_with_raw(
+    conv: &mut dyn Conversation,
+    raw: Option<(&AiHub, &Path)>,
+    cancel: &CancelToken,
+    wait: Duration,
+) -> Result<(String, Option<f64>, bool), ToolError> {
     let start = Instant::now();
     let mut text = String::new();
     let mut idle_since: Option<Instant> = None;
+    let agent = raw.map(|(_, project)| crate::raw::question_agent(project));
     loop {
-        for e in conv.poll() {
+        let events = conv.poll();
+        if let (Some((hub, _)), Some(agent)) = (raw, agent.as_deref())
+            && !events.is_empty()
+        {
+            hub.record_raw(agent, events.clone());
+        }
+        for e in events {
             match e {
                 AgentEvent::TextDelta { text: t } => text.push_str(&t),
                 AgentEvent::TurnDone { cost_usd, cost_is_estimate, .. } => return Ok((text.trim().to_string(), cost_usd, cost_is_estimate)),
