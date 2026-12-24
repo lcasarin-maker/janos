@@ -192,6 +192,17 @@ pub fn specs() -> Vec<ToolSpec> {
             run: project_assets_budget,
         },
         ToolSpec {
+            id: "project_build_budget",
+            title: "Set a project's build budget",
+            summary: "Set what API-key turns for a project may spend (US dollars), or read it with no amount (`clear: true` removes the limit). Shows what API keys have been billed so far. Only the person raises or removes it: an agent's call may only read or lower it.",
+            beginner: "Changes how much a project may spend on AI API keys.",
+            toolset: Toolset::Projects,
+            effects: Effects::WRITES_FILESYSTEM,
+            requires: Requires::Nothing,
+            input_schema: schema_of::<BuildBudgetParams>,
+            run: project_build_budget,
+        },
+        ToolSpec {
             id: "project_assets_allow",
             title: "Let a project generate assets",
             summary: "Turn on or off whether the builder may generate pictures and 3D models for a project (paid per asset from its asset budget, and only with an asset provider's key), or read it with no value. Off until the person turns it on: an agent's call may only read it or turn it off.",
@@ -398,6 +409,52 @@ fn project_assets_budget(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
         })?;
     }
     Ok(ToolOutput::Value(json!({"budget_usd": ws.manifest.asset_budget_usd, "spent_usd": ws.assets_spent()})))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BuildBudgetParams {
+    /// The project's folder.
+    pub project: PathBuf,
+    /// The new API-key spending limit in US dollars (0 to 10 000); leave out to only read it.
+    #[serde(default)]
+    pub budget_usd: Option<f64>,
+    /// true removes the spending limit; leave false to keep or set it.
+    #[serde(default)]
+    pub clear: bool,
+}
+
+fn project_build_budget(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
+    let p: BuildBudgetParams = parse_params(params)?;
+    if p.clear && p.budget_usd.is_some() {
+        return Err(ToolError::invalid("Pass either budget_usd or clear: true, not both."));
+    }
+    let mut ws = open(&p.project)?;
+    let agent = agent(ctx);
+    if p.clear {
+        ws.try_set_person(|m| {
+            if agent && m.build_budget_usd.is_some() {
+                return Err(ToolError::new(ErrorCode::NoPermission, "An agent can't remove this project's build spending limit.")
+                    .with_remediation("Ask the person to change or remove it in the app or with the CLI. An agent may lower it."));
+            }
+            m.build_budget_usd = None;
+            Ok(())
+        })?;
+    } else if let Some(b) = p.budget_usd {
+        if !b.is_finite() || !(0.0..=10_000.0).contains(&b) {
+            return Err(ToolError::invalid("budget_usd must be between 0 and 10000."));
+        }
+        ws.try_set_person(|m| {
+            if agent && m.build_budget_usd.is_some_and(|cur| b > cur) {
+                return Err(ToolError::new(ErrorCode::NoPermission, "An agent can't raise what this project may spend on AI API keys.")
+                    .with_remediation("Ask the person to change it in the app or with the CLI. An agent may lower it."));
+            }
+            m.build_budget_usd = Some(b);
+            Ok(())
+        })?;
+    }
+    let api_billed_usd = ws.usage().known().map(|u| u.api_billed_usd);
+    Ok(ToolOutput::Value(json!({"budget_usd": ws.manifest.build_budget_usd, "api_billed_usd": api_billed_usd})))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1002,6 +1059,43 @@ mod tests {
             call(Caller::Cli, "project_assets_budget", json!({"project": ws.root, "budget_usd": before})).unwrap();
             assert!(call(caller, "project_assets_allow", json!({"project": ws.root, "allow": false})).is_ok());
             assert!(!saved().generate_assets, "{caller:?} may turn it off");
+        }
+    }
+
+    #[test]
+    fn build_budget_agent_cannot_raise_limit() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Game", "A game", TargetRef::None).unwrap();
+        let e = Engine::new(crate::testing::session());
+        let call = |caller, p: Value| e.call("project_build_budget", p, CallOptions::new(caller)).map(|o| o.to_json()["result"].clone());
+        let saved = || Workspace::open(&ws.root).unwrap().manifest;
+
+        assert_eq!(call(Caller::Cli, json!({"project": ws.root})).unwrap()["budget_usd"], Value::Null);
+        assert_eq!(call(Caller::Cli, json!({"project": ws.root, "budget_usd": 10.0})).unwrap()["budget_usd"], 10.0);
+        assert_eq!(saved().build_budget_usd, Some(10.0));
+        assert!(call(Caller::Cli, json!({"project": ws.root, "budget_usd": -1})).is_err());
+
+        for caller in [Caller::Mcp, Caller::Agent] {
+            let raised = e.call("project_build_budget", json!({"project": ws.root, "budget_usd": 15.0}), CallOptions::new(caller)).unwrap_err();
+            assert_eq!(raised.code, ErrorCode::NoPermission, "{caller:?}: {raised:?}");
+            assert_eq!(saved().build_budget_usd, Some(10.0), "{caller:?}: unchanged");
+
+            let cleared = e.call("project_build_budget", json!({"project": ws.root, "clear": true}), CallOptions::new(caller)).unwrap_err();
+            assert_eq!(cleared.code, ErrorCode::NoPermission, "{caller:?}: {cleared:?}");
+            assert_eq!(saved().build_budget_usd, Some(10.0), "{caller:?}: still set");
+
+            let lowered = call(caller, json!({"project": ws.root, "budget_usd": 5.0})).unwrap();
+            assert_eq!(lowered["budget_usd"], 5.0);
+            assert_eq!(saved().build_budget_usd, Some(5.0), "{caller:?} may lower it");
+
+            // The person raises it again and can clear it; an agent may set a limit when none is set.
+            call(Caller::Cli, json!({"project": ws.root, "budget_usd": 10.0})).unwrap();
+            assert_eq!(saved().build_budget_usd, Some(10.0));
+            call(Caller::Cli, json!({"project": ws.root, "clear": true})).unwrap();
+            assert_eq!(saved().build_budget_usd, None);
+            assert_eq!(call(caller, json!({"project": ws.root, "budget_usd": 8.0})).unwrap()["budget_usd"], 8.0);
+            assert_eq!(saved().build_budget_usd, Some(8.0), "{caller:?} may tighten from unlimited");
+            call(Caller::Cli, json!({"project": ws.root, "budget_usd": 10.0})).unwrap();
         }
     }
 

@@ -608,6 +608,8 @@ fn notes_added_while_it_works_reach_the_agent_at_its_next_step() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
+        turn_billing: crate::Billing::OwnServer,
+        turn_unknown_cost: None,
         assets: false,
         usage: None,
         self_check: None,
@@ -757,6 +759,8 @@ fn notes_worker(ws: &Workspace, run: &RebuildRun) -> Worker {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
+        turn_billing: crate::Billing::OwnServer,
+        turn_unknown_cost: None,
         assets: false,
         usage: None,
         self_check: None,
@@ -1939,6 +1943,8 @@ fn an_api_backend_builds_with_the_build_tools() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
+        turn_billing: crate::Billing::OwnServer,
+        turn_unknown_cost: None,
         assets: false,
         usage: None,
         self_check: None,
@@ -2175,6 +2181,8 @@ fn the_mechanics_sheet_is_required_without_claiming_effective_behavior() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
+        turn_billing: crate::Billing::OwnServer,
+        turn_unknown_cost: None,
         assets: false,
         usage: None,
         self_check: None,
@@ -3801,6 +3809,8 @@ pub(crate) fn check_worker(ws: &Workspace, deep: bool) -> Worker {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
+        turn_billing: crate::Billing::OwnServer,
+        turn_unknown_cost: None,
     }
 }
 
@@ -4450,6 +4460,8 @@ fn preparing_the_builders_agent_does_not_lock_up() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
+        turn_billing: crate::Billing::OwnServer,
+        turn_unknown_cost: None,
         assets: false,
         usage: None,
         self_check: None,
@@ -4496,6 +4508,8 @@ fn the_run_answers_the_builders_own_check_during_its_turn() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
+        turn_billing: crate::Billing::OwnServer,
+        turn_unknown_cost: None,
         assets: false,
         usage: None,
         self_check: Some((Arc::new(SheetKind), 90.0)),
@@ -4538,6 +4552,8 @@ fn a_stopped_build_answers_the_check_it_took() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
+        turn_billing: crate::Billing::OwnServer,
+        turn_unknown_cost: None,
         assets: false,
         usage: None,
         self_check: Some((Arc::new(SheetKind), 90.0)),
@@ -4700,6 +4716,8 @@ fn decompiling_once_is_remembered_by_the_project() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
+        turn_billing: crate::Billing::OwnServer,
+        turn_unknown_cost: None,
         assets: false,
         usage: None,
         self_check: None,
@@ -4768,6 +4786,8 @@ fn a_build_says_why_it_refused_a_tool_that_needs_consent() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
+        turn_billing: crate::Billing::OwnServer,
+        turn_unknown_cost: None,
         assets: false,
         usage: None,
         self_check: None,
@@ -5020,6 +5040,8 @@ fn a_note_the_builder_took_at_a_step_joins_the_feed_and_isnt_sent_again() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
+        turn_billing: crate::Billing::OwnServer,
+        turn_unknown_cost: None,
         assets: false,
         usage: None,
         self_check: None,
@@ -5486,6 +5508,8 @@ fn a_session_left_on_another_computer_starts_a_new_one_from_the_project() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
+        turn_billing: crate::Billing::OwnServer,
+        turn_unknown_cost: None,
         assets: false,
         usage: None,
         self_check: None,
@@ -5545,6 +5569,8 @@ fn a_missing_session_with_nothing_to_start_from_is_said_plainly() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
+        turn_billing: crate::Billing::OwnServer,
+        turn_unknown_cost: None,
         assets: false,
         usage: None,
         self_check: None,
@@ -5615,6 +5641,8 @@ fn the_builders_conversation_travels_with_the_project() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
+        turn_billing: crate::Billing::OwnServer,
+        turn_unknown_cost: None,
         assets: false,
         usage: None,
         self_check: None,
@@ -5696,6 +5724,8 @@ fn waiting_for_another_analysis(d: &Path, limit_secs: u64) -> (Worker, std::sync
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
+        turn_billing: crate::Billing::OwnServer,
+        turn_unknown_cost: None,
         assets: false,
         usage: None,
         self_check: None,
@@ -5793,6 +5823,8 @@ fn a_later_run_opens_the_projects_program_again_for_the_builder() {
             kept_checks: Mutex::default(),
             long_step: Default::default(),
         starting_project: Mutex::default(),
+        turn_billing: crate::Billing::OwnServer,
+        turn_unknown_cost: None,
             assets: false,
             usage: None,
             self_check: None,
@@ -6154,4 +6186,93 @@ fn pinned_project_host_rejects_calls_after_project_switch() {
     assert!(project_b.evidence_files().is_empty(), "pinned host must not write evidence into B");
     host.journal("tool_call", json!({"tool": "leaked"}));
     assert!(craft_anything_engine::journal::days(&project_b.root).is_empty(), "pinned host must not journal into B");
+}
+
+#[test]
+fn build_budget_stops_in_auto_mode_and_asks_in_manual_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::create(dir.path(), "Budget", "Build", TargetRef::None).unwrap();
+    ws.set_person(|m| m.build_budget_usd = Some(1.0)).unwrap();
+    ProjectUsage::update(&ws.root, |u| u.add_turn(1000, 500, Some(1.0), false)).unwrap();
+
+    // Auto mode stops and says why.
+    let mut auto_worker = check_worker(&ws, true);
+    auto_worker.engine.session().settings.auto_mode = true;
+    auto_worker.turn_billing = crate::Billing::ApiKey;
+    let err = auto_worker.check_build_budget(&mut ws, "claude-opus-5-5", true).unwrap_err();
+    assert_eq!(err.code, ErrorCode::OverLimit);
+
+    // Non-auto mode posts an inbox card; answering "Stop" stops, raising the limit lets it pass.
+    let mut manual_worker = check_worker(&ws, true);
+    manual_worker.engine.session().settings.auto_mode = false;
+    manual_worker.turn_billing = crate::Billing::ApiKey;
+    let inbox = manual_worker.inbox.clone();
+    let root = ws.root.clone();
+    let responder = std::thread::spawn(move || {
+        for _ in 0..100 {
+            if let Some(req) = inbox.pending().into_iter().next() {
+                inbox.answer(&req.id, &Answer { choice: Some("Stop".into()), ..Default::default() }).unwrap();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("expected budget card in {}", root.display());
+    });
+    let err = manual_worker.check_build_budget(&mut ws, "claude-opus-5-5", true).unwrap_err();
+    assert_eq!(err.code, ErrorCode::OverLimit);
+    responder.join().unwrap();
+
+    let inbox2 = manual_worker.inbox.clone();
+    let ws2 = Workspace::open(&ws.root).unwrap();
+    let responder2 = std::thread::spawn(move || {
+        for _ in 0..100 {
+            if let Some(req) = inbox2.pending().into_iter().next() {
+                let mut raised = ws2.clone();
+                raised.set_person(|m| m.build_budget_usd = Some(2.0)).unwrap();
+                inbox2.answer(&req.id, &Answer { choice: Some("I raised the limit".into()), ..Default::default() }).unwrap();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("expected second budget card");
+    });
+    manual_worker.check_build_budget(&mut ws, "claude-opus-5-5", true).unwrap();
+    responder2.join().unwrap();
+    assert_eq!(ws.manifest.build_budget_usd, Some(2.0));
+}
+
+#[test]
+fn build_budget_stops_and_asks_on_unknown_cost_or_no_use_key_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::create(dir.path(), "Unpriced", "Build", TargetRef::None).unwrap();
+    ws.set_person(|m| m.build_budget_usd = Some(5.0)).unwrap();
+
+    let mut worker = check_worker(&ws, true);
+    worker.engine.session().settings.auto_mode = true;
+    worker.turn_billing = crate::Billing::ApiKey;
+    worker.usage = Some(UsageClock { root: ws.root.clone(), since: Instant::now() });
+
+    // Unknown price on an API-key turn never counts as money left.
+    worker.record_usage(Some(&AgentEvent::TurnDone {
+        backend: "Anthropic".into(),
+        input_tokens: 100,
+        output_tokens: 50,
+        tokens_unknown: false,
+        cost_usd: None,
+        cost_is_estimate: false,
+    }));
+    let err = worker.check_build_budget(&mut ws, "claude-opus-5-5", true).unwrap_err();
+    assert_eq!(err.code, ErrorCode::OverLimit);
+
+    // Key-billed turn reporting no token use also stops and asks.
+    worker.record_usage(Some(&AgentEvent::TurnDone {
+        backend: "Anthropic".into(),
+        input_tokens: 0,
+        output_tokens: 0,
+        tokens_unknown: false,
+        cost_usd: Some(0.0),
+        cost_is_estimate: false,
+    }));
+    let err = worker.check_build_budget(&mut ws, "claude-opus-5-5", true).unwrap_err();
+    assert_eq!(err.code, ErrorCode::OverLimit);
 }

@@ -85,11 +85,20 @@ pub const GHIDRA_STOPPED: &str = "ghidra-stopped";
 pub const GHIDRA_STOP_LOCK: &str = "ghidra-stop.lock";
 
 /// The current `craft.json` format version. Bumping it means appending a step to [`MANIFEST_STEPS`].
-pub const MANIFEST_VERSION: u32 = 8;
+pub const MANIFEST_VERSION: u32 = 9;
 
 /// The steps that bring an older `craft.json` forward; step `i` goes from version `i` to `i + 1`.
-const MANIFEST_STEPS: &[versioned::Step<Value>] =
-    &[manifest_v0_to_v1, manifest_v1_to_v2, manifest_v2_to_v3, manifest_v3_to_v4, manifest_v4_to_v5, manifest_v5_to_v6, manifest_v6_to_v7, manifest_v7_to_v8];
+const MANIFEST_STEPS: &[versioned::Step<Value>] = &[
+    manifest_v0_to_v1,
+    manifest_v1_to_v2,
+    manifest_v2_to_v3,
+    manifest_v3_to_v4,
+    manifest_v4_to_v5,
+    manifest_v5_to_v6,
+    manifest_v6_to_v7,
+    manifest_v7_to_v8,
+    manifest_v8_to_v9,
+];
 const _: () = assert!(MANIFEST_STEPS.len() == MANIFEST_VERSION as usize, "one step per craft.json version");
 
 /// Version 0 (no `version` field) has the same shape as version 1; only the number is new.
@@ -152,6 +161,13 @@ fn manifest_v6_to_v7(doc: &mut Value) -> Result<(), String> {
 /// new so an older build, which would read a could-not-run check as failed and drop its state when
 /// it saves, opens such a project read-only instead.
 fn manifest_v7_to_v8(doc: &mut Value) -> Result<(), String> {
+    if doc.is_object() { Ok(()) } else { Err("the manifest isn't a JSON object".into()) }
+}
+
+/// Version 9 adds the project's API-key spending limit (`build_budget_usd`), none by default. The
+/// number is new so an older build, which would drop it when it saves, opens such a project
+/// read-only instead.
+fn manifest_v8_to_v9(doc: &mut Value) -> Result<(), String> {
     if doc.is_object() { Ok(()) } else { Err("the manifest isn't a JSON object".into()) }
 }
 
@@ -554,6 +570,10 @@ pub struct Manifest {
     /// What generated pictures and 3D models may cost before the person is asked (US dollars).
     #[serde(default = "default_asset_budget")]
     pub asset_budget_usd: f64,
+    /// What API-key turns for this project may spend before the person is asked (US dollars); none
+    /// means no spending limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_budget_usd: Option<f64>,
     /// The person lets the builder generate pictures and 3D models (paid, so off until they turn
     /// it on; it also needs a key for an asset provider).
     #[serde(default)]
@@ -632,6 +652,7 @@ impl Manifest {
             allowed_actions: Vec::new(),
             last_reply: String::new(),
             asset_budget_usd: ASSET_BUDGET_USD,
+            build_budget_usd: None,
             generate_assets: false,
             app_in_root: false,
             start_files: Vec::new(),
@@ -660,6 +681,7 @@ impl Manifest {
     /// Take the fields the person owns from `other` (what's on disk).
     fn take_person_fields(&mut self, other: &Manifest) {
         self.asset_budget_usd = other.asset_budget_usd;
+        self.build_budget_usd = other.build_budget_usd;
         self.generate_assets = other.generate_assets;
         self.allowed_actions = other.allowed_actions.clone();
         self.builder.clone_from(&other.builder);
@@ -1105,11 +1127,19 @@ impl Workspace {
         // Ready stays ready; anything else can carry on (with a new conversation).
         copy.manifest.status = if m.status == Status::Ready { Status::Ready } else { Status::Stopped };
         copy.save()?;
-        let (budget, generate, builder, allowed, questions, approvals) =
-            (m.asset_budget_usd, m.generate_assets, m.builder.clone(), m.allowed_actions.clone(), m.questions, m.approvals.clone());
+        let (budget, build_budget, generate, builder, allowed, questions, approvals) = (
+            m.asset_budget_usd,
+            m.build_budget_usd,
+            m.generate_assets,
+            m.builder.clone(),
+            m.allowed_actions.clone(),
+            m.questions,
+            m.approvals.clone(),
+        );
         let language = Workspace::open(&self.root)?.manifest.website_language;
         copy.set_person(|c| {
             c.asset_budget_usd = budget;
+            c.build_budget_usd = build_budget;
             c.generate_assets = generate;
             c.builder = builder;
             c.allowed_actions = allowed;
