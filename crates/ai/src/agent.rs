@@ -788,7 +788,14 @@ impl AgentLoop {
                 let _ = events.send(AgentEvent::Status { text });
             }
         };
-        let summary = self.chain.get_mut(self.current).map(|slot| slot.model.turn(&req, say, &stop));
+        let summary = self.chain.get_mut(self.current).map(|slot| {
+            let _ = events.send(AgentEvent::Raw {
+                kind: crate::raw::RawKind::Request,
+                call_id: None,
+                text: crate::raw::scrub_request(&req),
+            });
+            slot.model.turn(&req, say, &stop)
+        });
         let mut accounted = None;
         let text = match summary {
             Some(Ok(r)) => {
@@ -883,6 +890,11 @@ impl AgentLoop {
             let r = if let Some(error) = prompt_error {
                 Err(error)
             } else {
+                let _ = events.send(AgentEvent::Raw {
+                    kind: crate::raw::RawKind::Request,
+                    call_id: None,
+                    text: crate::raw::scrub_request(&req),
+                });
                 slot.model.turn(
                     &req,
                     &mut |d| match d {
@@ -1616,6 +1628,60 @@ pub(crate) mod tests {
         let text = text.unwrap_or_default();
         assert!(text.contains(&"y".repeat(300)), "{text}");
         assert!(!text.contains("hunter2"), "{text}");
+    }
+
+    /// #547 (R2.9): each turn's request as sent (system prompt, tool list, history) is recorded in
+    /// the raw stream behind its own filter, redacted, with input tokens matching usage.
+    #[test]
+    fn a_turn_request_is_recorded_with_its_own_filter_and_redacted() {
+        let secret_key = "sk-test-abcdefghijklmnopqrstuvwxyz0123456789";
+        let host = Arc::new(FakeHost { calls: Mutex::default(), journal: Mutex::default() });
+        let turns = VecDeque::from([Ok(TurnResult {
+            message: Msg { role: Speaker::Assistant, blocks: vec![Block::Text { text: "reply".into() }] },
+            stop: StopReason::EndTurn,
+            usage: Usage { input_tokens: 123, output_tokens: 45, cache_read_tokens: 7, cache_write_tokens: 0 },
+            model: "claude-opus-5-5".into(),
+            follow_up: None,
+        })]);
+        let slot = ModelSlot {
+            name: "Fake".into(),
+            model: Box::new(Scripted { turns, seen: Arc::default() }),
+            local: false,
+            effort: None,
+            max_turns: 10,
+            context_tokens: 0,
+            tools: Default::default(),
+        };
+        let mut c = ApiConversation::start(host, vec![slot], LoopConfig { beginner: true, ..LoopConfig::default() }).unwrap();
+        let prompt = format!("hello with {secret_key} and password: hunter2");
+        c.send(&prompt);
+        let events = drain_until_done(&mut c, |_, _| {});
+
+        let mut log = crate::raw::RawLog::new("Fake");
+        log.record_sent(&prompt);
+        log.record(&events);
+
+        let requests: Vec<_> = log.entries().filter(|e| e.kind == crate::raw::RawKind::Request).collect();
+        assert_eq!(requests.len(), 1, "expected one Request entry: {:?}", log.entries().collect::<Vec<_>>());
+        let req_text = &requests[0].text;
+        assert!(req_text.contains("\"system\""), "{req_text}");
+        assert!(req_text.contains("\"tools\"") && req_text.contains("\"look\""), "{req_text}");
+        assert!(req_text.contains("\"messages\"") && req_text.contains("hello with"), "{req_text}");
+        assert!(!req_text.contains(secret_key), "secret key survived in:\n{req_text}");
+        assert!(!req_text.contains("hunter2"), "password survived in:\n{req_text}");
+
+        // Turning off the Requests filter hides only Request entries, leaving the rest visible.
+        let mut hidden = BTreeSet::new();
+        hidden.insert(crate::raw::RawFilter::Requests);
+        let visible: Vec<_> = log.entries().filter(|e| !hidden.contains(&e.kind.filter())).map(|e| e.kind).collect();
+        assert!(!visible.contains(&crate::raw::RawKind::Request), "{visible:?}");
+        assert!(visible.contains(&crate::raw::RawKind::Sent), "{visible:?}");
+        assert!(visible.contains(&crate::raw::RawKind::Received), "{visible:?}");
+        assert!(visible.contains(&crate::raw::RawKind::Note), "{visible:?}");
+
+        // Input tokens in TurnDone and the recorded Note match usage (123 + 7 = 130).
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone { input_tokens: 130, output_tokens: 45, .. })));
+        assert!(log.entries().any(|e| e.kind == crate::raw::RawKind::Note && e.text.contains("130 tokens in, 45 out")));
     }
 
     /// #2251: a builder that uses all its steps ends its turn, so the build goes on to its checks;
