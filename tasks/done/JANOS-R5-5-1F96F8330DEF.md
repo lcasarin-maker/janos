@@ -2,7 +2,7 @@
 id: "JANOS-R5-5-1F96F8330DEF"
 kind: "debt"
 title: "A setting a builder changes with `settings_set` (Deep mode only) stays in its own engine and file: the app's copy doesn't hear of it, and the app's ne…"
-status: "open"
+status: "done"
 severity: "P1"
 efecto: "codigo"
 tipo_tarea: "delicado"
@@ -30,3 +30,7 @@ Settings::save_to y UI flush_settings son escritores distintos; riesgo de estado
 Cambio de setting realizado en otro engine se conserva al guardar desde UI con lock/merge; regresión dos escritores.
 
 La prueba focal propuesta debe existir y fallar en la base antes de acreditar el candidato.
+
+## Cierre
+
+- Commit `bfe83873`, revisión ciega `126247d1` (`APROBADA`).
