@@ -374,7 +374,14 @@ impl RebuildRun {
                 if !continuing && !ws.capture_dir().exists() {
                     let _ = std::fs::remove_file(ws.transcript_path());
                 }
-                Some(hub.start_builder(&entry, opts.beginner, Some(ws.transcript_path()), run_deep, Some(notes::notes_dir(&ws.inbox_dir())))?)
+                Some(hub.start_builder_pinned(
+                    &entry,
+                    opts.beginner,
+                    Some(ws.transcript_path()),
+                    run_deep,
+                    Some(notes::notes_dir(&ws.inbox_dir())),
+                    ws.investigation_dir(),
+                )?)
             }
         };
         // A chosen extractor (an API backend, e.g. Kimi K3) takes a game's files out after a fresh
@@ -383,7 +390,7 @@ impl RebuildRun {
         let extractor = match extractor_entry {
             Some(e) if fresh && e.config.kind != BackendKind::AgentCli && !clean_room => {
                 let _ = std::fs::remove_file(ws.root.join(EXTRACT_TRANSCRIPT));
-                Some((e.config.name.clone(), hub.start_extractor(&e, opts.beginner, Some(ws.root.join(EXTRACT_TRANSCRIPT)))?))
+                Some((e.config.name.clone(), hub.start_extractor_pinned(&e, opts.beginner, Some(ws.root.join(EXTRACT_TRANSCRIPT)), ws.investigation_dir())?))
             }
             _ => None,
         };
@@ -787,19 +794,20 @@ impl Worker {
         emit_event(&self.feed, &self.tx, &self.wake, e);
     }
 
-    fn check_starting_project(&self) -> Result<(), ToolError> {
-        let expected = {
-            let mut starting = self.starting_project.lock().unwrap_or_else(PoisonError::into_inner);
-            match starting.clone() {
-                Some(root) => Some(root),
-                None => {
-                    let current = self.engine.session().project_root().map(|p| craft_anything_engine::workspace::normalized(&p));
-                    *starting = current.clone();
-                    current
-                }
+    fn starting_project_root(&self) -> Option<PathBuf> {
+        let mut starting = self.starting_project.lock().unwrap_or_else(PoisonError::into_inner);
+        match starting.clone() {
+            Some(root) => Some(root),
+            None => {
+                let current = self.engine.session().project_root().map(|p| craft_anything_engine::workspace::normalized(&p));
+                *starting = current.clone();
+                current
             }
-        };
-        if let Some(expected) = expected
+        }
+    }
+
+    fn check_starting_project(&self) -> Result<(), ToolError> {
+        if let Some(expected) = self.starting_project_root()
             && !self.engine.session().is_project(&expected)
         {
             self.stop.cancel();
@@ -818,13 +826,27 @@ impl Worker {
 
     fn call(&self, tool: &str, params: Value) -> Result<ToolOutput, ToolError> {
         self.stop.check()?;
-        self.check_starting_project()?;
+        let expected = self.starting_project_root();
+        if let Some(expected) = &expected
+            && !self.engine.session().is_project(expected)
+        {
+            self.stop.cancel();
+            return Err(ToolError::new(ErrorCode::Cancelled, "Stopped because another project is now open."));
+        }
         // The person started this run for this target, which is the consent for opening it.
-        let opts = CallOptions::new(Caller::Ui).with_consent(craft_anything_engine::Consent::Granted).with_cancel(self.stop.clone());
+        let mut opts = CallOptions::new(Caller::Ui).with_consent(craft_anything_engine::Consent::Granted).with_cancel(self.stop.clone());
+        if let Some(expected) = expected {
+            opts = opts.with_expected_project(expected);
+        }
         // Said as it happens, so a long step shows what it's doing and the feed counts it.
         let call_id = format!("run-{tool}");
         self.emit(RunEvent::Agent(AgentEvent::ToolStarted { call_id: call_id.clone(), tool: tool.to_string(), input: Value::Null }));
         let result = self.engine.call(tool, params, opts);
+        if let Err(ref e) = result
+            && e.code == ErrorCode::Cancelled
+        {
+            self.stop.cancel();
+        }
         self.emit(RunEvent::Agent(AgentEvent::ToolFinished { call_id, tool: tool.to_string(), ok: result.is_ok(), summary: String::new(), evidence_id: None }));
         result
     }

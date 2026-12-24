@@ -6093,3 +6093,65 @@ fn running_job_does_not_write_evidence_to_new_project() {
     assert!(worker.stop.is_cancelled(), "stop token is cancelled on project change");
     assert!(project_b.evidence_files().is_empty(), "later call must not write evidence into new project B");
 }
+
+#[test]
+fn running_job_does_not_write_evidence_to_new_project_under_concurrent_switch() {
+    use craft_anything_engine::project::{Project, Purpose};
+
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("sample.bin");
+    std::fs::write(&program, b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0").unwrap();
+
+    let ws_a = Workspace::create(dir.path(), "ProjectA", "Build A", TargetRef::None).unwrap();
+    let ws_b = Workspace::create(dir.path(), "ProjectB", "Build B", TargetRef::None).unwrap();
+
+    let worker = Arc::new(check_worker(&ws_a, true));
+    worker.attach(&ws_a).unwrap();
+
+    let project_b = Project::create(&ws_b.investigation_dir(), "ProjectB", Purpose::default()).unwrap();
+
+    // Hold the session lock while spawning `worker.call`, then switch the session to B before
+    // releasing the lock so `Engine::call_inner` is the atomic guard that observes B.
+    let mut session = worker.engine.session();
+    let worker_bg = Arc::clone(&worker);
+    let program_bg = program.clone();
+    let handle = std::thread::spawn(move || worker_bg.call("core_target_triage", json!({"path": program_bg.display().to_string()})));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    session.open_project(project_b.clone()).unwrap();
+    drop(session);
+
+    let err = handle.join().unwrap().unwrap_err();
+    assert_eq!(err.code, ErrorCode::Cancelled, "atomic session guard rejects concurrent project switch");
+    assert!(worker.stop.is_cancelled(), "worker stops after atomic rejection");
+    assert!(project_b.evidence_files().is_empty(), "concurrent project switch must not record evidence in B");
+}
+
+#[test]
+fn pinned_project_host_rejects_calls_after_project_switch() {
+    use crate::agent::ToolHost;
+    use craft_anything_engine::project::{Project, Purpose};
+
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("sample.bin");
+    std::fs::write(&program, b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0").unwrap();
+
+    let ws_a = Workspace::create(dir.path(), "ProjectA", "Build A", TargetRef::None).unwrap();
+    let ws_b = Workspace::create(dir.path(), "ProjectB", "Build B", TargetRef::None).unwrap();
+
+    let worker = check_worker(&ws_a, true);
+    worker.attach(&ws_a).unwrap();
+    let host = crate::PinnedProjectHost::new(worker.engine.clone(), ws_a.investigation_dir());
+
+    host.call("core_target_triage", json!({"path": program.display().to_string()}), true, CancelToken::default()).unwrap();
+    let project_a = Project::open(&ws_a.investigation_dir()).unwrap();
+    assert!(!project_a.evidence_files().is_empty(), "pinned host records evidence in A while A is open");
+
+    let project_b = Project::create(&ws_b.investigation_dir(), "ProjectB", Purpose::default()).unwrap();
+    worker.engine.session().open_project(project_b.clone()).unwrap();
+
+    let err = host.call("core_target_triage", json!({"path": program.display().to_string()}), true, CancelToken::default()).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Cancelled, "pinned host refuses call once B is open");
+    assert!(project_b.evidence_files().is_empty(), "pinned host must not write evidence into B");
+    host.journal("tool_call", json!({"tool": "leaked"}));
+    assert!(craft_anything_engine::journal::days(&project_b.root).is_empty(), "pinned host must not journal into B");
+}
