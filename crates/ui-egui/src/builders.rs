@@ -370,6 +370,36 @@ impl CraftApp {
         });
     }
 
+    /// Add a local coding agent by its chosen CLI program path, preserving any existing backends.
+    pub fn add_custom_cli_agent(&mut self, agent_id: &str, program: &str) {
+        let program = program.trim();
+        if program.is_empty() {
+            return;
+        }
+        if std::path::Path::new(program).is_dir() {
+            self.toast(
+                trf("{path} is a folder, so it can't be the agent's program.", &[("path", program)]),
+                true,
+            );
+            return;
+        }
+        let base_name = craft_anything_ai::cli_agents::display_for(agent_id);
+        let name = unique_backend_name(&self.backends, &base_name);
+        let config = BackendConfig {
+            name,
+            kind: BackendKind::AgentCli,
+            model: agent_id.to_string(),
+            base_url: None,
+            ssh_host: None,
+            enabled: true,
+        };
+        let options = craft_anything_ai::BackendOptions {
+            command: Some(program.to_string()),
+            ..Default::default()
+        };
+        self.add_backend_with_options(config, options, None);
+    }
+
     /// Remove an AI and its stored key.
     pub fn remove_backend(&mut self, name: &str) {
         let (hub, name) = (self.hub.clone(), name.to_string());
@@ -385,6 +415,18 @@ impl CraftApp {
         self.detect_backends();
         self.state.modal = Some(Modal::NeedBuilder { start });
     }
+}
+
+/// Pick a backend name that does not collide with any existing entry.
+fn unique_backend_name(existing: &[BackendConfig], base: &str) -> String {
+    let taken = |candidate: &str| existing.iter().any(|b| b.name == candidate);
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..1000)
+        .map(|i| format!("{base} {i}"))
+        .find(|candidate| !taken(candidate))
+        .unwrap_or_else(|| format!("{base} {}", existing.len() + 1))
 }
 
 /// A new program or folder can be another account (#170): stop naming the one the last check
