@@ -253,6 +253,10 @@ fn main() -> eframe::Result {
                 log::info!("window open");
                 CraftApp::setup_context(&cc.egui_ctx);
                 let mut app = CraftApp::new(engine, hub);
+                if let Some(render_state) = cc.wgpu_render_state.as_ref() {
+                    app.set_max_texture_dimension(render_state.device.limits().max_texture_dimension_2d);
+                }
+                app.clamp_window_to_texture_limit(&cc.egui_ctx);
                 if !is_nightly {
                     app.show_update_outcome_on_start();
                 }
@@ -676,5 +680,96 @@ mod graphics_tests {
         assert!(!refusal_dialog(build_flavor::BuildFlavor::NightlyV1, true, true));
         assert!(!refusal_dialog(build_flavor::BuildFlavor::NightlyV1, false, false));
         assert!(!refusal_dialog(build_flavor::BuildFlavor::Stable, true, false));
+    }
+
+    #[test]
+    fn window_pixels_respect_texture_limit() {
+        use eframe::egui;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.language = "en".into();
+        let engine = Engine::shared_with(Session::new(settings), Vec::new(), Vec::new());
+        let keys = craft_anything_ai::KeyStore::file_only(dir.path().join("keys.toml"));
+        let hub = Arc::new(AiHub::with_stores(engine.clone(), dir.path().join("config.toml"), keys));
+        let mut app = CraftApp::new(engine, hub);
+        app.persist = false;
+        app.headless = true;
+
+        let max_texture_px: u32 = 4096;
+        let scale: f32 = 2.0;
+        app.set_max_texture_dimension(max_texture_px);
+
+        let ctx = egui::Context::default();
+        CraftApp::setup_context(&ctx);
+
+        // 1. Restored window size above the GPU's 2D texture limit at synthetic DPI scale.
+        ctx.input_mut(|i| {
+            i.pixels_per_point = scale;
+            i.raw.viewports.insert(
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    native_pixels_per_point: Some(scale),
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(3000.0, 2500.0))),
+                    ..Default::default()
+                },
+            );
+        });
+        app.clamp_window_to_texture_limit(&ctx);
+        let mut restore_output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(3000.0, 2500.0))),
+                ..Default::default()
+            },
+            |_| {},
+        );
+        let restore_cmds: Vec<_> = restore_output.viewport_output.values().flat_map(|v| v.commands.clone()).collect();
+        restore_output.textures_delta.clear();
+        let restored_inner = restore_cmds
+            .iter()
+            .rev()
+            .find_map(|cmd| match cmd {
+                egui::ViewportCommand::InnerSize(sz) => Some(*sz),
+                _ => None,
+            })
+            .expect("restored oversized window must emit InnerSize clamp");
+        assert!(restored_inner.x * scale <= max_texture_px as f32, "restored width {}px > {max_texture_px}", restored_inner.x * scale);
+        assert!(restored_inner.y * scale <= max_texture_px as f32, "restored height {}px > {max_texture_px}", restored_inner.y * scale);
+        assert!(
+            restore_cmds
+                .iter()
+                .any(|cmd| matches!(cmd, egui::ViewportCommand::MaxInnerSize(sz) if sz.x * scale <= max_texture_px as f32 && sz.y * scale <= max_texture_px as f32))
+        );
+
+        // 2. Resized window (and changed DPI scale) above the GPU's 2D texture limit during draw.
+        let resize_scale: f32 = 2.5;
+        let mut raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2200.0, 1800.0))),
+            ..Default::default()
+        };
+        raw_input.viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                native_pixels_per_point: Some(resize_scale),
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2200.0, 1800.0))),
+                ..Default::default()
+            },
+        );
+        let mut output = ctx.run_ui(raw_input, |ui| {
+            app.show(ui);
+        });
+        let resize_cmds: Vec<_> = output.viewport_output.values().flat_map(|v| v.commands.clone()).collect();
+        output.textures_delta.clear();
+        let resized_inner = resize_cmds
+            .iter()
+            .rev()
+            .find_map(|cmd| match cmd {
+                egui::ViewportCommand::InnerSize(sz) => Some(*sz),
+                _ => None,
+            })
+            .expect("resized oversized window must emit InnerSize clamp");
+        assert!(resized_inner.x * resize_scale <= max_texture_px as f32, "resized width {}px > {max_texture_px}", resized_inner.x * resize_scale);
+        assert!(resized_inner.y * resize_scale <= max_texture_px as f32, "resized height {}px > {max_texture_px}", resized_inner.y * resize_scale);
+        assert!(resize_cmds.iter().any(|cmd| matches!(cmd, egui::ViewportCommand::MaxInnerSize(sz) if sz.x * resize_scale <= max_texture_px as f32 && sz.y * resize_scale <= max_texture_px as f32)));
     }
 }
