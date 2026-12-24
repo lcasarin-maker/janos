@@ -9,7 +9,7 @@ tipo_tarea: "delicado"
 madurez: "lista"
 depende_de: []
 close_check: {"cmd": "set -o pipefail; (out=$(cargo +stable test --offline -p craft-anything-ai study_receives_selected_browser_endpoint -- --nocapture 2>&1); rc=$?; printf \"%s\\n\" \"$out\"; [ \"$rc\" -eq 0 ] && printf \"%s\\n\" \"$out\" | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\") && (out=$(cargo +stable test --offline -p craft-anything-cli cli_rebuild_uses_selected_browser_endpoint -- --nocapture 2>&1); rc=$?; printf \"%s\\n\" \"$out\"; [ \"$rc\" -eq 0 ] && printf \"%s\\n\" \"$out\" | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\") && (out=$(cargo +stable test --offline -p craft-anything-ui-egui ui_rebuild_uses_selected_browser_endpoint -- --nocapture 2>&1); rc=$?; printf \"%s\\n\" \"$out\"; [ \"$rc\" -eq 0 ] && printf \"%s\\n\" \"$out\" | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\")", "expect": "exit_zero"}
-owns: ["apps/craft-anything-cli/src/rebuild_cmd.rs", "crates/ai/src/rebuild/study.rs", "crates/ai/src/rebuild/mod.rs", "crates/engine/src/tools/website_tools.rs", "crates/ui-egui/src/lib.rs", "tasks/backlog/JANOS-R2-9-DC1568AF9D9D.md"]
+owns: ["apps/craft-anything-cli/src/rebuild_cmd.rs", "crates/ai/src/rebuild/study.rs", "crates/ai/src/rebuild/mod.rs", "crates/engine/src/tools/website_tools.rs", "crates/ui-egui/src/lib.rs", "crates/ui-egui/src/state.rs", "crates/ui-egui/src/make.rs", "crates/ui-egui/src/project.rs", "tasks/backlog/JANOS-R2-9-DC1568AF9D9D.md"]
 roadmap_group: "R2.9"
 roadmap_line: 2674
 triage: "viable"

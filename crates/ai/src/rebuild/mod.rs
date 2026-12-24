@@ -164,6 +164,9 @@ pub struct RunOptions {
     /// When the person made the request: a stop of Ghidra after it holds even if the run starts
     /// later (it waited in the queue, or for a key store). Set when the options are made.
     pub asked: std::time::SystemTime,
+    /// Open a website target in a new tab of the person's own running browser (loopback CDP
+    /// endpoint) instead of a private browser.
+    pub cdp_endpoint: Option<String>,
 }
 
 impl Default for RunOptions {
@@ -183,6 +186,7 @@ impl Default for RunOptions {
             wake: Wake::default(),
             clean_room: None,
             asked: std::time::SystemTime::now(),
+            cdp_endpoint: None,
         }
     }
 }
@@ -341,6 +345,9 @@ impl RebuildRun {
     fn start_prepared(hub: &AiHub, mut ws: Workspace, opts: RunOptions) -> Result<RebuildRun, ToolError> {
         let cfg = hub.config();
         let entry = builder_backend(&cfg, opts.backend.as_deref().or_else(|| project_builder(&cfg, &ws)))?;
+        if let Some(ep) = opts.cdp_endpoint.as_deref() {
+            craft_anything_engine::tools::website_tools::validate_cdp_endpoint(ep)?;
+        }
         // The person's choice of mode is a session setting. A run that waited its turn uses the mode
         // now, not the one when it was queued; a tool holds the session while it starts a run, so it
         // passes the mode instead, and the saved settings are the last fallback.
@@ -1124,7 +1131,7 @@ impl Worker {
         let carrying_on = is_carrying_on(opts, kept.in_mode);
         let first = starts_with_study(opts, kept, capture_in_mode(ws, run_deep));
         if first {
-            self.study(ws, kind, run_deep)?;
+            self.study_with_browser(ws, kind, run_deep, opts.cdp_endpoint.as_deref())?;
             if let Some((name, ex)) = extractor {
                 self.extract(ws, kind, &name, ex)?;
             }
