@@ -72,7 +72,7 @@ pub fn window_edge(ctx: &egui::Context) {
         return;
     }
     let t = Tokens::get(ctx);
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("window-edge")));
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("window-edge")));
     let stroke = egui::Stroke::new(1.0, t.card_border);
     let r = ctx.content_rect().shrink(0.5);
     if !cfg!(windows) {
@@ -120,7 +120,7 @@ fn window_button(ui: &mut Ui, icon: &str, tip: &str, close: bool) -> egui::Respo
     let col = if hot && close { t.on_accent } else { t.icon };
     icons::paint(ui, egui::Rect::from_center_size(rect.center(), Vec2::splat(14.0)), icon, theme::icon::SM, col);
     widgets::focus_ring(ui, &resp, rect.shrink(3.0));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr(tip)));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr(tip)));
     resp.on_hover_text(tr(tip))
 }
 
@@ -133,7 +133,9 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     let bar = ui.max_rect();
     // Empty parts of the bar move the window and double-click maximises. This is registered
     // before the controls, so they get their own clicks.
-    let drag = ui.interact(bar, ui.id().with("titlebar-drag"), egui::Sense::click_and_drag() - egui::Sense::FOCUSABLE);
+    // Not focusable: it's the window's own frame, with nothing a key could do, so tabbing
+    // stopped on a nameless strip (#2813). Moving the window from the keyboard is the system's.
+    let drag = ui.interact(bar, ui.scope_id().with("titlebar-drag"), egui::Sense::click_and_drag() - egui::Sense::FOCUSABLE);
     if edge_at(&ctx).is_none() && drag.drag_started_by(egui::PointerButton::Primary) {
         ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
@@ -153,7 +155,8 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // reaches the top of the screen, and land there instead of over the app mark.
         ui.add_space(if NATIVE_FRAME { NATIVE_BUTTONS_WIDTH } else { 12.0 } * s);
         let home = ui.add(crate::app_icon(22.0 * s).sense(egui::Sense::click()));
-        home.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, home.enabled(), tr("Home")));
+        // A button to Home, named as its tooltip says; egui gave the picture no name (#2813).
+        home.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Home")));
         if home.on_hover_text(tr("Home")).clicked() {
             app.state.screen = Screen::Home;
         }
@@ -260,7 +263,7 @@ fn usage_pill(app: &CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let text = if u.priced { crate::usage::cost_short(u) } else { crate::usage::token_total(u, true) };
     let r = widgets::pill_sized(ui, &text, t.text_dim, t.raised, theme::CAPTION * scale(ui.ctx()));
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
     r.on_hover_ui(|ui| {
         ui.label(RichText::new(tr("AI use this session")).font(theme::semibold(theme::SMALL)));
         ui.label(crate::usage::explain(u, "Since Craft Anything opened."));
@@ -288,7 +291,7 @@ fn download_pill(ui: &mut Ui, title: &str, fraction: Option<f32>) -> egui::Respo
     ui.painter().rect_filled(egui::Rect::from_min_size(track.min, Vec2::new(track.width() * f, track.height())), 1.5 * s, t.accent);
     widgets::focus_ring(ui, &resp, rect);
     widgets::animate(ui, std::time::Duration::from_millis(250));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text.clone()));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text.clone()));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -315,7 +318,7 @@ fn deep_toggle(app: &mut CraftApp, ui: &mut Ui) {
     let knob_x = egui::lerp(sw.left() + 6.0 * s..=sw.right() - 6.0 * s, how);
     ui.painter().circle_filled(egui::pos2(knob_x, sw.center().y), 4.5 * s, t.on_accent);
     widgets::focus_ring(ui, &resp, rect);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, !deep, tr("Clean room")));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, !deep, tr("Clean room")));
     let resp = resp.on_hover_ui(|ui| {
         ui.label(RichText::new(tr("Clean room or Deep")).font(theme::semibold(theme::SMALL)));
         ui.label(tr(
@@ -365,6 +368,7 @@ fn backend_picker(app: &mut CraftApp, ui: &mut Ui) {
                 }
             })
             .response;
+        // Named for the "AI" its text starts with; the choice is its value (#2813).
         widgets::named(picker, "AI").on_hover_text(tr("Which AI answers your questions"));
     });
     if let Some(c) = choice {

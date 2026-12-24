@@ -2,7 +2,8 @@
 //! compare it with and nothing may be added to it for our sake (no `--screenshot` option, no
 //! mechanics sheet), so it's judged by what it does for itself: its build, then its tests.
 
-use super::super::check::{OwnTestsOutcome, own_build_check, own_tests_check};
+use super::super::baseline;
+use super::super::check::{OwnTestsOutcome, own_build_check, own_tests_run};
 use super::*;
 
 pub struct OwnBuildCheck;
@@ -32,13 +33,19 @@ impl Check for OwnTestsCheck {
 
     fn run(&self, cx: &mut CheckCx) -> Result<CheckResult, ToolError> {
         let app = cx.ws.app_dir();
-        let (outcome, note) = own_tests_check(&app, stacks::toolchain_for(&cx.ws.manifest.stack, cx.ws.manifest.toolchain.as_deref(), &app), &cx.stop(), &[])?;
+        let tool = stacks::toolchain_for(&cx.ws.manifest.stack, cx.ws.manifest.toolchain.as_deref(), &app);
+        // What the tests did before the request (R2.7), unless the person turned that off: a
+        // test that was failing already isn't held against the build.
+        let before = cx.worker.own_tests_baseline(&cx.ws.root);
+        let run = own_tests_run(&app, tool, 30, &cx.stop(), &[])?;
+        let (outcome, note) = baseline::judge(before.as_ref(), tool.map_or("", |t| t.name.as_str()), run);
+        cx.worker.own_tests_checked(&cx.ws.root, cx.round, outcome)?;
         // No suite declared: the check doesn't apply. A runner that found no tests isn't a pass:
         // it couldn't run, said as such.
         Ok(match outcome {
-            OwnTestsOutcome::NotApplicable => CheckResult::not_applicable(self.id(), cx.round, note),
+            OwnTestsOutcome::NotApplicable | OwnTestsOutcome::Skipped => CheckResult::not_applicable(self.id(), cx.round, note),
             OwnTestsOutcome::NoneFound => CheckResult::could_not_run(self.id(), cx.round, note),
-            _ => CheckResult::new(self.id(), cx.round, outcome == OwnTestsOutcome::Passed, note),
+            _ => CheckResult::new(self.id(), cx.round, outcome != OwnTestsOutcome::Failed, note),
         })
     }
 }
