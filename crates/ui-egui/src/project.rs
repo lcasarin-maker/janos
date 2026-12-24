@@ -279,6 +279,7 @@ impl CraftApp {
         // but not for a second start of a project already building, which is turned down.
         if !self.runs.is_running(&ws.root) && self.runs.position(&ws.root).is_none() {
             self.last_run.remove(&ws.root);
+            let _ = craft_anything_engine::tools::run_usage::RunUsage::clear(&ws.root);
         }
         self.runs.start(&self.hub, ws, opts)
     }
@@ -345,6 +346,13 @@ impl CraftApp {
             self.preview = None;
             self.read_conversation(&ws);
             self.load_asked(&ws);
+            if !self.last_run.contains_key(&root)
+                && !self.runs.is_running(&root)
+                && self.runs.position(&root).is_none()
+                && let Some(tally) = crate::usage::RunTally::load(&root)
+            {
+                self.last_run.insert(root.clone(), tally);
+            }
         }
         self.workspace = Some(ws.clone());
         if remember {

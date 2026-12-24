@@ -2,7 +2,7 @@
 id: "JANOS-R5-3-ECBE888C6B09"
 kind: "debt"
 title: "The Try again line is kept in memory only: after a restart the error card has no line, and the CLI and MCP see each turn's `TurnDone` but no run total"
-status: "open"
+status: "done"
 severity: "P2"
 efecto: "codigo"
 tipo_tarea: "desarrollo_normal"

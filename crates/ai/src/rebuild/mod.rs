@@ -416,6 +416,7 @@ impl RebuildRun {
             left_notes_are_a_request(&mut ws);
         }
         let root = ws.root.clone();
+        let _ = craft_anything_engine::tools::run_usage::RunUsage::clear(&root);
         // The project's conversation: the run keeps it in the folder as it goes.
         let feed = Arc::new(Mutex::new(feed::FeedLog::open(&ws)));
         if let Some(shown) = opts.shown.clone() {
@@ -440,7 +441,7 @@ impl RebuildRun {
             notes: notes.clone(),
             feed: feed.clone(),
             assets: false,
-            usage: Some(UsageClock { root: root.clone(), since: Instant::now() }),
+            usage: Some(UsageClock::new(root.clone())),
             self_check: None,
             reset_progress_after_notes: false,
             taken_in_turn: Vec::new(),
@@ -707,6 +708,13 @@ struct Worker {
 struct UsageClock {
     root: PathBuf,
     since: Instant,
+    run: craft_anything_engine::tools::run_usage::RunUsage,
+}
+
+impl UsageClock {
+    fn new(root: PathBuf) -> Self {
+        Self { root, since: Instant::now(), run: Default::default() }
+    }
 }
 
 /// How often a long agent turn saves the time worked so far, so a crash loses little of it.
@@ -798,6 +806,10 @@ impl Worker {
             }
         });
         if let Some(AgentEvent::TurnDone { input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate, .. }) = turn {
+            clock.run.add_turn(*input_tokens, *output_tokens, *tokens_unknown, *cost_usd, *cost_is_estimate);
+            if let Err(e) = clock.run.save(&clock.root) {
+                log::warn!("Couldn't save the run's usage in {}: {}", clock.root.display(), e.message);
+            }
             self.turn_unknown_cost =
                 crate::billing::turn_unknown_cost_reason(self.turn_billing, *input_tokens, *output_tokens, *tokens_unknown, *cost_usd, *cost_is_estimate);
         }

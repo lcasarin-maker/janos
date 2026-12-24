@@ -493,6 +493,7 @@ fn rebuild_status(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolEr
         "note": m.note,
         "last_check": m.checks.last(),
         "waiting": Inbox::new(ws.inbox_dir()).pending().len(),
+        "run_usage": craft_anything_engine::tools::run_usage::RunUsage::read(&ws.root),
     })))
 }
 

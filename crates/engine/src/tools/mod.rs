@@ -81,6 +81,7 @@ pub mod asset_tools;
 pub mod assets;
 pub mod interaction_tools;
 pub mod project_tools;
+pub mod run_usage;
 // Pinned builds: kept copies of a project's build, and what they started.
 pub mod pin_tools;
 pub mod setup_tools;

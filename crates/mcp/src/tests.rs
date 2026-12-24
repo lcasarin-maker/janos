@@ -1256,3 +1256,30 @@ fn builder_sandbox_config_refuses_deep_mode_without_a_sandbox() {
     assert_eq!(open.run(&format!("touch '{}'", marker.display())), Ok(0));
     assert!(marker.exists());
 }
+
+#[test]
+fn mcp_project_show_exposes_run_usage() {
+    use craft_anything_engine::tools::run_usage::RunUsage;
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(dir.path(), "McpRunUsage", "Build", TargetRef::None).unwrap();
+    let mut usage = RunUsage::default();
+    usage.add_turn(500, 200, false, Some(0.15), false);
+    usage.add_turn(300, 100, false, None, true);
+    usage.save(&ws.root).unwrap();
+
+    let out = run_with(
+        ServerOptions { all_tools: true, ..ServerOptions::default() },
+        &[req(1, "tools/call", json!({"name": "project_show", "arguments": {"project": ws.root}}))],
+    );
+    let res = &response(&out, 1)["result"];
+    assert_eq!(res["isError"], false, "{res}");
+    let body: Value = serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
+    let run_usage = &body["result"]["run_usage"];
+    assert_eq!(run_usage["turns"], 2, "{body}");
+    assert_eq!(run_usage["input_tokens"], 800, "{body}");
+    assert_eq!(run_usage["output_tokens"], 300, "{body}");
+    assert_eq!(run_usage["cost_unknown"], true, "{body}");
+    assert!(run_usage["cost_usd"].is_null(), "{body}");
+}
