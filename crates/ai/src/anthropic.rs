@@ -2,7 +2,10 @@
 //! server-side fallbacks.
 
 use crate::http::{self, SseEvent};
-use crate::model::{Block, ChatModel, Delta, Effort, Msg, Speaker, Stop, StopReason, ToolDef, TurnRequest, TurnResult, Usage};
+use crate::model::{
+    Block, ChatModel, Delta, Effort, ImageLimits, MAX_IMAGE_BYTES, MAX_REQUEST_IMAGES, MAX_REQUEST_IMAGE_BYTES, Msg, Speaker, Stop, StopReason, ToolDef,
+    TurnRequest, TurnResult, Usage,
+};
 use crate::requests::{Count, Reported, Said, Tag};
 use craft_anything_engine::ai_requests::RequestType;
 use craft_anything_evidence::{ErrorCode, ToolError};
@@ -40,6 +43,14 @@ pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 /// written (`thinking.block_binding`).
 pub const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 pub const MAX_TOKENS: u32 = 64_000;
+
+/// Picture limits enforced before sending a request to Anthropic's Messages API.
+pub const IMAGE_LIMITS: ImageLimits = ImageLimits {
+    max_count: MAX_REQUEST_IMAGES,
+    max_total_bytes: MAX_REQUEST_IMAGE_BYTES,
+    max_image_bytes: MAX_IMAGE_BYTES,
+    max_dimension: 8_000,
+};
 
 /// Most content blocks we track in one response.
 const MAX_BLOCKS: usize = 4096;
@@ -392,6 +403,7 @@ impl http::Reply for StreamState {
 
 impl ChatModel for Anthropic {
     fn turn(&mut self, req: &TurnRequest<'_>, on_delta: &mut dyn FnMut(Delta), stop: &Stop) -> Result<TurnResult, ToolError> {
+        crate::model::validate_request_images(req.messages, IMAGE_LIMITS)?;
         let agent = http::stream_agent(self.stream_limit);
         let count = Count::of(&self.backend, &self.model, &req.tag).map(|c| Count { stop: Some(stop), ..c });
         let (body, call) = http::post_json(&agent, "Anthropic", &self.url("messages"), &self.headers(), &self.body(req), count)?;
