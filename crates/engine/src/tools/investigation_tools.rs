@@ -214,9 +214,29 @@ struct CachedInvestigation {
     /// Only a successful file read establishes this identity. Local writers invalidate it;
     /// revision-checked updates always read the file again under their interprocess lock.
     loaded: Option<(PathBuf, String)>,
+    /// Incremented on every local `cache` write so an out-of-lock refresh does not
+    /// overwrite a concurrent update made while reading and hashing `state.json`.
+    epoch: u64,
 }
 
 type Slot = Mutex<CachedInvestigation>;
+
+pub(crate) struct RefreshSeed {
+    directory: PathBuf,
+    previous_loaded: Option<(PathBuf, String)>,
+    epoch: u64,
+}
+
+enum PreparedState {
+    Unchanged,
+    Missing,
+    Loaded { value: Investigation, loaded: (PathBuf, String) },
+}
+
+pub(crate) struct PreparedRefresh {
+    epoch: u64,
+    state: PreparedState,
+}
 
 /// The last loaded state, for clients that cannot read the project while drawing. Writers and
 /// project refreshes update this snapshot; an external writer is picked up by open_project.
@@ -225,34 +245,71 @@ pub fn cached(session: &Session) -> Investigation {
 }
 
 pub(crate) fn cache(session: &mut Session, investigation: Investigation) {
-    let next = CachedInvestigation { value: investigation, loaded: None };
     match session.ext.get::<Slot>() {
-        Some(slot) => *slot.lock().unwrap_or_else(PoisonError::into_inner) = next,
-        None => session.ext.insert(Arc::new(Mutex::new(next))),
+        Some(slot) => {
+            let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.epoch = guard.epoch.wrapping_add(1);
+            guard.value = investigation;
+            guard.loaded = None;
+        }
+        None => session.ext.insert(Arc::new(Mutex::new(CachedInvestigation { value: investigation, loaded: None, epoch: 1 }))),
+    }
+}
+
+pub(crate) fn refresh_seed(session: &Session, project_root: &std::path::Path) -> RefreshSeed {
+    let (previous_loaded, epoch) = session
+        .ext
+        .get::<Slot>()
+        .map(|slot| {
+            let guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            (guard.loaded.clone(), guard.epoch)
+        })
+        .unwrap_or((None, 0));
+    RefreshSeed { directory: project_root.join("investigation"), previous_loaded, epoch }
+}
+
+impl RefreshSeed {
+    /// Read and hash `investigation/state.json` without holding the session lock.
+    pub(crate) fn load(self) -> PreparedRefresh {
+        let bytes = match std::fs::read(self.directory.join("state.json")) {
+            Ok(bytes) => bytes,
+            Err(_) => return PreparedRefresh { epoch: self.epoch, state: PreparedState::Missing },
+        };
+        let loaded = (self.directory, craft_anything_evidence::sha256_hex(&bytes));
+        if self.previous_loaded.as_ref() == Some(&loaded) {
+            return PreparedRefresh { epoch: self.epoch, state: PreparedState::Unchanged };
+        }
+        PreparedRefresh {
+            epoch: self.epoch,
+            state: PreparedState::Loaded { value: serde_json::from_slice(&bytes).unwrap_or_default(), loaded },
+        }
+    }
+}
+
+pub(crate) fn apply_refresh(session: &mut Session, prepared: PreparedRefresh, switched: bool) {
+    let current_epoch = session.ext.get::<Slot>().map(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).epoch).unwrap_or(0);
+    if !switched && current_epoch != prepared.epoch {
+        return;
+    }
+    match prepared.state {
+        PreparedState::Unchanged => {}
+        PreparedState::Missing => cache(session, Investigation::default()),
+        PreparedState::Loaded { value, loaded } => {
+            cache(session, value);
+            if let Some(slot) = session.ext.get::<Slot>() {
+                slot.lock().unwrap_or_else(PoisonError::into_inner).loaded = Some(loaded);
+            }
+        }
     }
 }
 
 /// Refresh the display snapshot without reparsing unchanged state. Compare the bytes, not a
 /// timestamp or a revision alone: another writer can preserve either while changing the file.
+#[allow(dead_code)]
 pub(crate) fn refresh(session: &mut Session) {
-    let Some(directory) = dir(session) else { return };
-    let bytes = match std::fs::read(directory.join("state.json")) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            cache(session, Investigation::default());
-            return;
-        }
-    };
-    let loaded = (directory, craft_anything_evidence::sha256_hex(&bytes));
-    if let Some(slot) = session.ext.get::<Slot>()
-        && slot.lock().unwrap_or_else(PoisonError::into_inner).loaded.as_ref() == Some(&loaded)
-    {
-        return;
-    }
-    cache(session, serde_json::from_slice(&bytes).unwrap_or_default());
-    if let Some(slot) = session.ext.get::<Slot>() {
-        slot.lock().unwrap_or_else(PoisonError::into_inner).loaded = Some(loaded);
-    }
+    let Some(project) = session.project.as_ref() else { return };
+    let prepared = refresh_seed(session, &project.root).load();
+    apply_refresh(session, prepared, false);
 }
 
 fn dir(session: &Session) -> Option<PathBuf> {

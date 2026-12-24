@@ -228,3 +228,90 @@ fn external_investigation_rewrites_remain_visible_with_identical_metadata() {
     session.open_project(project).unwrap();
     assert_eq!(investigation_tools::cached(&session).findings[0].statement, "fixed");
 }
+
+#[test]
+fn hashing_outside_lock_preserves_concurrent_updates() {
+    use craft_anything_engine::{CallOptions, CancelToken, Caller, Ctx};
+    use craft_anything_evidence::{Severity, Unknown};
+    use std::sync::{Arc, Barrier, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = project(&dir.path().join("project.cany"));
+    let ev_initial = evidence(0, 64);
+    project.store_evidence(&ev_initial).unwrap();
+
+    let state_path = project.root.join("investigation/state.json");
+    write_atomic(
+        &state_path,
+        &serde_json::to_vec(&json!({
+            "revision": 1,
+            "findings": [{"id": "fnd_1", "statement": "initial", "evidence_ids": [ev_initial.id], "confidence": "observed"}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let session = Arc::new(Mutex::new(Session::isolated(dir.path())));
+    Session::open_project_locked(&session, project.clone()).unwrap();
+
+    // External disk changes that the refresh will scan, read, and hash outside the lock.
+    let ev_disk = evidence(1, 128);
+    project.store_evidence(&ev_disk).unwrap();
+
+    let entered_io = Arc::new(Barrier::new(2));
+    let concurrent_done = Arc::new(Barrier::new(2));
+
+    let refresh_session = Arc::clone(&session);
+    let refresh_project = project.clone();
+    let entered_io_bg = Arc::clone(&entered_io);
+    let concurrent_done_bg = Arc::clone(&concurrent_done);
+
+    let handle = std::thread::spawn(move || {
+        let seed = {
+            let guard = refresh_session.lock().unwrap();
+            guard.project_open_seed(&refresh_project)
+        };
+        entered_io_bg.wait();
+        let prepared = seed.load(refresh_project).unwrap();
+        concurrent_done_bg.wait();
+        let mut guard = refresh_session.lock().unwrap();
+        guard.apply_project_open(prepared);
+    });
+
+    // Wait until the refresh thread has released the session lock to scan/read/hash.
+    entered_io.wait();
+
+    // Another tool can acquire the session lock immediately without blocking on disk I/O/hashing.
+    let ev_concurrent = evidence(2, 64);
+    let unk_concurrent = Unknown::new("Concurrent question?", "native", Severity::Medium);
+    {
+        let mut guard = session.try_lock().expect("session lock must not be held during scan/read/hash");
+        guard.record(ev_concurrent.clone()).unwrap();
+        guard.put_unknown(unk_concurrent.clone()).unwrap();
+        let handoff_tool = investigation_tools::specs().into_iter().find(|s| s.id == "core_handoff_write").unwrap();
+        let progress = |_: craft_anything_engine::Progress| {};
+        let mut ctx = Ctx {
+            tool: handoff_tool.id,
+            session: &mut guard,
+            cancel: CancelToken::default(),
+            progress: &progress,
+            caller: Caller::Agent,
+        };
+        (handoff_tool.run)(&mut ctx, json!({"text": "concurrent handoff"})).unwrap();
+        let _ = CallOptions::new(Caller::Agent);
+    }
+
+    concurrent_done.wait();
+    handle.join().unwrap();
+
+    let guard = session.lock().unwrap();
+    assert_eq!(guard.evidence(&ev_initial.id), Some(&ev_initial));
+    assert_eq!(guard.evidence(&ev_disk.id), Some(&ev_disk), "refresh must still load new disk evidence");
+    assert_eq!(guard.evidence(&ev_concurrent.id), Some(&ev_concurrent), "concurrent evidence must not be clobbered");
+    assert_eq!(guard.unknown(&unk_concurrent.id), Some(&unk_concurrent), "concurrent unknown must not be clobbered");
+    assert_eq!(
+        investigation_tools::cached(&guard).handoff.as_deref(),
+        Some("concurrent handoff"),
+        "concurrent investigation update must not be overwritten by stale snapshot"
+    );
+}
