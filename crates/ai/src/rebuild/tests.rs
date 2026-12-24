@@ -607,6 +607,7 @@ fn notes_added_while_it_works_reach_the_agent_at_its_next_step() {
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
+        starting_project: Mutex::default(),
         assets: false,
         usage: None,
         self_check: None,
@@ -755,6 +756,7 @@ fn notes_worker(ws: &Workspace, run: &RebuildRun) -> Worker {
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
+        starting_project: Mutex::default(),
         assets: false,
         usage: None,
         self_check: None,
@@ -1936,6 +1938,7 @@ fn an_api_backend_builds_with_the_build_tools() {
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
+        starting_project: Mutex::default(),
         assets: false,
         usage: None,
         self_check: None,
@@ -2171,6 +2174,7 @@ fn the_mechanics_sheet_is_required_without_claiming_effective_behavior() {
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
+        starting_project: Mutex::default(),
         assets: false,
         usage: None,
         self_check: None,
@@ -3796,6 +3800,7 @@ pub(crate) fn check_worker(ws: &Workspace, deep: bool) -> Worker {
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
+        starting_project: Mutex::default(),
     }
 }
 
@@ -4444,6 +4449,7 @@ fn preparing_the_builders_agent_does_not_lock_up() {
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
+        starting_project: Mutex::default(),
         assets: false,
         usage: None,
         self_check: None,
@@ -4489,6 +4495,7 @@ fn the_run_answers_the_builders_own_check_during_its_turn() {
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
+        starting_project: Mutex::default(),
         assets: false,
         usage: None,
         self_check: Some((Arc::new(SheetKind), 90.0)),
@@ -4530,6 +4537,7 @@ fn a_stopped_build_answers_the_check_it_took() {
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
+        starting_project: Mutex::default(),
         assets: false,
         usage: None,
         self_check: Some((Arc::new(SheetKind), 90.0)),
@@ -4691,6 +4699,7 @@ fn decompiling_once_is_remembered_by_the_project() {
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
+        starting_project: Mutex::default(),
         assets: false,
         usage: None,
         self_check: None,
@@ -4758,6 +4767,7 @@ fn a_build_says_why_it_refused_a_tool_that_needs_consent() {
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
+        starting_project: Mutex::default(),
         assets: false,
         usage: None,
         self_check: None,
@@ -5009,6 +5019,7 @@ fn a_note_the_builder_took_at_a_step_joins_the_feed_and_isnt_sent_again() {
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
+        starting_project: Mutex::default(),
         assets: false,
         usage: None,
         self_check: None,
@@ -5474,6 +5485,7 @@ fn a_session_left_on_another_computer_starts_a_new_one_from_the_project() {
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
+        starting_project: Mutex::default(),
         assets: false,
         usage: None,
         self_check: None,
@@ -5532,6 +5544,7 @@ fn a_missing_session_with_nothing_to_start_from_is_said_plainly() {
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
+        starting_project: Mutex::default(),
         assets: false,
         usage: None,
         self_check: None,
@@ -5601,6 +5614,7 @@ fn the_builders_conversation_travels_with_the_project() {
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
+        starting_project: Mutex::default(),
         assets: false,
         usage: None,
         self_check: None,
@@ -5681,6 +5695,7 @@ fn waiting_for_another_analysis(d: &Path, limit_secs: u64) -> (Worker, std::sync
         keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
         kept_checks: Mutex::default(),
         long_step: Default::default(),
+        starting_project: Mutex::default(),
         assets: false,
         usage: None,
         self_check: None,
@@ -5777,6 +5792,7 @@ fn a_later_run_opens_the_projects_program_again_for_the_builder() {
             keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
             kept_checks: Mutex::default(),
             long_step: Default::default(),
+        starting_project: Mutex::default(),
             assets: false,
             usage: None,
             self_check: None,
@@ -6048,4 +6064,94 @@ fn builder_sandbox_worker_run_refuses_remote_before_ssh_checks() {
         assert_eq!(err_remote.code, ErrorCode::BadSettings);
         assert!(err_remote.message.contains("another computer"), "{}", err_remote.message);
     }
+}
+
+#[test]
+fn running_job_does_not_write_evidence_to_new_project() {
+    use craft_anything_engine::project::{Project, Purpose};
+
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("sample.bin");
+    std::fs::write(&program, b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0").unwrap();
+
+    let ws_a = Workspace::create(dir.path(), "ProjectA", "Build A", TargetRef::None).unwrap();
+    let ws_b = Workspace::create(dir.path(), "ProjectB", "Build B", TargetRef::None).unwrap();
+
+    let worker = check_worker(&ws_a, true);
+    worker.attach(&ws_a).unwrap();
+
+    worker.call("core_target_triage", json!({"path": program.display().to_string()})).unwrap();
+    let project_a = Project::open(&ws_a.investigation_dir()).unwrap();
+    assert!(!project_a.evidence_files().is_empty(), "initial call records evidence in starting project A");
+
+    let project_b = Project::create(&ws_b.investigation_dir(), "ProjectB", Purpose::default()).unwrap();
+    worker.engine.session().open_project(project_b.clone()).unwrap();
+    assert!(project_b.evidence_files().is_empty(), "project B starts with no evidence");
+
+    let err = worker.call("core_target_triage", json!({"path": program.display().to_string()})).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Cancelled, "job stops cleanly when another project is open");
+    assert!(worker.stop.is_cancelled(), "stop token is cancelled on project change");
+    assert!(project_b.evidence_files().is_empty(), "later call must not write evidence into new project B");
+}
+
+#[test]
+fn running_job_does_not_write_evidence_to_new_project_under_concurrent_switch() {
+    use craft_anything_engine::project::{Project, Purpose};
+
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("sample.bin");
+    std::fs::write(&program, b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0").unwrap();
+
+    let ws_a = Workspace::create(dir.path(), "ProjectA", "Build A", TargetRef::None).unwrap();
+    let ws_b = Workspace::create(dir.path(), "ProjectB", "Build B", TargetRef::None).unwrap();
+
+    let worker = Arc::new(check_worker(&ws_a, true));
+    worker.attach(&ws_a).unwrap();
+
+    let project_b = Project::create(&ws_b.investigation_dir(), "ProjectB", Purpose::default()).unwrap();
+
+    // Hold the session lock while spawning `worker.call`, then switch the session to B before
+    // releasing the lock so `Engine::call_inner` is the atomic guard that observes B.
+    let mut session = worker.engine.session();
+    let worker_bg = Arc::clone(&worker);
+    let program_bg = program.clone();
+    let handle = std::thread::spawn(move || worker_bg.call("core_target_triage", json!({"path": program_bg.display().to_string()})));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    session.open_project(project_b.clone()).unwrap();
+    drop(session);
+
+    let err = handle.join().unwrap().unwrap_err();
+    assert_eq!(err.code, ErrorCode::Cancelled, "atomic session guard rejects concurrent project switch");
+    assert!(worker.stop.is_cancelled(), "worker stops after atomic rejection");
+    assert!(project_b.evidence_files().is_empty(), "concurrent project switch must not record evidence in B");
+}
+
+#[test]
+fn pinned_project_host_rejects_calls_after_project_switch() {
+    use crate::agent::ToolHost;
+    use craft_anything_engine::project::{Project, Purpose};
+
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("sample.bin");
+    std::fs::write(&program, b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0").unwrap();
+
+    let ws_a = Workspace::create(dir.path(), "ProjectA", "Build A", TargetRef::None).unwrap();
+    let ws_b = Workspace::create(dir.path(), "ProjectB", "Build B", TargetRef::None).unwrap();
+
+    let worker = check_worker(&ws_a, true);
+    worker.attach(&ws_a).unwrap();
+    let host = crate::PinnedProjectHost::new(worker.engine.clone(), ws_a.investigation_dir());
+
+    host.call("core_target_triage", json!({"path": program.display().to_string()}), true, CancelToken::default()).unwrap();
+    let project_a = Project::open(&ws_a.investigation_dir()).unwrap();
+    assert!(!project_a.evidence_files().is_empty(), "pinned host records evidence in A while A is open");
+
+    let project_b = Project::create(&ws_b.investigation_dir(), "ProjectB", Purpose::default()).unwrap();
+    worker.engine.session().open_project(project_b.clone()).unwrap();
+
+    let err = host.call("core_target_triage", json!({"path": program.display().to_string()}), true, CancelToken::default()).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Cancelled, "pinned host refuses call once B is open");
+    assert!(project_b.evidence_files().is_empty(), "pinned host must not write evidence into B");
+    host.journal("tool_call", json!({"tool": "leaked"}));
+    assert!(craft_anything_engine::journal::days(&project_b.root).is_empty(), "pinned host must not journal into B");
 }
