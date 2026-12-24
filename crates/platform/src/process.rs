@@ -1167,7 +1167,7 @@ impl Launch {
     /// it. Dropping the handle leaves the program running.
     pub fn start_watched(self) -> Result<Launched, ToolError> {
         let name = self.display();
-        let (program, lead, _shield) = wrap_with_shield(&self.program, self.shield.as_ref());
+        let (program, lead, shield) = wrap_with_shield(&self.program, self.shield.as_ref());
         let mut cmd = std::process::Command::new(&program);
         cmd.args(&lead).args(&self.args).stdin(Stdio::null());
         use_search_path(&mut cmd);
@@ -1201,7 +1201,8 @@ impl Launch {
             }
         }
         let child = spawn_retrying(|| wrap.spawn()).map_err(|e| spawn_error(&name, &self.program, self.cwd.as_deref(), e, self.remediation.as_deref()))?;
-        let launched = Launched { pid: child.id(), started: Instant::now(), state: Arc::new(Mutex::new(LaunchState { child: Some(child), ended: None })) };
+        let launched =
+            Launched { pid: child.id(), started: Instant::now(), state: Arc::new(Mutex::new(LaunchState { child: Some(child), ended: None, shield })) };
         // Reap it when it closes. If no thread can be made the child still runs (and `ended`
         // stays unknown); on Unix it stays a zombie until we exit, which is harmless.
         let watched = launched.clone();
@@ -1279,6 +1280,8 @@ pub struct Launched {
 struct LaunchState {
     child: Option<Box<dyn process_wrap::std::ChildWrapper>>,
     ended: Option<Ended>,
+    /// Keeps the sandbox shield (and its host network relay) alive until the child finishes.
+    shield: Option<crate::sandbox::ConfigShield>,
 }
 
 /// How a launched program ended.
@@ -1311,22 +1314,28 @@ impl Launched {
 
     /// Look now whether it has ended.
     fn poll(&self) -> Option<Ended> {
-        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if st.ended.is_none()
-            && let Some(child) = st.child.as_mut()
-        {
-            let done = match child.try_wait() {
-                Ok(Some(status)) => Some(status.code()),
-                Ok(None) => None,
-                // It can't be watched any more: say it ended rather than show it running forever.
-                Err(_) => Some(None),
-            };
-            if let Some(code) = done {
-                st.ended = Some(Ended { code, after: self.started.elapsed() });
-                st.child = None;
+        let (ended, finished_shield) = {
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut finished_shield = None;
+            if st.ended.is_none()
+                && let Some(child) = st.child.as_mut()
+            {
+                let done = match child.try_wait() {
+                    Ok(Some(status)) => Some(status.code()),
+                    Ok(None) => None,
+                    // It can't be watched any more: say it ended rather than show it running forever.
+                    Err(_) => Some(None),
+                };
+                if let Some(code) = done {
+                    st.ended = Some(Ended { code, after: self.started.elapsed() });
+                    st.child = None;
+                    finished_shield = st.shield.take();
+                }
             }
-        }
-        st.ended
+            (st.ended, finished_shield)
+        };
+        drop(finished_shield);
+        ended
     }
 
     /// Wait up to `d` for it to end; how it ended, if it did.
@@ -2374,5 +2383,69 @@ mod tests {
 
         stop.store(true, Ordering::SeqCst);
         let _ = server.join();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_sandbox_network_launch_keeps_relay_alive_until_exit() {
+        use crate::sandbox::{ConfigShield, RelayPolicy};
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixStream;
+
+        let base = tempfile::tempdir().expect("dir");
+        let cfg = base.path().join("cfg");
+        let ready = base.path().join("ready");
+        let go = base.path().join("go");
+        let done = base.path().join("done");
+        let script = base.path().join("launched.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.02; done\ntouch '{}'\n",
+                ready.display(),
+                go.display(),
+                done.display()
+            ),
+        )
+        .expect("write script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod script");
+
+        let shield = match ConfigShield::new_with_policy(std::slice::from_ref(&cfg), RelayPolicy::default_for_deep()) {
+            Ok(s) => s,
+            Err(e) => {
+                assert!(
+                    std::env::var_os("CRAFT_ANYTHING_REQUIRE_SANDBOX").is_none(),
+                    "CRAFT_ANYTHING_REQUIRE_SANDBOX is set but sandbox failed: {}",
+                    e.message
+                );
+                eprintln!("skipped: no usable sandbox ({})", e.message);
+                return;
+            }
+        };
+        let sock_path = shield.relay_socket_path().expect("relay socket").to_path_buf();
+        let launched = Launch::new(&script).shielded(shield).start_watched().expect("start shielded launch");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready.exists() {
+            if let Some(ended) = launched.ended() {
+                panic!("launched child exited before readiness (code={:?}); relay socket exists={}", ended.code, sock_path.exists());
+            }
+            assert!(Instant::now() < deadline, "launched child did not signal readiness");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // `Launch` has been consumed by `start_watched`, so only `LaunchState::shield` keeps
+        // the relay alive while the launched child runs.
+        assert!(sock_path.exists(), "relay socket disappeared while Launched child is still running");
+        assert!(UnixStream::connect(&sock_path).is_ok(), "relay socket stopped accepting while Launched child is alive");
+
+        std::fs::write(&go, "go").expect("write go");
+        let ended = launched.wait_timeout(Duration::from_secs(5)).expect("wait launched child");
+        assert_eq!(ended.code, Some(0), "launched child failed");
+        assert!(done.exists(), "launched child did not finish");
+
+        // Once the child finished, the relay must shut down and remove its socket.
+        assert!(!sock_path.exists(), "relay socket remained after Launched child finished");
+        assert!(UnixStream::connect(&sock_path).is_err(), "relay socket still accepts after Launched child finished");
     }
 }
