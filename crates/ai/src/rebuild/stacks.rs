@@ -217,6 +217,69 @@ pub fn toolchain_for(stack: &str, chosen: Option<&str>, app: &std::path::Path) -
 /// was too big to read whole.
 pub type LanguageFiles = Vec<(&'static str, Option<Vec<(std::path::PathBuf, u64, Option<std::time::SystemTime>)>>)>;
 
+const PENDING_MOVE_FILE: &str = "requested-stack.json";
+const MAX_PENDING_MOVE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// A requested stack move kept across a stopped or failed turn until a turn finishes.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PendingMove {
+    pub stack: String,
+    pub before: Vec<(String, Option<Vec<(std::path::PathBuf, u64, Option<std::time::SystemTime>)>>)>,
+}
+
+impl PendingMove {
+    pub fn from_before(stack: &str, before: &LanguageFiles) -> Self {
+        Self {
+            stack: stack.to_string(),
+            before: before.iter().map(|(name, files)| ((*name).to_string(), files.clone())).collect(),
+        }
+    }
+
+    pub fn before_files(&self) -> LanguageFiles {
+        let tools = craft_anything_engine::toolchains::catalogue();
+        self.before
+            .iter()
+            .filter_map(|(name, files)| tools.iter().find(|t| t.name == *name).map(|t| (t.name.as_str(), files.clone())))
+            .collect()
+    }
+}
+
+pub fn save_pending_move(inbox: &std::path::Path, stack: &str, before: &LanguageFiles) {
+    if let Err(e) = std::fs::create_dir_all(inbox) {
+        log::warn!("couldn't create inbox directory for requested stack: {e}");
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec(&PendingMove::from_before(stack, before)) else {
+        return;
+    };
+    if let Err(e) = craft_anything_platform::fs::write_atomic(&inbox.join(PENDING_MOVE_FILE), &bytes) {
+        log::warn!("couldn't save requested stack: {}", e.message);
+    }
+}
+
+pub fn load_pending_move(inbox: &std::path::Path) -> Option<PendingMove> {
+    let path = inbox.join(PENDING_MOVE_FILE);
+    let bytes = match craft_anything_platform::fs::read_file_capped(&path, MAX_PENDING_MOVE_BYTES) {
+        Ok(bytes) => bytes,
+        Err(e) if e.code == craft_anything_evidence::ErrorCode::NotFound => return None,
+        Err(e) => {
+            log::warn!("couldn't read requested stack: {}", e.message);
+            return None;
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(pending) => Some(pending),
+        Err(e) => {
+            log::warn!("couldn't parse requested stack: {e}");
+            None
+        }
+    }
+}
+
+pub fn clear_pending_move(inbox: &std::path::Path) {
+    let _ = std::fs::remove_file(inbox.join(PENDING_MOVE_FILE));
+}
+
 pub fn language_files(app: &std::path::Path) -> LanguageFiles {
     let stat = |p: std::path::PathBuf| {
         let meta = std::fs::metadata(&p).ok();

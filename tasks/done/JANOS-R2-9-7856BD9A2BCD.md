@@ -2,7 +2,7 @@
 id: "JANOS-R2-9-7856BD9A2BCD"
 kind: "debt"
 title: "A move is recorded only when the turn that made it finishes: a turn cut off (a stop, a crash) and then retried with no message keeps the old stack, so…"
-status: "open"
+status: "done"
 severity: "P2"
 efecto: "codigo"
 tipo_tarea: "desarrollo_normal"
