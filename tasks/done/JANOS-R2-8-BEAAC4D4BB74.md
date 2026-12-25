@@ -2,7 +2,8 @@
 id: "JANOS-R2-8-BEAAC4D4BB74"
 kind: "debt"
 title: "One lock for every save of `craft.json`. A save of the person's fields re-reads the file and then writes it, and a save from another process between t…"
-status: "open"
+status: "done"
+closed_at: "2026-12-24"
 severity: "P1"
 efecto: "codigo"
 tipo_tarea: "delicado"
@@ -30,3 +31,7 @@ Candidato local con criterio discriminante; rutas preliminares a reconciliar al 
 Inventariar todos los escritores reales de craft.json y serializar transacción read-modify-write; carrera determinista de dos procesos conserva edición humana y menor presupuesto, evidencia de control negativo.
 
 La prueba focal propuesta debe existir y fallar en la base antes de acreditar el candidato.
+
+## Cierre
+
+Integrada en `dd2678f6`. El `close_check` literal terminó con código 0 (3 pruebas pasadas) sobre `ee580349`.

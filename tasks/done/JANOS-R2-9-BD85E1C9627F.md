@@ -2,7 +2,8 @@
 id: "JANOS-R2-9-BD85E1C9627F"
 kind: "debt"
 title: "A window wider than the GPU's own texture limit still can't be drawn (review of #1641): a size saved before a GPU change, or a very wide desktop on a…"
-status: "open"
+status: "done"
+closed_at: "2026-12-24"
 severity: "P2"
 efecto: "codigo"
 tipo_tarea: "delicado"
@@ -34,3 +35,7 @@ Limitar las dimensiones físicas restauradas y redimensionadas al máximo de tex
 Con límite y escala sintéticos, restaurar y redimensionar por encima del máximo; verificar ambas dimensiones físicas dentro del límite.
 
 Las pruebas indicadas en `close_check` aún deben implementarse. El comando falla si no se ejecuta al menos una prueba para cada filtro. Registra el rojo conductual en la base y el verde del candidato.
+
+## Cierre
+
+Integrada en `a669045a`. El `close_check` literal terminó con código 0 (1 prueba pasada) sobre `ee580349`.

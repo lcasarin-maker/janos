@@ -2,7 +2,9 @@
 id: "JANOS-R5-3-ECB41E094C98"
 kind: "debt"
 title: "**Choosing the limits** (both limits, a default each changes for people already using the app): the first-run screens get a Limits step after \"Who bui…"
-status: "blocked"
+status: "done"
+closed_at: "2026-12-24"
+closure_type: "duplicate"
 severity: "P2"
 efecto: "codigo"
 tipo_tarea: "delicado"
@@ -30,3 +32,7 @@ Depende de implementación de ambos límites 520 y 604 y coherencia de 526.
 First run, tarjetas inicial/existente, Auto modo, preferencias y ambos límites visibles con migración.
 
 Falta acreditar un comando de cierre. Conserva la ficha abierta hasta contar con la evidencia requerida.
+
+## Cierre
+
+Cerrada como duplicada: upstream ya resolvió este punto del roadmap en `80f7dadb` (#2883): paso Limits en las pantallas de primer arranque. Las tarjetas de proyectos nuevos y existentes llegaron antes, en `57d75849` (#2879).

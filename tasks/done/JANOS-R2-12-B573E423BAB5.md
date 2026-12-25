@@ -2,7 +2,8 @@
 id: "JANOS-R2-12-B573E423BAB5"
 kind: "debt"
 title: "Speech, sound-effect and music tools, each result saved with its receipt before the file is published, and never over a file that's already there"
-status: "open"
+status: "done"
+closed_at: "2026-12-24"
 severity: "P3"
 efecto: "codigo"
 tipo_tarea: "delicado"
@@ -38,3 +39,7 @@ Herramientas de speech, sound effect y music entregan archivo nuevo sin sobreesc
 El comando de `close_check` exige salida satisfactoria y al menos una prueba pasada; si el filtro aún no existe, el cierre falla en la línea base hasta implementar la prueba focal descrita por el criterio.
 
 No se ejecutó Cargo en esta pasada.
+
+## Cierre
+
+Integrada en `15e6f40d`. El `close_check` literal terminó con código 0 (1 prueba pasada) sobre `ee580349`.
