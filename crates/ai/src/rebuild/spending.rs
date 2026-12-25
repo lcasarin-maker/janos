@@ -565,6 +565,16 @@ mod tests {
             cost_is_estimate: false,
         };
         assert!(turn_unaccounted(&silent), "no use reported");
+        let uncounted = AgentEvent::TurnDone {
+            backend: "x".into(),
+            input_tokens: 100,
+            output_tokens: 5,
+            tokens_unknown: true,
+            cost_usd: Some(0.01),
+            cost_is_estimate: false,
+        };
+        assert!(turn_unaccounted(&uncounted), "tokens it couldn't count, priced or not");
+        assert_eq!(before_turn(LimitRead::Known(None), billed(0.0), &unpriced), Spend::Go, "no limit");
     }
 
     /// A priced turn whose record couldn't be saved still counts: $9 saved, a $2 turn that

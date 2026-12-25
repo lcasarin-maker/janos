@@ -7048,6 +7048,12 @@ fn build_budget_stops_and_asks_on_unknown_cost_or_no_use_key_turn() {
         assert!(worker.spend.unaccounted, "{report:?}");
         let err = worker.hold_spending_limit(&mut ws).unwrap_err();
         assert_eq!(err.code, ErrorCode::OverLimit);
+        // Under manual mode the person can allow it, and that turn is not asked about again.
+        worker.engine.session().settings.auto_mode = false;
+        let responder = allow_next_card(worker.inbox.clone());
+        worker.hold_spending_limit(&mut ws).unwrap();
+        responder.join().unwrap();
+        assert!(!worker.spend.unaccounted, "{report:?}");
     }
 }
 

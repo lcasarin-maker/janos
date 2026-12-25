@@ -132,60 +132,6 @@ pub(crate) fn codex_billing(text: &str) -> Option<Billing> {
     }
 }
 
-/// Result of checking a project's `build_budget_usd` before starting a builder turn.
-#[derive(Debug, Clone, PartialEq)]
-pub enum BudgetGate {
-    /// No limit is set, or API-key spending is still under the limit with known turn costs.
-    Allow,
-    /// API-key spending has reached or exceeded the project's `build_budget_usd`.
-    AtLimit { limit_usd: f64, billed_usd: f64 },
-    /// A limit is set, and the turn's price or usage record cannot be verified.
-    UnknownCost { limit_usd: f64, reason: String },
-}
-
-/// Evaluate `limit_usd` against `billed_usd` (`None` if `usage.json` is unreadable) and any
-/// unpriced / no-use turn signal. An unpriced or no-use turn never counts as money left.
-pub fn check_build_budget(limit_usd: Option<f64>, billed_usd: Option<f64>, unknown_cost_reason: Option<&str>) -> BudgetGate {
-    let Some(limit_usd) = limit_usd else {
-        return BudgetGate::Allow;
-    };
-    if let Some(reason) = unknown_cost_reason {
-        return BudgetGate::UnknownCost { limit_usd, reason: reason.to_string() };
-    }
-    let Some(billed_usd) = billed_usd else {
-        return BudgetGate::UnknownCost { limit_usd, reason: "The project's usage record couldn't be read, so what API keys were billed is unknown.".into() };
-    };
-    if billed_usd + 1e-9 >= limit_usd {
-        return BudgetGate::AtLimit { limit_usd, billed_usd };
-    }
-    BudgetGate::Allow
-}
-
-/// Whether a finished turn leaves its cost unknown, or was billed to a key without reporting
-/// token use, so a spending limit must stop and ask instead of treating it as money left.
-pub fn turn_unknown_cost_reason(
-    billing: Billing,
-    input_tokens: u64,
-    output_tokens: u64,
-    tokens_unknown: bool,
-    cost_usd: Option<f64>,
-    cost_is_estimate: bool,
-) -> Option<String> {
-    match billing {
-        Billing::OwnServer | Billing::Subscription => None,
-        Billing::AgentSignIn if cost_is_estimate => None,
-        Billing::ApiKey | Billing::AgentSignIn => {
-            if cost_usd.is_none() {
-                Some("The turn's price couldn't be known.".into())
-            } else if tokens_unknown || (input_tokens == 0 && output_tokens == 0) {
-                Some("The key-billed turn reported no token use.".into())
-            } else {
-                None
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,26 +198,5 @@ mod tests {
         assert_eq!(codex_billing("Logged in using an API key - sk-test***"), Some(Billing::ApiKey));
         assert_eq!(codex_billing("Logged in"), None);
         assert_eq!(codex_billing("Not logged in"), None);
-    }
-
-    #[test]
-    fn build_budget_gate_checks_limit_and_unknown_cost() {
-        assert_eq!(check_build_budget(None, Some(99.0), Some("unknown")), BudgetGate::Allow);
-        assert_eq!(check_build_budget(Some(5.0), Some(1.25), None), BudgetGate::Allow);
-        assert_eq!(check_build_budget(Some(5.0), Some(5.0), None), BudgetGate::AtLimit { limit_usd: 5.0, billed_usd: 5.0 });
-        assert_eq!(check_build_budget(Some(5.0), Some(6.0), None), BudgetGate::AtLimit { limit_usd: 5.0, billed_usd: 6.0 });
-        assert!(matches!(check_build_budget(Some(5.0), None, None), BudgetGate::UnknownCost { limit_usd: 5.0, .. }));
-        assert!(matches!(
-            check_build_budget(Some(5.0), Some(1.0), Some("no usage")),
-            BudgetGate::UnknownCost { limit_usd: 5.0, ref reason } if reason == "no usage"
-        ));
-
-        assert_eq!(turn_unknown_cost_reason(Billing::OwnServer, 0, 0, true, None, false), None);
-        assert_eq!(turn_unknown_cost_reason(Billing::Subscription, 0, 0, true, None, false), None);
-        assert_eq!(turn_unknown_cost_reason(Billing::AgentSignIn, 100, 50, false, Some(0.1), true), None);
-        assert!(turn_unknown_cost_reason(Billing::ApiKey, 100, 50, false, None, false).is_some());
-        assert!(turn_unknown_cost_reason(Billing::ApiKey, 0, 0, false, Some(0.0), false).is_some());
-        assert!(turn_unknown_cost_reason(Billing::ApiKey, 10, 0, true, Some(0.1), false).is_some());
-        assert_eq!(turn_unknown_cost_reason(Billing::ApiKey, 100, 50, false, Some(0.02), false), None);
     }
 }
