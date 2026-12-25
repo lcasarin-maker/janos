@@ -430,6 +430,8 @@ pub fn console_text(program: &std::path::Path, args: &[OsString], timeout: Durat
     // unsafe), so a program that leaves this console for one of its own survives.
     // techo: one leaked process per such program. disparador: portable-pty exposes the child
     // handle, or the workspace allows a safe Job Object wrapper.
+    // Ceiling: each program that leaves this console may survive, along with its descendants.
+    // Trigger: portable-pty exposes a child handle or a safe Job Object wrapper becomes available.
     let _ = std::thread::Builder::new().name("console-close".into()).spawn(move || drop((writer, master)));
     let code = stopped?.try_into().ok();
     // On a busy computer closing the console takes seconds; output that never arrives is an
