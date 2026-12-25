@@ -784,10 +784,30 @@ fn sandbox_proxy_parses_verbatim_trailing_command_with_global_like_flags() {
 #[test]
 fn external_sandbox_refuses_deep_and_host_runs() {
     let dir = tempfile::tempdir().unwrap();
-    let cx = crate::Context { config_dir: Some(dir.path().join("config")), ..crate::Context::default() };
+    let cfg = dir.path().join("config");
+    let cx = crate::Context { config_dir: Some(cfg.clone()), ..crate::Context::default() };
     let deep_err = invoke_in(&cx, &["--deep", "--external-sandbox", "rebuild", "-", "demo", "--unattended"]);
     assert_eq!(deep_err.code, 1, "{}", deep_err.err);
     assert!(deep_err.err.contains("--clean-room"), "{}", deep_err.err);
+
+    // Non-rebuild subcommands MUST refuse --external-sandbox instead of silently ignoring it.
+    let cmd_err = invoke_in(&cx, &["--clean-room", "--external-sandbox", "commands"]);
+    assert_eq!(cmd_err.code, 1, "{}", cmd_err.err);
+    assert!(cmd_err.err.contains("rebuild"), "{}", cmd_err.err);
+
+    // settings.deep_mode = true (without --deep) MUST also refuse --external-sandbox.
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(cfg.join("config.toml"), "version = 3\ndeep_mode = true\n").unwrap();
+    let settings_deep_err = invoke_in(&cx, &["--external-sandbox", "rebuild", "-", "demo", "--unattended"]);
+    assert_eq!(settings_deep_err.code, 1, "{}", settings_deep_err.err);
+    assert!(settings_deep_err.err.contains("--clean-room"), "{}", settings_deep_err.err);
+    std::fs::remove_file(cfg.join("config.toml")).unwrap();
+
+    // Caller::Agent (CRAFT_ANYTHING_AGENT set) MUST refuse --external-sandbox.
+    let Err(agent_err) = crate::make_engine_with_sandbox(&cx, None, Some(false), true, Some(std::ffi::OsStr::new("1"))) else {
+        panic!("expected agent refusal");
+    };
+    assert!(agent_err.message.contains("coding agent"), "{}", agent_err.message);
 
     let host_err = invoke_in(&cx, &["--clean-room", "--external-sandbox", "rebuild", "-", "demo", "--unattended"]);
     assert_eq!(host_err.code, 1, "{}", host_err.err);

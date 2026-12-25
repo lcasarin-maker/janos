@@ -462,22 +462,33 @@ pub fn make_engine(project: Option<&Path>, deep_for_run: Option<bool>) -> Result
 }
 
 /// [`make_engine`] over `context`'s settings folder.
-pub fn make_engine_in(context: &Context, project: Option<&Path>, deep_for_run: Option<bool>) -> Result<Arc<Engine>, ToolError> {
-    make_engine_with_sandbox(context, project, deep_for_run, false)
-}
-
 pub(crate) fn make_engine_for_rebuild(context: &Context, deep_for_run: Option<bool>, external_sandbox: bool) -> Result<Arc<Engine>, ToolError> {
-    make_engine_with_sandbox(context, None, deep_for_run, external_sandbox)
+    let agent_env = std::env::var_os(craft_anything_engine::AGENT_ENV);
+    make_engine_with_sandbox(context, None, deep_for_run, external_sandbox, agent_env.as_deref())
 }
 
+pub fn make_engine_in(context: &Context, project: Option<&Path>, deep_for_run: Option<bool>) -> Result<Arc<Engine>, ToolError> {
+    let agent_env = std::env::var_os(craft_anything_engine::AGENT_ENV);
+    make_engine_with_sandbox(context, project, deep_for_run, false, agent_env.as_deref())
+}
+
+/// Verify the caller-asserted external Linux user-namespace sandbox boundary (`--external-sandbox`).
+///
+/// This is a fail-closed guard against accidental host or bare-`unshare` invocation: it requires
+/// `NoNewPrivs: 1` (set by `bwrap` / container runtimes, not by bare `unshare -U -r`) and an
+/// unmapped host root (`bwrap` owned by `overflowuid` 65534). It cannot prove filesystem or network
+/// isolation on its own; callers such as `janos forge` provide those via `bwrap --unshare-all`.
 fn verify_external_user_namespace() -> Result<(), ToolError> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::MetadataExt as _;
+        let status = std::fs::read_to_string("/proc/self/status")
+            .map_err(|_| ToolError::invalid("--external-sandbox requires an active external Linux user namespace sandbox."))?;
+        let no_new_privs = status.lines().any(|line| line.trim() == "NoNewPrivs:\t1" || line.trim() == "NoNewPrivs: 1");
         let meta = std::fs::metadata("/usr/bin/bwrap")
             .or_else(|_| std::fs::metadata("/bin/bwrap"))
             .map_err(|_| ToolError::invalid("--external-sandbox requires an active external Linux user namespace sandbox."))?;
-        if meta.uid() != 65534 {
+        if !no_new_privs || meta.uid() != 65534 {
             return Err(ToolError::invalid("--external-sandbox requires an active external Linux user namespace sandbox."));
         }
         Ok(())
@@ -488,7 +499,13 @@ fn verify_external_user_namespace() -> Result<(), ToolError> {
     }
 }
 
-fn make_engine_with_sandbox(context: &Context, project: Option<&Path>, deep_for_run: Option<bool>, external_sandbox: bool) -> Result<Arc<Engine>, ToolError> {
+pub(crate) fn make_engine_with_sandbox(
+    context: &Context,
+    project: Option<&Path>,
+    deep_for_run: Option<bool>,
+    external_sandbox: bool,
+    agent_env: Option<&std::ffi::OsStr>,
+) -> Result<Arc<Engine>, ToolError> {
     craft_anything_platform::sync::start_watchdog(context.config_dir().join("logs"));
     let mut session = match &context.config_dir {
         // Folders the settings don't name stay inside it too, like `Session::isolated`: nothing a
@@ -502,9 +519,11 @@ fn make_engine_with_sandbox(context: &Context, project: Option<&Path>, deep_for_
         None => Session::new(Settings::load()),
     };
     // A coding agent the app started runs in the mode its run was started in (see `deep_refusal_notice`).
-    let agent_env = std::env::var_os(craft_anything_engine::AGENT_ENV);
-    session.deep_for_run = craft_anything_engine::cli_run_mode(agent_env.as_deref(), deep_for_run).deep_for_run;
+    session.deep_for_run = craft_anything_engine::cli_run_mode(agent_env, deep_for_run).deep_for_run;
     if external_sandbox {
+        if agent_env.is_some() {
+            return Err(ToolError::invalid("--external-sandbox cannot be used by a coding agent."));
+        }
         if !session.clean_room() {
             return Err(ToolError::invalid("--external-sandbox is only allowed with --clean-room."));
         }
@@ -709,6 +728,9 @@ mod tests;
 
 fn dispatch(io: &mut Io<'_>, cli: Cli) -> i32 {
     let f = cli.format();
+    if cli.external_sandbox && !matches!(cli.command, Command::Rebuild(_)) {
+        return fail(io, &ToolError::invalid("--external-sandbox is only supported on `rebuild`."), f);
+    }
     match &cli.command {
         // Runs after every tool call of a builder: no engine, nothing but the hook's JSON on stdout.
         Command::BuilderNotes { dir } => {
