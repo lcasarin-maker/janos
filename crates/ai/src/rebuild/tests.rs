@@ -7051,6 +7051,22 @@ fn build_budget_stops_and_asks_on_unknown_cost_or_no_use_key_turn() {
     }
 }
 
+#[test]
+fn an_extractor_turn_of_unknown_use_stops_a_key_billed_build() {
+    for (tokens, unknown) in [((0, 0), true), ((10, 5), false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ws, mut worker) = limited_key_worker(dir.path());
+        ws.manifest.target = TargetRef::Local { path: dir.path().join("Cave Game") };
+        let (extractor, seen) = metered_conversation(&mut worker, &ws, vec![vec![anthropic_reply(tokens, "Done.", None)]], 1.0, 0);
+        worker.engine.session().settings.auto_mode = true;
+        let gate = worker.gate.clone();
+        worker.extract(&mut ws, &GameKind, "Extractor", extractor, gate).unwrap();
+        assert_eq!(seen[0].lock().unwrap().len(), 1, "the extractor was asked");
+        assert_eq!(worker.spend.unaccounted, unknown, "{tokens:?}");
+        assert_eq!(worker.hold_spending_limit(&mut ws).is_err(), unknown, "{tokens:?}");
+    }
+}
+
 /// Allow the next approval card, from another thread.
 fn allow_next_card(inbox: Inbox) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
