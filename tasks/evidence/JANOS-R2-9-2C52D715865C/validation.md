@@ -73,7 +73,7 @@ El monitor confirmó alcance `run-u37097.scope` terminal y cuatro candados libre
 El handle 99837 ejecutó el gate el 21 de diciembre sobre el candidato `8e1c99a2c8b912038d81e0785cf25cdcc641e1fb`, árbol `d4c195274eb22575ce91156408dd4523f41ee672`, padre focal `2da078b0440e7bc5968953d4c970b3490eb2032c`. La ficha de cierre congelada documenta la fase anterior al gate. Este recibo documenta la ejecución posterior. Comando literal:
 
 ```text
-python3 /home/lcasarin/projects/delfos/skills/debt/scan.py --afectado 4b7ec7ca43cb8974c58272e839ac99847d5ca78a --paralelo 4 --timeout-close-check 1200 --json-summary /tmp/janos-terra-2c52-gate-and-699-decision-20261221/execution/summary.json
+python3 ~/projects/delfos/skills/debt/scan.py --afectado 4b7ec7ca43cb8974c58272e839ac99847d5ca78a --paralelo 4 --timeout-close-check 1200 --json-summary /tmp/janos-terra-2c52-gate-and-699-decision-20261221/execution/summary.json
 ```
 
 La selección fue de tres fichas, 222 diferidas, ocho omitidas y cero sin `close_check`. El escaneo terminó rc1 por deuda pendiente (199); el centinela de la abierta 552 se clasificó FAIL esperado. El wrapper concluyó rc0 tras acreditar dos cierres aprobados y cero controles no ejecutables. Se reutilizaron los tres artefactos de las cuatro focales previas, con los mismos hashes antes y después del escaneo.

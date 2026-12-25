@@ -134,7 +134,7 @@ Se ejecutó el gate ordinario sobre el commit congelado `555e93719c0370007ec7a91
 Comando literal, ejecutado desde `/tmp/janos-luna-b190-closure-20261221`:
 
 ```text
-python3 /home/lcasarin/projects/delfos/skills/debt/scan.py --afectado f3f7482bceefce721d702108f0b0fd977808457d --paralelo 4 --timeout-close-check 1200 --json-summary /tmp/janos-luna-b190-gate-20261221.summary.json
+python3 ~/projects/delfos/skills/debt/scan.py --afectado f3f7482bceefce721d702108f0b0fd977808457d --paralelo 4 --timeout-close-check 1200 --json-summary /tmp/janos-luna-b190-gate-20261221.summary.json
 ```
 
 Recibos originales conservados localmente en `/tmp`:
