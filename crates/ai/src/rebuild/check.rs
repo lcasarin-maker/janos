@@ -224,7 +224,10 @@ pub(super) fn own_tests_run(
             // No script is no suite only when there are no test files either: files with no runner
             // configured are tests that nothing runs, which is unverified.
             if has_test_evidence(app) {
-                return Ok(no_names(OwnTestsOutcome::NoneFound, format!("No tests ran: package.json has no `{name}` script to run, but the project has test files.")));
+                return Ok(no_names(
+                    OwnTestsOutcome::NoneFound,
+                    format!("No tests ran: package.json has no `{name}` script to run, but the project has test files."),
+                ));
             }
             return Ok(no_names(OwnTestsOutcome::NotApplicable, format!("No tests ran: package.json has no `{name}` script to run.")));
         }
