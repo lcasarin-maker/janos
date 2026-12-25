@@ -218,6 +218,7 @@ fn builder_replacement_notices(dir: &Path) {
             },
             reason: "Fixture".into(),
             needs_key: false,
+            reason_parts: None,
         }]);
         let hub = h.state().hub.clone();
         let blocked = dir.join("blocked");
