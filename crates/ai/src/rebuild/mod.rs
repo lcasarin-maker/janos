@@ -1827,8 +1827,12 @@ impl Worker {
         // Its turns' saved costs replace the reservations of its own gate, which may not be the
         // builder's (R5.3): the run's gate is swapped for it while it works.
         let builder_gate = std::mem::replace(&mut self.gate, gate.clone());
+        self.spend.last_turn_unaccounted = false;
         let result = self.converse_as(ws, &mut ex, &extract_brief(&folder), AgentRole::Extractor);
         self.gate = builder_gate;
+        // The extractor's turn counts like a builder's: one of unknown cost stops or asks before the
+        // next builder turn.
+        self.spend.unaccounted |= self.spend.key_billed && self.spend.last_turn_unaccounted;
         // A request the spending limit held back ends the extraction, not the build (R5.3). Its gate
         // is the builder's, or its own when only the extractor is billed to a key.
         let held = gate.as_ref().and_then(|g| g.take_refused());

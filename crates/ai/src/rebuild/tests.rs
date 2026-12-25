@@ -7048,6 +7048,28 @@ fn build_budget_stops_and_asks_on_unknown_cost_or_no_use_key_turn() {
         assert!(worker.spend.unaccounted, "{report:?}");
         let err = worker.hold_spending_limit(&mut ws).unwrap_err();
         assert_eq!(err.code, ErrorCode::OverLimit);
+        // Under manual mode the person can allow it, and that turn is not asked about again.
+        worker.engine.session().settings.auto_mode = false;
+        let responder = allow_next_card(worker.inbox.clone());
+        worker.hold_spending_limit(&mut ws).unwrap();
+        responder.join().unwrap();
+        assert!(!worker.spend.unaccounted, "{report:?}");
+    }
+}
+
+#[test]
+fn an_extractor_turn_of_unknown_use_stops_a_key_billed_build() {
+    for (tokens, unknown) in [((0, 0), true), ((10, 5), false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ws, mut worker) = limited_key_worker(dir.path());
+        ws.manifest.target = TargetRef::Local { path: dir.path().join("Cave Game") };
+        let (extractor, seen) = metered_conversation(&mut worker, &ws, vec![vec![anthropic_reply(tokens, "Done.", None)]], 1.0, 0);
+        worker.engine.session().settings.auto_mode = true;
+        let gate = worker.gate.clone();
+        worker.extract(&mut ws, &GameKind, "Extractor", extractor, gate).unwrap();
+        assert_eq!(seen[0].lock().unwrap().len(), 1, "the extractor was asked");
+        assert_eq!(worker.spend.unaccounted, unknown, "{tokens:?}");
+        assert_eq!(worker.hold_spending_limit(&mut ws).is_err(), unknown, "{tokens:?}");
     }
 }
 
