@@ -4,7 +4,7 @@
 
 use crate::http::{self, SseEvent};
 use crate::model::{
-    Block, ChatModel, Delta, ImageLimits, MAX_IMAGE_BYTES, MAX_REQUEST_IMAGES, MAX_REQUEST_IMAGE_BYTES, Msg, Speaker, Stop, StopReason, ToolDef, TurnRequest,
+    Block, ChatModel, Delta, ImageLimits, MAX_IMAGE_BYTES, MAX_REQUEST_IMAGE_BYTES, MAX_REQUEST_IMAGES, Msg, Speaker, Stop, StopReason, ToolDef, TurnRequest,
     TurnResult, Usage,
 };
 use crate::requests::{Count, Reported, Said, Tag};
@@ -113,12 +113,8 @@ pub struct OpenAi {
 const MIN_AFFORDABLE_ANSWER: u64 = 4096;
 
 /// Picture limits enforced before sending a request to OpenAI-compatible chat completions.
-pub const IMAGE_LIMITS: ImageLimits = ImageLimits {
-    max_count: MAX_REQUEST_IMAGES,
-    max_total_bytes: MAX_REQUEST_IMAGE_BYTES,
-    max_image_bytes: MAX_IMAGE_BYTES,
-    max_dimension: 16_384,
-};
+pub const IMAGE_LIMITS: ImageLimits =
+    ImageLimits { max_count: MAX_REQUEST_IMAGES, max_total_bytes: MAX_REQUEST_IMAGE_BYTES, max_image_bytes: MAX_IMAGE_BYTES, max_dimension: 16_384 };
 
 /// Where an OpenAI-compatible request says how long its answer may be. Servers differ: most take
 /// `max_tokens`; OpenAI's newer models take only `max_completion_tokens` (R5.3).

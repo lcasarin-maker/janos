@@ -641,8 +641,6 @@ fn notes_added_while_it_works_reach_the_agent_at_its_next_step() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
-        turn_billing: crate::Billing::OwnServer,
-        turn_unknown_cost: None,
         spend: Default::default(),
         gate: None,
         assets: false,
@@ -794,8 +792,6 @@ fn notes_worker(ws: &Workspace, run: &RebuildRun) -> Worker {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
-        turn_billing: crate::Billing::OwnServer,
-        turn_unknown_cost: None,
         spend: Default::default(),
         gate: None,
         assets: false,
@@ -1985,8 +1981,6 @@ fn an_api_backend_builds_with_the_build_tools() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
-        turn_billing: crate::Billing::OwnServer,
-        turn_unknown_cost: None,
         spend: Default::default(),
         gate: None,
         assets: false,
@@ -2225,8 +2219,6 @@ fn the_mechanics_sheet_is_required_without_claiming_effective_behavior() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
-        turn_billing: crate::Billing::OwnServer,
-        turn_unknown_cost: None,
         spend: Default::default(),
         gate: None,
         assets: false,
@@ -3773,11 +3765,8 @@ mod picking_up_a_build {
             Some("Rust"),
         );
 
-        std::fs::write(
-            &agent,
-            works.replace("echo Done.", &format!("printf 'print(\"hi\")\\n' > '{}'\necho Done.", ws.app_dir().join("main.py").display())),
-        )
-        .unwrap();
+        std::fs::write(&agent, works.replace("echo Done.", &format!("printf 'print(\"hi\")\\n' > '{}'\necho Done.", ws.app_dir().join("main.py").display())))
+            .unwrap();
         let (ok, feed) = try_with(&b, &ws, RunOptions::default());
         assert!(ok, "{feed:?}");
         let after_retry = Workspace::open(&ws.root).unwrap();
@@ -3800,11 +3789,7 @@ mod picking_up_a_build {
         let started2 = ws2.root.join("started-2");
         std::fs::write(
             &agent,
-            format!(
-                "#!/bin/sh\nprintf 'print(\"hi\")\\n' > '{}'\ntouch '{}'\nsleep 30\n",
-                ws2.app_dir().join("main.py").display(),
-                started2.display()
-            ),
+            format!("#!/bin/sh\nprintf 'print(\"hi\")\\n' > '{}'\ntouch '{}'\nsleep 30\n", ws2.app_dir().join("main.py").display(), started2.display()),
         )
         .unwrap();
         run_and_stop(&ws2, RunOptions { message: Some("Rewrite this in Python".into()), ..RunOptions::default() }, &started2);
@@ -3997,8 +3982,6 @@ pub(crate) fn check_worker(ws: &Workspace, deep: bool) -> Worker {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
-        turn_billing: crate::Billing::OwnServer,
-        turn_unknown_cost: None,
         spend: Default::default(),
         gate: None,
     }
@@ -4983,8 +4966,6 @@ fn preparing_the_builders_agent_does_not_lock_up() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
-        turn_billing: crate::Billing::OwnServer,
-        turn_unknown_cost: None,
         spend: Default::default(),
         gate: None,
         assets: false,
@@ -5033,8 +5014,6 @@ fn the_run_answers_the_builders_own_check_during_its_turn() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
-        turn_billing: crate::Billing::OwnServer,
-        turn_unknown_cost: None,
         spend: Default::default(),
         gate: None,
         assets: false,
@@ -5079,8 +5058,6 @@ fn a_stopped_build_answers_the_check_it_took() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
-        turn_billing: crate::Billing::OwnServer,
-        turn_unknown_cost: None,
         spend: Default::default(),
         gate: None,
         assets: false,
@@ -5308,8 +5285,6 @@ fn decompiling_once_is_remembered_by_the_project() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
-        turn_billing: crate::Billing::OwnServer,
-        turn_unknown_cost: None,
         spend: Default::default(),
         gate: None,
         assets: false,
@@ -5380,8 +5355,6 @@ fn a_build_says_why_it_refused_a_tool_that_needs_consent() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
-        turn_billing: crate::Billing::OwnServer,
-        turn_unknown_cost: None,
         spend: Default::default(),
         gate: None,
         assets: false,
@@ -5670,8 +5643,6 @@ fn a_note_the_builder_took_at_a_step_joins_the_feed_and_isnt_sent_again() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
-        turn_billing: crate::Billing::OwnServer,
-        turn_unknown_cost: None,
         spend: Default::default(),
         gate: None,
         assets: false,
@@ -6151,7 +6122,15 @@ fn a_question_names_a_replaced_saved_builder() {
     .unwrap();
     let mut ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
     ws.set_person(|m| m.builder = Some("Off".into())).unwrap();
-    let answered = super::question::ask(&hub, &settings, None, &ws, "where is it?", None, &CancelToken::default(), Ok(None)).unwrap();
+    let answered = super::question::ask(
+        &hub,
+        super::question::AskContext { settings: &settings, logs: None, shield: Ok(None) },
+        &ws,
+        "where is it?",
+        None,
+        &CancelToken::default(),
+    )
+    .unwrap();
     assert_eq!(answered.backend, "Claude");
     let mut raw = crate::raw::RawStreams::default();
     hub.drain_raw_into(&mut raw);
@@ -6183,7 +6162,16 @@ fn a_question_goes_to_the_ai_named_for_it_instead_of_the_builder() {
     .unwrap();
     let mut ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
     ws.set_person(|m| m.builder = Some("OpenCode".into())).unwrap();
-    let ask = |backend| super::question::ask(&hub, &settings, None, &ws, "where is it?", backend, &CancelToken::default(), Ok(None));
+    let ask = |backend| {
+        super::question::ask(
+            &hub,
+            super::question::AskContext { settings: &settings, logs: None, shield: Ok(None) },
+            &ws,
+            "where is it?",
+            backend,
+            &CancelToken::default(),
+        )
+    };
     assert!(ask(None).unwrap_err().message.contains("only reading"), "the builder is refused");
     let answered = ask(Some("Local")).unwrap();
     assert_eq!((answered.backend.as_str(), answered.answer.as_str()), ("Local", "In app/src."));
@@ -6258,8 +6246,6 @@ fn a_session_left_on_another_computer_starts_a_new_one_from_the_project() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
-        turn_billing: crate::Billing::OwnServer,
-        turn_unknown_cost: None,
         spend: Default::default(),
         gate: None,
         assets: false,
@@ -6321,8 +6307,6 @@ fn a_missing_session_with_nothing_to_start_from_is_said_plainly() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
-        turn_billing: crate::Billing::OwnServer,
-        turn_unknown_cost: None,
         spend: Default::default(),
         gate: None,
         assets: false,
@@ -6395,8 +6379,6 @@ fn the_builders_conversation_travels_with_the_project() {
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
-        turn_billing: crate::Billing::OwnServer,
-        turn_unknown_cost: None,
         spend: Default::default(),
         gate: None,
         assets: false,
@@ -6495,8 +6477,6 @@ fn waiting_for_another_analysis(d: &Path, limit_secs: u64) -> (Worker, std::sync
         kept_checks: Mutex::default(),
         long_step: Default::default(),
         starting_project: Mutex::default(),
-        turn_billing: crate::Billing::OwnServer,
-        turn_unknown_cost: None,
         spend: Default::default(),
         gate: None,
         assets: false,
@@ -6596,8 +6576,6 @@ fn a_later_run_opens_the_projects_program_again_for_the_builder() {
             kept_checks: Mutex::default(),
             long_step: Default::default(),
             starting_project: Mutex::default(),
-            turn_billing: crate::Billing::OwnServer,
-            turn_unknown_cost: None,
             spend: Default::default(),
             gate: None,
             assets: false,
@@ -6975,27 +6953,27 @@ fn build_budget_stops_in_auto_mode_and_asks_in_manual_mode() {
     // Auto mode stops and says why.
     let mut auto_worker = check_worker(&ws, true);
     auto_worker.engine.session().settings.auto_mode = true;
-    auto_worker.turn_billing = crate::Billing::ApiKey;
-    let err = auto_worker.check_build_budget(&mut ws, "claude-opus-5-5", true).unwrap_err();
+    auto_worker.spend.key_billed = true;
+    let err = auto_worker.hold_spending_limit(&mut ws).unwrap_err();
     assert_eq!(err.code, ErrorCode::OverLimit);
 
-    // Non-auto mode posts an inbox card; answering "Stop" stops, raising the limit lets it pass.
+    // Otherwise a card asks: refusing stops, and a limit raised while the card waits is kept.
     let mut manual_worker = check_worker(&ws, true);
     manual_worker.engine.session().settings.auto_mode = false;
-    manual_worker.turn_billing = crate::Billing::ApiKey;
+    manual_worker.spend.key_billed = true;
     let inbox = manual_worker.inbox.clone();
     let root = ws.root.clone();
     let responder = std::thread::spawn(move || {
         for _ in 0..100 {
             if let Some(req) = inbox.pending().into_iter().next() {
-                inbox.answer(&req.id, &Answer { choice: Some("Stop".into()), ..Default::default() }).unwrap();
+                inbox.answer(&req.id, &Answer { allow: Some(false), ..Default::default() }).unwrap();
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("expected budget card in {}", root.display());
     });
-    let err = manual_worker.check_build_budget(&mut ws, "claude-opus-5-5", true).unwrap_err();
+    let err = manual_worker.hold_spending_limit(&mut ws).unwrap_err();
     assert_eq!(err.code, ErrorCode::OverLimit);
     responder.join().unwrap();
 
@@ -7006,52 +6984,119 @@ fn build_budget_stops_in_auto_mode_and_asks_in_manual_mode() {
             if let Some(req) = inbox2.pending().into_iter().next() {
                 let mut raised = ws2.clone();
                 raised.set_person(|m| m.build_budget_usd = Some(2.0)).unwrap();
-                inbox2.answer(&req.id, &Answer { choice: Some("I raised the limit".into()), ..Default::default() }).unwrap();
+                inbox2.answer(&req.id, &Answer { allow: Some(true), ..Default::default() }).unwrap();
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("expected second budget card");
     });
-    manual_worker.check_build_budget(&mut ws, "claude-opus-5-5", true).unwrap();
+    manual_worker.hold_spending_limit(&mut ws).unwrap();
     responder2.join().unwrap();
-    assert_eq!(ws.manifest.build_budget_usd, Some(2.0));
+    assert_eq!(Workspace::open(&ws.root).unwrap().manifest.build_budget_usd, Some(2.0));
+}
+
+/// A builder whose turns end with the given reports, one each time it's sent something. With a
+/// gate, the spending limit refuses a request of the first turn, as it does our own loop's.
+struct Reports {
+    reports: std::collections::VecDeque<AgentEvent>,
+    refuses: Option<Arc<ledger::SpendGate>>,
+    events: Vec<AgentEvent>,
+}
+
+impl Conversation for Reports {
+    fn send(&mut self, _: &str) {
+        if let Some(gate) = self.refuses.take() {
+            assert!(gate.reserve("unpriced", 1, 1, &Default::default()).is_err(), "the limit holds the request back");
+        }
+        self.events.extend(self.reports.pop_front());
+    }
+    fn poll(&mut self) -> Vec<AgentEvent> {
+        std::mem::take(&mut self.events)
+    }
+    fn answer_consent(&mut self, _: &str, _: bool) {}
+    fn stop(&mut self) {}
+    fn is_busy(&self) -> bool {
+        false
+    }
+}
+
+fn turn_report(input_tokens: u64, output_tokens: u64, tokens_unknown: bool, cost_usd: Option<f64>) -> AgentEvent {
+    AgentEvent::TurnDone { backend: "Anthropic".into(), input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate: false }
+}
+
+/// A key-billed worker on a new project with a spending limit.
+fn limited_key_worker(dir: &Path) -> (Workspace, Worker) {
+    let mut ws = Workspace::create(dir, "Unpriced", "Build", TargetRef::None).unwrap();
+    ws.set_person(|m| m.build_budget_usd = Some(5.0)).unwrap();
+    let mut worker = check_worker(&ws, true);
+    worker.spend.key_billed = true;
+    worker.usage = Some(UsageClock::new(ws.root.clone()));
+    (ws, worker)
 }
 
 #[test]
 fn build_budget_stops_and_asks_on_unknown_cost_or_no_use_key_turn() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut ws = Workspace::create(dir.path(), "Unpriced", "Build", TargetRef::None).unwrap();
-    ws.set_person(|m| m.build_budget_usd = Some(5.0)).unwrap();
+    // An unknown price on an API-key turn never counts as money left, and neither does a key-billed
+    // turn that reports no token use.
+    for report in [turn_report(100, 50, false, None), turn_report(0, 0, false, Some(0.0))] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ws, mut worker) = limited_key_worker(dir.path());
+        worker.engine.session().settings.auto_mode = true;
+        let mut agent = Reports { reports: [report.clone()].into(), refuses: None, events: Vec::new() };
+        worker.builder_turn(&mut ws, &mut agent, "Build it", true, None, &mut Default::default()).unwrap();
+        assert!(worker.spend.unaccounted, "{report:?}");
+        let err = worker.hold_spending_limit(&mut ws).unwrap_err();
+        assert_eq!(err.code, ErrorCode::OverLimit);
+    }
+}
 
-    let mut worker = check_worker(&ws, true);
-    worker.engine.session().settings.auto_mode = true;
-    worker.turn_billing = crate::Billing::ApiKey;
-    worker.usage = Some(UsageClock::new(ws.root.clone()));
-
-    // Unknown price on an API-key turn never counts as money left.
-    worker.record_usage(Some(&AgentEvent::TurnDone {
-        backend: "Anthropic".into(),
-        input_tokens: 100,
-        output_tokens: 50,
-        tokens_unknown: false,
-        cost_usd: None,
-        cost_is_estimate: false,
-    }), &[]);
-    let err = worker.check_build_budget(&mut ws, "claude-opus-5-5", true).unwrap_err();
-    assert_eq!(err.code, ErrorCode::OverLimit);
-
-    // Key-billed turn reporting no token use also stops and asks.
-    worker.record_usage(Some(&AgentEvent::TurnDone {
+/// A turn whose request the limit held back reports no use, which isn't spending of unknown cost.
+/// Any other report is, refusal or not: unknown tokens, or a cost that is missing, invalid or only
+/// an estimate.
+#[test]
+fn a_held_back_request_does_not_hide_a_turn_of_unknown_use() {
+    let estimate = AgentEvent::TurnDone {
         backend: "Anthropic".into(),
         input_tokens: 0,
         output_tokens: 0,
         tokens_unknown: false,
         cost_usd: Some(0.0),
-        cost_is_estimate: false,
-    }), &[]);
-    let err = worker.check_build_budget(&mut ws, "claude-opus-5-5", true).unwrap_err();
-    assert_eq!(err.code, ErrorCode::OverLimit);
+        cost_is_estimate: true,
+    };
+    let cases = [
+        (turn_report(0, 0, false, Some(0.0)), false),
+        (turn_report(0, 0, true, None), true),
+        (turn_report(0, 0, false, None), true),
+        (turn_report(0, 0, false, Some(f64::NAN)), true),
+        (turn_report(0, 0, false, Some(-1.0)), true),
+        (estimate, true),
+    ];
+    let expected = cases.clone().map(|(_, unknown)| unknown);
+    let got = cases.map(|(first, _)| {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ws, mut worker) = limited_key_worker(dir.path());
+        worker.engine.session().settings.auto_mode = false;
+        let gate = ledger::SpendGate::new(&ws.root);
+        worker.gate = Some(gate.clone());
+        let inbox = worker.inbox.clone();
+        let responder = std::thread::spawn(move || {
+            for _ in 0..1000 {
+                if let Some(req) = inbox.pending().into_iter().next() {
+                    inbox.answer(&req.id, &Answer { allow: Some(true), ..Default::default() }).unwrap();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("expected a card for the held request");
+        });
+        let mut agent = Reports { reports: [first, turn_report(100, 50, false, Some(0.01))].into(), refuses: Some(gate), events: Vec::new() };
+        worker.builder_turn(&mut ws, &mut agent, "Build it", true, None, &mut Default::default()).unwrap();
+        responder.join().unwrap();
+        assert!(agent.reports.is_empty(), "the turn carried on after the card");
+        worker.spend.unaccounted
+    });
+    assert_eq!(got, expected);
 }
 
 #[test]
@@ -7173,9 +7218,9 @@ fn vision_capable_builder_receives_check_and_user_pictures() {
     use crate::model::{Block, Speaker, StopReason};
 
     const PNG: &[u8] = &[
-        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15,
-        0xC4, 0x89, 0, 0, 0, 0x0A, b'I', b'D', b'A', b'T', 0x78, 0x9C, 0x63, 0, 1, 0, 0, 5, 0, 1, 0x0D, 0x0A, 0x2D, 0xB4, 0, 0, 0, 0, b'I', b'E',
-        b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15, 0xC4, 0x89,
+        0, 0, 0, 0x0A, b'I', b'D', b'A', b'T', 0x78, 0x9C, 0x63, 0, 1, 0, 0, 5, 0, 1, 0x0D, 0x0A, 0x2D, 0xB4, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42,
+        0x60, 0x82,
     ];
 
     struct ShotCheck;
@@ -7251,8 +7296,15 @@ fn vision_capable_builder_receives_check_and_user_pictures() {
         ]),
         seen: seen.clone(),
     };
-    let slot =
-        ModelSlot { name: "Anthropic".into(), model: Box::new(script), local: false, effort: None, max_turns: 10, context_tokens: 0, tools: Default::default() };
+    let slot = ModelSlot {
+        name: "Anthropic".into(),
+        model: Box::new(script),
+        local: false,
+        effort: None,
+        max_turns: 10,
+        context_tokens: 0,
+        tools: Default::default(),
+    };
     let enabled = std::collections::BTreeSet::from([craft_anything_engine::Toolset::Core, craft_anything_engine::Toolset::Build]);
     let api = ApiConversation::start_with(Arc::new(EngineHost(worker.engine.clone())), vec![slot], LoopConfig::default(), enabled).unwrap();
     let entry = crate::BackendEntry {
@@ -7268,12 +7320,7 @@ fn vision_capable_builder_receives_check_and_user_pictures() {
     };
     let mut kinds = KindRegistry::built_in();
     kinds.register(Arc::new(ShotKind));
-    let opts = RunOptions {
-        message: Some("Make it match".into()),
-        shown_pictures: ref_pics,
-        kinds,
-        ..RunOptions::default()
-    };
+    let opts = RunOptions { message: Some("Make it match".into()), shown_pictures: ref_pics, kinds, ..RunOptions::default() };
     worker.run(&mut ws, entry, Some(api), None, super::KeptHistory::default(), &opts).unwrap();
 
     let requests = seen.lock().unwrap();
@@ -7286,8 +7333,7 @@ fn vision_capable_builder_receives_check_and_user_pictures() {
     let last_req = requests.last().unwrap();
     assert!(
         last_req.iter().any(|m| {
-            m.role == Speaker::User
-                && m.blocks.iter().any(|b| matches!(b, Block::Image { name, data, .. } if name == "screenshot.png" && !data.is_empty()))
+            m.role == Speaker::User && m.blocks.iter().any(|b| matches!(b, Block::Image { name, data, .. } if name == "screenshot.png" && !data.is_empty()))
         }),
         "refinement user message must attach check screenshot.png: {:?}",
         last_req

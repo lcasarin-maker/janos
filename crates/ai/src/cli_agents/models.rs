@@ -369,14 +369,21 @@ pub fn select(context: &ModelContext, model: Option<&str>, thinking: Option<Effo
     select_with_stop(context, model, thinking, &Stop::default())
 }
 
+/// Refuse a backend with no live catalogue. It starts nothing, so a caller can ask before it
+/// prepares the isolation a probe needs.
+pub(crate) fn require_catalog(backend: &BackendEntry) -> Result<(), ToolError> {
+    if backend.config.kind != crate::BackendKind::AgentCli || !super::adapter_for(&backend.config.model).has_model_catalog() {
+        return Err(ToolError::invalid("This agent does not offer a live model and thinking catalogue."));
+    }
+    Ok(())
+}
+
 /// Return validated options for a catalogue-capable agent without persisting them.
 /// Empty model names select the default; cancellation is checked before any discovery I/O.
 pub fn select_with_stop(context: &ModelContext, model: Option<&str>, thinking: Option<Effort>, stop: &Stop) -> Result<BackendOptions, ToolError> {
     stop.check()?;
+    require_catalog(&context.backend)?;
     let adapter = super::adapter_for(&context.backend.config.model);
-    if context.backend.config.kind != crate::BackendKind::AgentCli || !adapter.has_model_catalog() {
-        return Err(ToolError::invalid("This agent does not offer a live model and thinking catalogue."));
-    }
     let mut options = context.backend.options.clone();
     options.cli_model = model.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     options.cli_thinking = thinking;

@@ -3,7 +3,7 @@
 
 use crate::http::{self, SseEvent};
 use crate::model::{
-    Block, ChatModel, Delta, Effort, ImageLimits, MAX_IMAGE_BYTES, MAX_REQUEST_IMAGES, MAX_REQUEST_IMAGE_BYTES, Msg, Speaker, Stop, StopReason, ToolDef,
+    Block, ChatModel, Delta, Effort, ImageLimits, MAX_IMAGE_BYTES, MAX_REQUEST_IMAGE_BYTES, MAX_REQUEST_IMAGES, Msg, Speaker, Stop, StopReason, ToolDef,
     TurnRequest, TurnResult, Usage,
 };
 use crate::requests::{Count, Reported, Said, Tag};
@@ -45,12 +45,8 @@ pub const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 pub const MAX_TOKENS: u32 = 64_000;
 
 /// Picture limits enforced before sending a request to Anthropic's Messages API.
-pub const IMAGE_LIMITS: ImageLimits = ImageLimits {
-    max_count: MAX_REQUEST_IMAGES,
-    max_total_bytes: MAX_REQUEST_IMAGE_BYTES,
-    max_image_bytes: MAX_IMAGE_BYTES,
-    max_dimension: 8_000,
-};
+pub const IMAGE_LIMITS: ImageLimits =
+    ImageLimits { max_count: MAX_REQUEST_IMAGES, max_total_bytes: MAX_REQUEST_IMAGE_BYTES, max_image_bytes: MAX_IMAGE_BYTES, max_dimension: 8_000 };
 
 /// Most content blocks we track in one response.
 const MAX_BLOCKS: usize = 4096;

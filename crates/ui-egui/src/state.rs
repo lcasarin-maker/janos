@@ -709,11 +709,7 @@ impl PluginTestState {
         if !tools.is_empty() {
             self.tools = tools;
         }
-        self.call_result = Some(PluginToolCallOutcome {
-            tool: tool.to_string(),
-            ok,
-            message,
-        });
+        self.call_result = Some(PluginToolCallOutcome { tool: tool.to_string(), ok, message });
     }
 
     pub fn clear_on_error(&mut self) {
@@ -723,14 +719,13 @@ impl PluginTestState {
         self.call_result = None;
     }
 
-    /// Parse optional JSON object arguments; empty text means `{}`.
-    pub fn parsed_arguments(&self) -> Result<Value, ()> {
+    /// Parse optional JSON object arguments; empty text means `{}`, and `None` isn't a JSON object.
+    pub fn parsed_arguments(&self) -> Option<Value> {
         let trimmed = self.arguments_text.trim();
         if trimmed.is_empty() {
-            return Ok(serde_json::json!({}));
+            return Some(serde_json::json!({}));
         }
-        let v: Value = serde_json::from_str(trimmed).map_err(|_| ())?;
-        if v.is_object() { Ok(v) } else { Err(()) }
+        serde_json::from_str::<Value>(trimmed).ok().filter(Value::is_object)
     }
 
     /// Build `plugins_test` params for calling the explicitly selected tool, or `None` if no valid
@@ -740,7 +735,7 @@ impl PluginTestState {
         if tool.is_empty() || !self.tools.iter().any(|t| t == tool) {
             return None;
         }
-        let args = self.parsed_arguments().ok()?;
+        let args = self.parsed_arguments()?;
         let mut obj = base_test.as_object()?.clone();
         obj.insert("call_tool".into(), Value::String(tool.to_string()));
         if !args.as_object().is_some_and(serde_json::Map::is_empty) {
@@ -985,7 +980,7 @@ mod tests {
 
         st.selected_tool = Some("broken".into());
         st.arguments_text = "[1, 2]".into();
-        assert!(st.parsed_arguments().is_err());
+        assert!(st.parsed_arguments().is_none());
         assert_eq!(st.call_params(&base), None, "non-object arguments are rejected");
 
         st.arguments_text = r#"{"q":"test"}"#.into();

@@ -712,6 +712,55 @@ fn model_context_distinguishes_a_busy_session_from_no_project() {
     assert!(h.model_context("missing").is_err());
 }
 
+/// A backend with no catalogue starts nothing, so its empty list doesn't depend on a sandbox.
+#[test]
+fn an_agent_without_a_catalogue_lists_no_models_without_a_sandbox() {
+    let (h, dir) = hub();
+    let backend =
+        BackendConfig { name: "Claude".into(), kind: BackendKind::AgentCli, model: "claude-code".into(), base_url: None, ssh_host: None, enabled: true };
+    h.add_backend(backend, None).unwrap();
+    h.engine.session().shield = craft_anything_engine::ShieldMode::With(dir.path().join("no-bwrap"));
+    let context = h.model_context("Claude").unwrap();
+    assert!(h.agent_models(&context).unwrap().is_empty());
+}
+
+/// A backend with no catalogue says so when asked to pick a model, with or without a sandbox.
+#[test]
+fn an_api_backend_refuses_a_model_selection_without_a_sandbox() {
+    let (h, dir) = hub();
+    let backend = BackendConfig {
+        name: "Local".into(),
+        kind: BackendKind::OpenaiCompatible,
+        model: "test-model".into(),
+        base_url: Some("http://127.0.0.1:0/v1".into()),
+        ssh_host: None,
+        enabled: true,
+    };
+    h.add_backend(backend, None).unwrap();
+    h.engine.session().shield = craft_anything_engine::ShieldMode::With(dir.path().join("no-bwrap"));
+    let context = h.model_context("Local").unwrap();
+    let refused = h.set_agent_selection(&context, None, None).unwrap_err();
+    assert!(refused.to_string().contains("does not offer a live model"), "{refused}");
+}
+
+/// An API model may be named like an agent app; the backend is still not that agent.
+#[test]
+fn an_api_backend_named_like_an_agent_lists_no_models_without_a_sandbox() {
+    let (h, dir) = hub();
+    let backend = BackendConfig {
+        name: "Local".into(),
+        kind: BackendKind::OpenaiCompatible,
+        model: "opencode".into(),
+        base_url: Some("http://127.0.0.1:0/v1".into()),
+        ssh_host: None,
+        enabled: true,
+    };
+    h.add_backend(backend, None).unwrap();
+    h.engine.session().shield = craft_anything_engine::ShieldMode::With(dir.path().join("no-bwrap"));
+    let context = h.model_context("Local").unwrap();
+    assert!(h.agent_models(&context).unwrap().is_empty());
+}
+
 #[test]
 fn a_failed_save_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -911,7 +960,12 @@ fn a_switched_off_agent_is_found_again() {
     let (h, _d) = hub();
     add(&h, "Claude Code", BackendKind::AgentCli, "http://127.0.0.1:9", None);
     let saved = h.backends().into_iter().next().unwrap();
-    let found = |name: &str| Detected { suggestion: BackendConfig { name: name.into(), ..saved.clone() }, reason: "Found".into(), needs_key: false };
+    let found = |name: &str| Detected {
+        suggestion: BackendConfig { name: name.into(), ..saved.clone() },
+        reason: "Found".into(),
+        needs_key: false,
+        reason_parts: None,
+    };
     let offered =
         |h: &AiHub| leave_out_set_up(vec![found("Claude Code"), found("Codex")], &h.backends()).into_iter().map(|d| d.suggestion.name).collect::<Vec<_>>();
     assert_eq!(offered(&h), ["Codex"], "on: Claude Code is set up, so it isn't offered");

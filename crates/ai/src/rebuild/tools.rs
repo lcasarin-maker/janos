@@ -316,13 +316,11 @@ fn rebuild_question_ask(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, 
     let shield = ctx.session.builder_shield(&[ws.root.as_path()]);
     let answered = super::question::ask(
         &AiHub::new(engine),
-        &settings,
-        Some(crate::failure_log::dir_in(&ctx.session.config_dir())),
+        super::question::AskContext { settings: &settings, logs: Some(crate::failure_log::dir_in(&ctx.session.config_dir())), shield },
         &ws,
         &p.question,
         p.backend.as_deref(),
         &ctx.cancel,
-        shield,
     )?;
     let question = p.question.trim();
     // The replacement notice is for this caller; the saved question keeps the AI that answered.

@@ -90,21 +90,28 @@ pub fn answers(b: &crate::BackendConfig) -> bool {
     b.kind != BackendKind::AgentCli || crate::cli_agents::adapter_for(&b.model).answers_questions()
 }
 
+/// What a question needs from the caller's session. The caller may hold the session (a tool does
+/// while it runs), so [`ask`] locking it would wait forever.
+pub struct AskContext<'a> {
+    pub settings: &'a craft_anything_engine::Settings,
+    pub logs: Option<std::path::PathBuf>,
+    /// Keeps the agent's programs out of the person's config folders.
+    pub shield: Result<Option<craft_anything_platform::ConfigShield>, ToolError>,
+}
+
 /// Answer `question` about `ws` (see the module docs) with the AI named `backend`, else the
-/// project's builder, with the person's `settings` (taken from
-/// the caller, which may hold the session: a tool does while it runs, so locking it here would
-/// wait forever). Blocks until it's answered, `cancel` is set, or [`WAIT`] passes: call it off
-/// the UI thread.
+/// project's builder. The caller takes the settings, log folder and shield from its session and
+/// passes them in `from_session`. Blocks until it's answered, `cancel` is set, or [`WAIT`] passes:
+/// call it off the UI thread.
 pub fn ask(
     hub: &AiHub,
-    settings: &craft_anything_engine::Settings,
-    logs: Option<std::path::PathBuf>,
+    from_session: AskContext<'_>,
     ws: &Workspace,
     question: &str,
     backend: Option<&str>,
     cancel: &CancelToken,
-    shield: Result<Option<craft_anything_platform::ConfigShield>, ToolError>,
 ) -> Result<Answered, ToolError> {
+    let AskContext { settings, logs, shield } = from_session;
     let question = question.trim();
     if question.is_empty() || question.len() > MAX_QUESTION {
         return Err(ToolError::invalid(format!("A question is 1 to {MAX_QUESTION} characters.")));
@@ -525,7 +532,14 @@ mod tests {
             ws.manifest.agent_session_by = Some("claude-code".into());
             ws.manifest.agent_session_deep = Some(true);
             ws.save().unwrap();
-            let answered = ask(&hub, &settings, Some(d.path().join("logs")), &ws, "What is it?", None, &CancelToken::default(), Ok(None));
+            let answered = ask(
+                &hub,
+                AskContext { settings: &settings, logs: Some(d.path().join("logs")), shield: Ok(None) },
+                &ws,
+                "What is it?",
+                None,
+                &CancelToken::default(),
+            );
             let argv = std::fs::read_to_string(d.path().join("argv")).unwrap_or_default();
             let spawned = !argv.is_empty();
             (answered.map(|a| (a, argv)), spawned)

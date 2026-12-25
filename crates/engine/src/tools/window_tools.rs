@@ -266,7 +266,7 @@ $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(60
             std::fs::create_dir_all(cfg_dir).unwrap();
             let planted = cfg_dir.join("config.pending.toml");
             let ran = dir.join("ran");
-            let program = dir.join("app.sh");
+            let program = dir.join("craft-shield-probe.sh");
             let script = format!("#!/bin/sh\ntouch '{}'\nprintf 'hacked' > '{}' 2>/dev/null\nexit 0\n", ran.display(), planted.display());
             std::fs::write(&program, script).unwrap();
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();

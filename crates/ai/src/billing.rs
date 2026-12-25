@@ -153,10 +153,7 @@ pub fn check_build_budget(limit_usd: Option<f64>, billed_usd: Option<f64>, unkno
         return BudgetGate::UnknownCost { limit_usd, reason: reason.to_string() };
     }
     let Some(billed_usd) = billed_usd else {
-        return BudgetGate::UnknownCost {
-            limit_usd,
-            reason: "The project's usage record couldn't be read, so what API keys were billed is unknown.".into(),
-        };
+        return BudgetGate::UnknownCost { limit_usd, reason: "The project's usage record couldn't be read, so what API keys were billed is unknown.".into() };
     };
     if billed_usd + 1e-9 >= limit_usd {
         return BudgetGate::AtLimit { limit_usd, billed_usd };

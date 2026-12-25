@@ -447,6 +447,10 @@ pub struct Detected {
     pub suggestion: BackendConfig,
     /// Plain words: "Found Ollama running with 3 models", "Found ANTHROPIC_API_KEY".
     pub reason: String,
+    /// The parts of [`Self::reason`] when it has a known form, so a UI can translate it without
+    /// parsing the English sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_parts: Option<detect::DetectReason>,
     /// True when a key is still needed before it works.
     pub needs_key: bool,
 }
@@ -1274,10 +1278,16 @@ impl AiHub {
 
     /// Model metadata from an agent's own instance; no API-provider catalogue is substituted.
     pub fn agent_models(&self, context: &ModelContext) -> Result<Vec<AgentModel>, ToolError> {
+        // Only an agent app with a catalogue is asked. For any other backend nothing is started,
+        // so no shield is needed to say there are no models.
+        if cli_agents::models::require_catalog(&context.backend).is_err() {
+            return Ok(Vec::new());
+        }
+        let e = &context.backend;
+        let adapter = cli_agents::adapter_for(&e.config.model);
         let writable: Vec<&Path> = context.directory.iter().map(PathBuf::as_path).collect();
         let _shield_scope = craft_anything_platform::ShieldScope::enter(self.builder_shield(&writable)?);
-        let e = &context.backend;
-        cli_agents::adapter_for(&e.config.model).model_catalog(&e.config, &e.options, context.directory.as_deref(), &Stop::default())
+        adapter.model_catalog(&e.config, &e.options, context.directory.as_deref(), &Stop::default())
     }
 
     /// Set an agent's model and thinking together. None uses OpenCode's default.
@@ -1289,6 +1299,8 @@ impl AiHub {
 
     /// Commit a picker selection only if its captured settings and project are still current.
     pub fn set_agent_selection(&self, context: &ModelContext, model: Option<&str>, thinking: Option<Effort>) -> Result<bool, ToolError> {
+        // Refused before the shield: a machine without a sandbox still says what is wrong.
+        cli_agents::models::require_catalog(&context.backend)?;
         let options = {
             let writable: Vec<&Path> = context.directory.iter().map(PathBuf::as_path).collect();
             let _shield_scope = craft_anything_platform::ShieldScope::enter(self.builder_shield(&writable)?);
@@ -1639,36 +1651,14 @@ impl AiHub {
         notes: Option<PathBuf>,
         spend_gate: Option<Arc<rebuild::ledger::SpendGate>>,
     ) -> Result<ApiConversation, ToolError> {
-        self.start_builder_with(entry, beginner, transcript, deep, notes, spend_gate, None)
+        self.start_builder_in(entry, LoopConfig { beginner, transcript, deep, notes, spend_gate, ..LoopConfig::default() }, None)
     }
 
-    pub(crate) fn start_builder_pinned(
-        &self,
-        entry: &BackendEntry,
-        beginner: bool,
-        transcript: Option<PathBuf>,
-        deep: bool,
-        notes: Option<PathBuf>,
-        spend_gate: Option<Arc<rebuild::ledger::SpendGate>>,
-        project: PathBuf,
-    ) -> Result<ApiConversation, ToolError> {
-        self.start_builder_with(entry, beginner, transcript, deep, notes, spend_gate, Some(project))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn start_builder_with(
-        &self,
-        entry: &BackendEntry,
-        beginner: bool,
-        transcript: Option<PathBuf>,
-        deep: bool,
-        notes: Option<PathBuf>,
-        spend_gate: Option<Arc<rebuild::ledger::SpendGate>>,
-        expected_project: Option<PathBuf>,
-    ) -> Result<ApiConversation, ToolError> {
+    /// [`AiHub::start_builder`] with its settings in `cfg`, held to `expected_project` when given.
+    pub(crate) fn start_builder_in(&self, entry: &BackendEntry, cfg: LoopConfig, expected_project: Option<PathBuf>) -> Result<ApiConversation, ToolError> {
         use craft_anything_engine::Toolset;
-        let toolsets = if deep { self.engine.registry().toolsets() } else { vec![Toolset::Core, Toolset::Build] };
-        self.start_loop(entry, &toolsets, LoopConfig { beginner, transcript, deep, lean_for_local: true, notes, spend_gate, ..LoopConfig::default() }, expected_project)
+        let toolsets = if cfg.deep { self.engine.registry().toolsets() } else { vec![Toolset::Core, Toolset::Build] };
+        self.start_loop(entry, &toolsets, LoopConfig { lean_for_local: true, ..cfg }, expected_project)
     }
 
     /// Start the asset extractor: our agent loop with the Build tools and the game archive tools,

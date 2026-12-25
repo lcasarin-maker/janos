@@ -1462,6 +1462,15 @@ fn run_with_tool_activity(
     }
 }
 
+/// The refusal of a question to an agent that can't be held to reading.
+fn cannot_only_read(name: &str) -> AgentEvent {
+    AgentEvent::Error {
+        message: format!("{name} can't be kept to only reading here, so it isn't asked questions about a build."),
+        remediation: Some("Ask with Claude Code, or with an AI that has an API key.".into()),
+        log: None,
+    }
+}
+
 /// One message as one run of the agent's program (here or over SSH), its events sent on `tx`
 /// as they come. Returns the `TurnDone` that ends the turn, whatever happened, for the caller to
 /// send once the conversation can take the next message. The session it reports is kept for the
@@ -1492,17 +1501,22 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
     // Everything this run starts from here on (program probes, discovery, clean-up, the agent itself)
     // runs under the shield. Do not clobber an outer ambient scope when `spec.shield` is `Ok(None)`.
     let _shield_scope = spec.shield.as_ref().ok().and_then(|s| s.as_ref()).cloned().map(|s| craft_anything_platform::ShieldScope::enter(Some(s)));
+    // A folder chosen for it is on the computer it runs on: on another one, it's set below.
+    let mut adapter = match remote {
+        None => spec.adapters.for_backend(&agent, &spec.options),
+        Some(_) => spec.adapters.for_agent(&agent),
+    };
+    // Before anything that may start the program: finding it and checking it can both run it.
+    if spec.question && !adapter.answers_questions() {
+        let _ = tx.send(cannot_only_read(&name));
+        return nothing_done(&name);
+    }
     let program = match program_of(&spec.config, &spec.options) {
         Ok(program) => program,
         Err(e) => {
             let _ = tx.send(AgentEvent::Error { message: e.message, remediation: e.remediation, log: None });
             return nothing_done(&name);
         }
-    };
-    // A folder chosen for it is on the computer it runs on: on another one, it's set below.
-    let mut adapter = match remote {
-        None => spec.adapters.for_backend(&agent, &spec.options),
-        Some(_) => spec.adapters.for_agent(&agent),
     };
     if adapter.requires_acp() {
         let sign_in = adapter.sign_in_fix().map(|fix| format!(" {fix}")).unwrap_or_default();
@@ -1592,13 +1606,9 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
     let resume = session.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let text = if retry && adapter.resumes() && resume.is_some() { crate::failure::CONTINUE_TURN } else { text };
     let builder = spec.builder.is_some();
-    // A question goes only to an agent that can be held to reading (a fallback adapter can't).
+    // Checked again: the plain fallback above can't be held to reading.
     if spec.question && !adapter.answers_questions() {
-        let _ = tx.send(AgentEvent::Error {
-            message: format!("{name} can't be kept to only reading here, so it isn't asked questions about a build."),
-            remediation: Some("Ask with Claude Code, or with an AI that has an API key.".into()),
-            log: None,
-        });
+        let _ = tx.send(cannot_only_read(&name));
         return nothing_done(&name);
     }
     let access = access_for(spec.builder.is_some(), spec.deep, spec.question);
@@ -1777,7 +1787,7 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
     if adapter.prompt_on_stdin() {
         proc = proc.stdin_bytes(adapter.stdin_text(&preamble, text));
     }
-    let result = run_with_tool_activity(proc, &tool_state, &tx, remote.is_none());
+    let result = run_with_tool_activity(proc, &tool_state, tx, remote.is_none());
     let p = parser.lock().unwrap_or_else(PoisonError::into_inner);
     if p.session_missing {
         // The id it reported is the one it couldn't find: the next message starts a new session.
@@ -4425,7 +4435,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
     fn runs_tool_until_released(dir: &std::path::Path, release: &std::path::Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let program = dir.join("claude");
-        let start = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo build"}}]},"session_id":"s1"}"#;
+        let start =
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo build"}}]},"session_id":"s1"}"#;
         let finish = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false,"content":"ok"}]},"session_id":"s1"}"#;
         let done = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"session_id":"s1"}"#;
         std::fs::write(
@@ -4443,7 +4454,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
     #[cfg(windows)]
     fn runs_tool_until_released(dir: &std::path::Path, release: &std::path::Path) -> PathBuf {
         let program = dir.join("claude.cmd");
-        let start = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo build"}}]},"session_id":"s1"}"#;
+        let start =
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo build"}}]},"session_id":"s1"}"#;
         let finish = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false,"content":"ok"}]},"session_id":"s1"}"#;
         let done = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"session_id":"s1"}"#;
         std::fs::write(
@@ -4476,7 +4488,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
             events.extend(c.poll());
             let started = events.iter().any(|e| matches!(e, AgentEvent::ToolStarted { tool, .. } if tool == "Bash"));
             let activity = events.iter().any(|e| matches!(e, AgentEvent::Status { text } if text.starts_with("Running ")));
-            assert!(!events.iter().any(|e| matches!(e, AgentEvent::ToolFinished { .. } | AgentEvent::TurnDone { .. })), "tool completed before release: {events:?}");
+            assert!(
+                !events.iter().any(|e| matches!(e, AgentEvent::ToolFinished { .. } | AgentEvent::TurnDone { .. })),
+                "tool completed before release: {events:?}"
+            );
             if started && activity {
                 break;
             }
@@ -5215,6 +5230,35 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
         }
         assert!(all.iter().any(|e| matches!(e, AgentEvent::Error { message, .. } if message.contains("Clean room"))), "{all:?}");
         assert!(!dir.path().join("runs").exists(), "Aider must not start in a Clean room run");
+    }
+
+    /// A question to an agent that can't be held to reading is refused before its program starts,
+    /// by the CLI runner and on the way through ACP.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_to_an_agent_that_cannot_only_read_never_starts_its_program() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("opencode");
+        std::fs::write(&program, "#!/bin/sh\necho run >> \"$(dirname \"$0\")/runs\"\nexit 0\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for acp in [None, Some(true)] {
+            let config =
+                BackendConfig { name: "OpenCode".into(), kind: BackendKind::AgentCli, model: "opencode".into(), base_url: None, ssh_host: None, enabled: true };
+            let options = BackendOptions { acp, command: Some(program.display().to_string()), ..Default::default() };
+            let mut spec = CliSpec::new(config, options, false, None);
+            spec.question = true;
+            let mut c = conversation(spec);
+            c.send("x");
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut all = Vec::new();
+            while std::time::Instant::now() < deadline && !all.iter().any(|e| matches!(e, AgentEvent::TurnDone { .. })) {
+                all.extend(c.poll());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!dir.path().join("runs").exists(), "OpenCode must not start for a question (acp: {acp:?})");
+            assert!(all.iter().any(|e| matches!(e, AgentEvent::Error { message, .. } if message.contains("only reading"))), "{all:?}");
+        }
     }
 
     /// The scan for several programs answers as one lookup does: the Claude desktop app is passed

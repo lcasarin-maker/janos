@@ -231,9 +231,10 @@ fn external_investigation_rewrites_remain_visible_with_identical_metadata() {
 
 #[test]
 fn hashing_outside_lock_preserves_concurrent_updates() {
-    use craft_anything_engine::{CallOptions, CancelToken, Caller, Ctx};
+    use craft_anything_engine::{CallOptions, Caller, CancelToken, Ctx};
     use craft_anything_evidence::{Severity, Unknown};
-    use std::sync::{Arc, Barrier, Mutex};
+    use craft_anything_platform::sync::Mutex;
+    use std::sync::{Arc, Barrier};
 
     let dir = tempfile::tempdir().unwrap();
     let project = project(&dir.path().join("project.cany"));
@@ -290,13 +291,7 @@ fn hashing_outside_lock_preserves_concurrent_updates() {
         guard.put_unknown(unk_concurrent.clone()).unwrap();
         let handoff_tool = investigation_tools::specs().into_iter().find(|s| s.id == "core_handoff_write").unwrap();
         let progress = |_: craft_anything_engine::Progress| {};
-        let mut ctx = Ctx {
-            tool: handoff_tool.id,
-            session: &mut guard,
-            cancel: CancelToken::default(),
-            progress: &progress,
-            caller: Caller::Agent,
-        };
+        let mut ctx = Ctx { tool: handoff_tool.id, session: &mut guard, cancel: CancelToken::default(), progress: &progress, caller: Caller::Agent };
         (handoff_tool.run)(&mut ctx, json!({"text": "concurrent handoff"})).unwrap();
         let _ = CallOptions::new(Caller::Agent);
     }

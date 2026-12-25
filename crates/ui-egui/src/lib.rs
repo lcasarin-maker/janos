@@ -2409,7 +2409,7 @@ impl CraftApp {
             Done::Facts(f) => self.facts_read(job, Some(f)),
             Done::PicturesAdded(added) => self.pictures_added(added),
             Done::Created { ws, request, backend, pictures, attached, feed, cdp_endpoint } => {
-                self.created_with_browser(*ws, request, backend, pictures, attached, feed, cdp_endpoint)
+                self.created_with_browser(*ws, request, backend, project::Created { pictures, attached, saved_feed: feed, cdp_endpoint })
             }
             Done::ProjectFeed { root, items } => self.conversation_read(job, root, items),
             Done::ProjectAnswer { root, id, shown, result, every_new_project } => self.answer_written(job, root, id, shown, result, every_new_project),

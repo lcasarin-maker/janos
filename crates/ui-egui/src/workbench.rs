@@ -1274,9 +1274,11 @@ mod tests {
             show(&mut app, ui);
         });
         h.run_steps(3);
-        assert_eq!(h.get_all_by_role(Role::Splitter).count(), 2);
+        // The closed console keeps a handle at the window's edge, to drag it open.
+        assert_eq!(h.get_all_by_role(Role::Splitter).count(), 3);
         let _ = h.get_by_role_and_label(Role::Splitter, "Resize the list");
         let _ = h.get_by_role_and_label(Role::Splitter, "Resize the side panel");
+        let _ = h.get_by_role_and_label(Role::Splitter, "Resize the console");
     }
 
     use super::*;

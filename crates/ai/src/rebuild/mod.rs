@@ -23,7 +23,7 @@ use craft_anything_engine::inbox::{Answer, Inbox, InboxDir, Request};
 use craft_anything_engine::project::{Project, Purpose};
 use craft_anything_engine::questions::AskedQuestion;
 use craft_anything_engine::workspace::progress::{AppFingerprintCache, BuildProgress};
-use craft_anything_engine::workspace::{CheckResult, CheckState, LimitWindow, PlanUsage, ProjectUsage, Status, TargetRef, UsageRead, Workspace};
+use craft_anything_engine::workspace::{CheckResult, CheckState, LimitWindow, PlanUsage, ProjectUsage, Status, TargetRef, Workspace};
 use craft_anything_engine::{CallOptions, Caller, CancelToken, Engine, ToolOutput};
 use craft_anything_engines::game;
 use craft_anything_evidence::{ErrorCode, ToolError};
@@ -418,15 +418,16 @@ impl RebuildRun {
                 if !continuing && !ws.capture_dir().exists() {
                     crate::fsio::present(std::fs::remove_file(ws.transcript_path()), "Removing the transcript file");
                 }
-                Some(hub.start_builder_pinned(
-                    &entry,
-                    opts.beginner,
-                    Some(ws.transcript_path()),
-                    run_deep,
-                    Some(notes::notes_dir(&ws.inbox_dir())),
-                    gate.clone(),
-                    ws.investigation_dir(),
-                )?)
+                let cfg = crate::agent::LoopConfig {
+                    beginner: opts.beginner,
+                    transcript: Some(ws.transcript_path()),
+                    deep: run_deep,
+                    notes: Some(notes::notes_dir(&ws.inbox_dir())),
+                    spend_gate: gate.clone(),
+                    asks_vision: true,
+                    ..Default::default()
+                };
+                Some(hub.start_builder_in(&entry, cfg, Some(ws.investigation_dir()))?)
             }
         };
         // A chosen extractor (an API backend, e.g. Kimi K3) takes a game's files out after a fresh
@@ -493,8 +494,6 @@ impl RebuildRun {
             kept_checks: Mutex::default(),
             long_step: Default::default(),
             starting_project: Mutex::new(Some(craft_anything_engine::workspace::normalized(&ws.investigation_dir()))),
-            turn_billing: crate::Billing::OwnServer,
-            turn_unknown_cost: None,
             spend: Default::default(),
             gate,
         };
@@ -710,6 +709,9 @@ fn needs_decompile_reminder(deep: bool, manifest: &craft_anything_engine::worksp
     deep && matches!(manifest.target, TargetRef::Local { .. }) && !manifest.decompiled
 }
 
+/// The prompt for notes added while the agent worked, the Just-ask answers it carries and its pictures.
+type Added = (String, Vec<AskedQuestion>, Vec<PathBuf>);
+
 struct Worker {
     /// Told after each event.
     wake: Wake,
@@ -744,10 +746,6 @@ struct Worker {
     /// The investigation project this job started in (normalized path), so a later project switch
     /// stops the job instead of recording evidence into the newly opened project.
     starting_project: Mutex<Option<PathBuf>>,
-    /// How the active builder backend is billed (used to track `build_budget_usd`).
-    turn_billing: crate::Billing,
-    /// Set when a turn's price couldn't be known or a key-billed turn reported no use.
-    turn_unknown_cost: Option<String>,
     /// What the spending limit needs to know beside usage.json (#399).
     spend: spending::SpendWatch,
     /// The hold on the spending limit our own API loops take request by request (R5.3), for a
@@ -943,15 +941,13 @@ impl Worker {
             (Some(gate), Some(t)) => gate.recorded_with(spending::reported_cost(t).is_some(), save),
             _ => save(),
         };
-        if let Some(AgentEvent::TurnDone { input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate, .. }) = turn {
-            if let Some(clock) = self.usage.as_mut() {
-                clock.run.add_turn(*input_tokens, *output_tokens, *tokens_unknown, *cost_usd, *cost_is_estimate);
-                if let Err(e) = clock.run.save(&clock.root) {
-                    log::warn!("Couldn't save the run's usage in {}: {}", clock.root.display(), e.message);
-                }
+        if let Some(AgentEvent::TurnDone { input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate, .. }) = turn
+            && let Some(clock) = self.usage.as_mut()
+        {
+            clock.run.add_turn(*input_tokens, *output_tokens, *tokens_unknown, *cost_usd, *cost_is_estimate);
+            if let Err(e) = clock.run.save(&clock.root) {
+                log::warn!("Couldn't save the run's usage in {}: {}", clock.root.display(), e.message);
             }
-            self.turn_unknown_cost =
-                crate::billing::turn_unknown_cost_reason(self.turn_billing, *input_tokens, *output_tokens, *tokens_unknown, *cost_usd, *cost_is_estimate);
         }
         match saved {
             Ok(attempt) => {
@@ -1091,12 +1087,7 @@ impl Worker {
         Ok(self.added_with_pictures(ws, deep, sees_pictures)?.map(|(prompt, questions, _)| (prompt, questions)))
     }
 
-    fn added_with_pictures(
-        &self,
-        ws: &mut Workspace,
-        deep: bool,
-        sees_pictures: bool,
-    ) -> Result<Option<(String, Vec<AskedQuestion>, Vec<PathBuf>)>, ToolError> {
+    fn added_with_pictures(&self, ws: &mut Workspace, deep: bool, sees_pictures: bool) -> Result<Option<Added>, ToolError> {
         let mut notes = std::mem::take(&mut *self.notes.lock().unwrap_or_else(PoisonError::into_inner));
         if notes.is_empty() {
             return Ok(None);
@@ -1254,8 +1245,6 @@ impl Worker {
         kept_without_api: KeptHistory,
         opts: &RunOptions,
     ) -> Result<String, ToolError> {
-        self.turn_billing = crate::billing_of(&entry.config);
-        self.turn_unknown_cost = None;
         let mut progress = BuildProgress::load(&ws.root)?;
         *self.kept_checks.lock().unwrap_or_else(PoisonError::into_inner) = kept_check::KeptChecks::from_saved(&progress, ws);
         let mut progress_available = true;
@@ -1532,7 +1521,6 @@ impl Worker {
                     _ => "Improving the build…",
                 };
                 self.step(ws, Step::Build, Status::Building, doing)?;
-                self.check_build_budget(ws, &entry.config.model, api_loop)?;
                 ws.manifest.awaiting_check = false;
                 if ws.manifest.own_project() {
                     self.own_tests_unchecked(&ws.root)?;
@@ -2540,10 +2528,15 @@ impl Worker {
                     // The cap held for a coding agent's turn becomes what the turn reports.
                     self.spend.turn_reported(&counted);
                     self.record_usage(Some(&counted), &limits);
-                    // A request the limit held back was never sent: its turn's empty report isn't
-                    // spending whose cost is unknown.
+                    // A request the limit held back was never sent, and its turn reports exactly that:
+                    // no tokens and a known cost of zero, which isn't spending of unknown cost. Any
+                    // other report is, such as one with no price or only an estimate. Read as the
+                    // agent reported it, before an estimate is counted as billed.
                     let withheld = self.gate.as_ref().is_some_and(|g| g.has_refused())
-                        && matches!(counted, AgentEvent::TurnDone { input_tokens: 0, output_tokens: 0, .. });
+                        && matches!(
+                            e,
+                            AgentEvent::TurnDone { input_tokens: 0, output_tokens: 0, tokens_unknown: false, cost_usd: Some(0.0), cost_is_estimate: false, .. }
+                        );
                     self.spend.last_turn_unaccounted |= spending::turn_unaccounted(&counted) && !withheld;
                     turn_billed = spending::billed_in(&counted);
                     shown = Some(counted);
@@ -2690,99 +2683,6 @@ impl Worker {
         for r in self.inbox.pending() {
             if self.seen.insert(r.id.clone()) {
                 self.emit(RunEvent::Ask(r));
-            }
-        }
-    }
-
-    /// Enforce `ws.manifest.build_budget_usd` before each turn against what API keys were billed.
-    /// At the limit, Auto mode stops and says why; otherwise a card asks to raise it or stop.
-    /// With a limit set, an unknown-price or no-use key-billed turn stops and asks too.
-    fn check_build_budget(&mut self, ws: &mut Workspace, model: &str, api_loop: bool) -> Result<(), ToolError> {
-        let (auto_mode, prices) = {
-            let s = self.engine.session();
-            let prices = crate::AiConfig::from_table(&s.settings.ai).map(|c| c.prices).unwrap_or_default();
-            (s.settings.auto_mode, prices)
-        };
-        let pre_turn_unknown =
-            (api_loop && self.turn_billing == crate::Billing::ApiKey && crate::price::cost(model, &crate::model::Usage::default(), &prices, false).is_none())
-                .then(|| "This model's price isn't known, so its turn cost can't be tracked against the limit.".to_string());
-        let mut allow_unknown_once = false;
-        loop {
-            if let Ok(disk) = Workspace::open(&ws.root) {
-                ws.manifest.build_budget_usd = disk.manifest.build_budget_usd;
-            }
-            let billed = match ProjectUsage::read(&ws.root) {
-                UsageRead::None => Some(0.0),
-                UsageRead::Known(u) => Some(u.api_billed_usd),
-                UsageRead::Unreadable => None,
-            };
-            let unknown_reason = if allow_unknown_once { None } else { self.turn_unknown_cost.as_deref().or(pre_turn_unknown.as_deref()) };
-            match crate::billing::check_build_budget(ws.manifest.build_budget_usd, billed, unknown_reason) {
-                crate::billing::BudgetGate::Allow => return Ok(()),
-                crate::billing::BudgetGate::AtLimit { limit_usd, billed_usd } => {
-                    if auto_mode {
-                        return Err(ToolError::new(
-                            ErrorCode::OverLimit,
-                            format!("This project's ${limit_usd:.2} build budget is used up (${billed_usd:.2} billed to API keys so far)."),
-                        )
-                        .with_remediation("Raise the project's build budget in Settings or with project_build_budget, then try again."));
-                    }
-                    let id = self.inbox.post(
-                        craft_anything_engine::inbox::RequestKind::Question,
-                        &format!("Build spending limit reached (${billed_usd:.2} of ${limit_usd:.2} billed)"),
-                        "Raise the project's build budget in Settings or with project_build_budget, then choose \"I raised the limit\" to carry on, or stop the build.",
-                        vec!["I raised the limit".into(), "Stop".into()],
-                        true,
-                        None,
-                    )?;
-                    self.relay_inbox();
-                    let answer = loop {
-                        if let Some(a) = self.inbox.try_wait(&id, Duration::from_secs(3600), &|| self.stop.is_cancelled())? {
-                            break a;
-                        }
-                        self.stop.check()?;
-                    };
-                    if answer.as_text().trim().eq_ignore_ascii_case("stop") {
-                        return Err(ToolError::new(
-                            ErrorCode::OverLimit,
-                            format!("This project's ${limit_usd:.2} build budget is used up (${billed_usd:.2} billed to API keys so far)."),
-                        )
-                        .with_remediation("Raise the project's build budget in Settings or with project_build_budget, then try again."));
-                    }
-                }
-                crate::billing::BudgetGate::UnknownCost { limit_usd, reason } => {
-                    if auto_mode {
-                        return Err(ToolError::new(
-                            ErrorCode::OverLimit,
-                            format!("Stopped at the ${limit_usd:.2} build budget because spending can't be verified: {reason}"),
-                        )
-                        .with_remediation("Use a priced model, remove the build budget, or switch off Auto mode to decide turn by turn."));
-                    }
-                    let id = self.inbox.post(
-                        craft_anything_engine::inbox::RequestKind::Question,
-                        "Can't verify build spending against the limit",
-                        &format!("{reason} The build limit is ${limit_usd:.2}, and an unpriced or no-use turn never counts as money left. Raise or remove the limit, or choose \"Continue\" to run the next turn anyway."),
-                        vec!["Continue".into(), "Stop".into()],
-                        true,
-                        None,
-                    )?;
-                    self.relay_inbox();
-                    let answer = loop {
-                        if let Some(a) = self.inbox.try_wait(&id, Duration::from_secs(3600), &|| self.stop.is_cancelled())? {
-                            break a;
-                        }
-                        self.stop.check()?;
-                    };
-                    if answer.as_text().trim().eq_ignore_ascii_case("stop") {
-                        return Err(ToolError::new(
-                            ErrorCode::OverLimit,
-                            format!("Stopped at the ${limit_usd:.2} build budget because spending can't be verified: {reason}"),
-                        )
-                        .with_remediation("Use a priced model, remove the build budget, or switch off Auto mode to decide turn by turn."));
-                    }
-                    self.turn_unknown_cost = None;
-                    allow_unknown_once = true;
-                }
             }
         }
     }

@@ -401,7 +401,7 @@ mod tests {
                 }
                 let width = ui.available_width();
                 ui.allocate_ui_with_layout(Vec2::new(width, HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let drag_id = ui.id().with("titlebar-drag");
+                    let drag_id = ui.scope_id().with("titlebar-drag");
                     show(app, ui);
                     *drag_sense = ui.ctx().read_response(drag_id).map(|response| response.sense);
                 });

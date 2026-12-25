@@ -75,6 +75,19 @@ fn delivery_notice(notice: feed::DeliveryNotice<'_>) -> String {
 
 // ---- controller -------------------------------------------------------------------------------
 
+/// How a project from Make was made, for [`CraftApp::created_with_browser`].
+#[derive(Default)]
+pub(crate) struct Created {
+    /// Why the pictures couldn't be added, if they couldn't.
+    pub pictures: Option<String>,
+    /// Whether the folder already held a project.
+    pub attached: bool,
+    /// The conversation an attached project already had.
+    pub saved_feed: Vec<FeedItem>,
+    /// The person's running browser, for a website target.
+    pub cdp_endpoint: Option<String>,
+}
+
 impl CraftApp {
     /// Read the project list from disk. A write this app started to the open project is waited
     /// out first, so the list can't show the file from before it.
@@ -175,7 +188,8 @@ impl CraftApp {
         // The person's own project keeps its folder's name; anything else is named for what's made.
         let own = draft.folder.as_deref().and_then(Path::file_name).filter(|_| draft.mine);
         let name = own.map_or_else(|| suggest_name(&request, &target), |n| n.to_string_lossy().into_owned());
-        let (projects_dir, budget, generate, purpose) = (self.settings.projects_dir(), self.settings.assets.budget(), game && draft.generate_assets, self.state.purpose);
+        let (projects_dir, budget, generate, purpose) =
+            (self.settings.projects_dir(), self.settings.assets.budget(), game && draft.generate_assets, self.state.purpose);
         let build_budget = self.settings.build.spending_limit();
         // The folder, its records and copies of the pictures are written on a worker (a slow or
         // network drive must not freeze the window); `created` starts the build.
@@ -213,19 +227,11 @@ impl CraftApp {
     /// A project from [`Self::start_make`] was made: its build starts.
     #[cfg(test)]
     pub(crate) fn created(&mut self, ws: Workspace, request: String, backend: String, pictures: Option<String>, attached: bool, saved_feed: Vec<FeedItem>) {
-        self.created_with_browser(ws, request, backend, pictures, attached, saved_feed, None);
+        self.created_with_browser(ws, request, backend, Created { pictures, attached, saved_feed, cdp_endpoint: None });
     }
 
-    pub(crate) fn created_with_browser(
-        &mut self,
-        ws: Workspace,
-        request: String,
-        backend: String,
-        pictures: Option<String>,
-        attached: bool,
-        saved_feed: Vec<FeedItem>,
-        cdp_endpoint: Option<String>,
-    ) {
+    pub(crate) fn created_with_browser(&mut self, ws: Workspace, request: String, backend: String, created: Created) {
+        let Created { pictures, attached, saved_feed, cdp_endpoint } = created;
         self.conversation_jobs.reading = None;
         self.conversation_jobs.project_purposes.remove(&ws.root);
         if let Some(e) = pictures {
@@ -371,7 +377,7 @@ impl CraftApp {
             // The accepted run or queue now owns the local message. Its next snapshot or
             // queued overlay supplies that row, so retire the previous unsaved boundary.
             self.conversation_jobs.reading = None;
-        self.conversation_jobs.project_purposes.remove(&ws.root);
+            self.conversation_jobs.project_purposes.remove(&ws.root);
             self.read_conversation(&ws);
         }
         self.refresh_projects();
@@ -5522,13 +5528,18 @@ mod one_line_tests {
         app.state.make.url = "https://example.com".into();
         app.state.make.use_own_browser = true;
         app.state.make.cdp_endpoint = "9222".into();
-        let captured = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let captured = std::sync::Arc::new(craft_anything_platform::sync::Mutex::new(None));
         let captured_in = captured.clone();
         app.runs = craft_anything_ai::rebuild::RunSet::new(1).with_starter(Box::new(move |_hub, _ws, opts| {
             *captured_in.lock().unwrap() = Some(opts.cdp_endpoint.clone());
             Err(craft_anything_engine::evidence::ToolError::invalid("stop after capture"))
         }));
-        app.created_with_browser(ws, "Recreate it".into(), "test-backend".into(), None, false, Vec::new(), Some("9222".into()));
+        app.created_with_browser(
+            ws,
+            "Recreate it".into(),
+            "test-backend".into(),
+            crate::project::Created { cdp_endpoint: Some("9222".into()), ..Default::default() },
+        );
         let got = captured.lock().unwrap().clone().expect("starter was called");
         assert_eq!(got.as_deref(), Some("9222"));
 
@@ -5567,7 +5578,7 @@ mod one_line_tests {
             action: Some("publish".into()),
             created_ms: 0,
         };
-        let answer: std::sync::Arc<std::sync::Mutex<Option<String>>> = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let answer: std::sync::Arc<craft_anything_platform::sync::Mutex<Option<String>>> = std::sync::Arc::new(craft_anything_platform::sync::Mutex::new(None));
         let answer_out = answer.clone();
         let mut ready = false;
         let mut h = Harness::builder().with_size(egui::vec2(640.0, 600.0)).build_ui_state(

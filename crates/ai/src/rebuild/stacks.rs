@@ -242,7 +242,9 @@ pub fn toolchain_for(stack: &str, chosen: Option<&str>, app: &std::path::Path) -
 /// Each language's files in `app` ([`Toolchain::marker_files`]) with their size and time, to tell
 /// what a builder's turn wrote from what was there before it; None for a language whose folder
 /// was too big to read whole.
-pub type LanguageFiles = Vec<(&'static str, Option<Vec<(std::path::PathBuf, u64, Option<std::time::SystemTime>)>>)>;
+/// One language's files with their size and time, or `None` when they couldn't be listed.
+pub type FileList = Option<Vec<(std::path::PathBuf, u64, Option<std::time::SystemTime>)>>;
+pub type LanguageFiles = Vec<(&'static str, FileList)>;
 
 const PENDING_MOVE_FILE: &str = "requested-stack.json";
 const MAX_PENDING_MOVE_BYTES: u64 = 4 * 1024 * 1024;
@@ -251,23 +253,17 @@ const MAX_PENDING_MOVE_BYTES: u64 = 4 * 1024 * 1024;
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PendingMove {
     pub stack: String,
-    pub before: Vec<(String, Option<Vec<(std::path::PathBuf, u64, Option<std::time::SystemTime>)>>)>,
+    pub before: Vec<(String, FileList)>,
 }
 
 impl PendingMove {
     pub fn from_before(stack: &str, before: &LanguageFiles) -> Self {
-        Self {
-            stack: stack.to_string(),
-            before: before.iter().map(|(name, files)| ((*name).to_string(), files.clone())).collect(),
-        }
+        Self { stack: stack.to_string(), before: before.iter().map(|(name, files)| ((*name).to_string(), files.clone())).collect() }
     }
 
     pub fn before_files(&self) -> LanguageFiles {
         let tools = craft_anything_engine::toolchains::catalogue();
-        self.before
-            .iter()
-            .filter_map(|(name, files)| tools.iter().find(|t| t.name == *name).map(|t| (t.name.as_str(), files.clone())))
-            .collect()
+        self.before.iter().filter_map(|(name, files)| tools.iter().find(|t| t.name == *name).map(|t| (t.name.as_str(), files.clone()))).collect()
     }
 }
 

@@ -389,15 +389,7 @@ mod tests {
 
     #[test]
     fn cli_rebuild_uses_selected_browser_endpoint() {
-        let cli = Cli::try_parse_from([
-            "craft-anything-cli",
-            "rebuild",
-            "https://example.com",
-            "Recreate it",
-            "--cdp-endpoint",
-            "9222",
-        ])
-        .unwrap();
+        let cli = Cli::try_parse_from(["craft-anything-cli", "rebuild", "https://example.com", "Recreate it", "--cdp-endpoint", "9222"]).unwrap();
         let crate::Command::Rebuild(args) = &cli.command else { panic!("expected rebuild") };
         let resolved = resolve_cli_cdp_endpoint(args.cdp_endpoint.as_deref(), false).unwrap();
         let opts = build_run_options(args, Some(args.request.clone()), Some(args.request.clone()), 90.0, true, true, resolved);

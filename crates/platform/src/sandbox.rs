@@ -1734,7 +1734,9 @@ mod tests {
         let (escaped, raw) = (path_from_bytes(b"/mnt/escaped\xffname".to_vec()), path_from_bytes(b"/mnt/raw\xffname".to_vec()));
         assert!(found.contains(&escaped), "{found:?}");
         assert!(found.contains(&raw), "{found:?}");
-        // The replacement character is what a lossy conversion would have put there.
+        // The replacement character is what a lossy conversion would have put there. Only Unix paths can
+        // hold these bytes: `path_from_bytes` itself has to use the replacement character elsewhere.
+        #[cfg(unix)]
         assert!(!found.iter().any(|p| p.to_string_lossy().contains('\u{fffd}') && p.to_str().is_some()), "{found:?}");
     }
 

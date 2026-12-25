@@ -30,4 +30,22 @@ jobs:
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       packages: >-
         libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
-        libgtk-3-dev
+        libgtk-3-dev bubblewrap
+      # The tests start programs behind the system's bwrap, as the app does on Linux. Ubuntu 24.04
+      # lets only a profiled program use user namespaces, so bwrap gets a profile of its own and
+      # the restriction stays on for everything else.
+      setup-command: |
+        [ "$RUNNER_OS" = Linux ] || exit 0
+        sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+        abi <abi/4.0>,
+        include <tunables/global>
+
+        profile bwrap /usr/bin/bwrap flags=(unconfined) {
+          userns,
+
+          include if exists <local/bwrap>
+        }
+        EOF
+        sudo apparmor_parser -r /etc/apparmor.d/bwrap
+        # The probe the app runs before it trusts bwrap: fail here, where the cause shows.
+        bwrap --dev-bind / / --die-with-parent -- true

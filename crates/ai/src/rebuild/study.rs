@@ -67,17 +67,8 @@ impl Worker {
 
     /// Look at the target before the first build, optionally opening a website target in the
     /// person's own running browser (`cdp_endpoint`).
-    pub(super) fn study_with_browser(
-        &mut self,
-        ws: &mut Workspace,
-        kind: &dyn TargetKind,
-        deep: bool,
-        cdp_endpoint: Option<&str>,
-    ) -> Result<(), ToolError> {
-        let cdp_endpoint = cdp_endpoint
-            .map(craft_anything_engine::tools::website_tools::validate_cdp_endpoint)
-            .transpose()?
-            .flatten();
+    pub(super) fn study_with_browser(&mut self, ws: &mut Workspace, kind: &dyn TargetKind, deep: bool, cdp_endpoint: Option<&str>) -> Result<(), ToolError> {
+        let cdp_endpoint = cdp_endpoint.map(craft_anything_engine::tools::website_tools::validate_cdp_endpoint).transpose()?.flatten();
         // The capture about to be written belongs to this run's mode. Clear the old record first:
         // a study that fails partway must not leave a capture a later run trusts.
         ws.manifest.capture_deep = None;
@@ -87,11 +78,8 @@ impl Worker {
         }
         match ws.manifest.target.clone() {
             TargetRef::Website { url } => {
-                let open_msg = if cdp_endpoint.is_some() {
-                    format!("Opening {url} in your browser…")
-                } else {
-                    format!("Opening {url} in a private browser…")
-                };
+                let open_msg =
+                    if cdp_endpoint.is_some() { format!("Opening {url} in your browser…") } else { format!("Opening {url} in a private browser…") };
                 self.step(ws, Step::Study, Status::Inspecting, &open_msg)?;
                 self.call("web_site_open", open_website_params(&url, cdp_endpoint.as_deref()))?;
                 self.step(ws, Step::Study, Status::Inspecting, "Photographing the page and reading its layout…")?;
@@ -324,7 +312,13 @@ impl Worker {
     }
 
     /// Capture each page into capture/routes/<slug>/; returns the ones that worked.
-    fn capture_pages(&mut self, ws: &mut Workspace, picked: &[kinds::website::Route], widths: &[u32], cdp_endpoint: Option<&str>) -> Result<Vec<kinds::website::Route>, ToolError> {
+    fn capture_pages(
+        &mut self,
+        ws: &mut Workspace,
+        picked: &[kinds::website::Route],
+        widths: &[u32],
+        cdp_endpoint: Option<&str>,
+    ) -> Result<Vec<kinds::website::Route>, ToolError> {
         let capture = ws.capture_dir();
         let mut kept = Vec::new();
         if !picked.is_empty() {
@@ -497,13 +491,7 @@ mod tests {
         });
 
         let d = tempfile::tempdir().unwrap();
-        let mut ws = Workspace::create(
-            d.path(),
-            "web",
-            "Recreate this site",
-            TargetRef::Website { url: "https://example.com".into() },
-        )
-        .unwrap();
+        let mut ws = Workspace::create(d.path(), "web", "Recreate this site", TargetRef::Website { url: "https://example.com".into() }).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let mut session = craft_anything_engine::testing::session();
         session.settings.engines.tools.chromium = Some(std::env::current_exe().unwrap());
@@ -522,8 +510,6 @@ mod tests {
             kept_checks: Mutex::default(),
             long_step: Default::default(),
             starting_project: Mutex::default(),
-            turn_billing: crate::Billing::OwnServer,
-            turn_unknown_cost: None,
             spend: Default::default(),
             gate: None,
             assets: false,
@@ -547,9 +533,6 @@ mod tests {
             })
             .collect();
         assert!(hit.load(Ordering::SeqCst), "Study must pass cdp_endpoint to web_site_open (steps: {steps:?})");
-        assert!(
-            steps.iter().any(|s| s.contains("your browser")),
-            "Study step must say it is opening in the person's browser (steps: {steps:?})"
-        );
+        assert!(steps.iter().any(|s| s.contains("your browser")), "Study step must say it is opening in the person's browser (steps: {steps:?})");
     }
 }

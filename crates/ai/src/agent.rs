@@ -320,6 +320,9 @@ pub struct LoopConfig {
     pub project: Option<std::path::PathBuf>,
     /// Whether this AI's model sees pictures (`auto`, `yes`, or `no`).
     pub vision: crate::config::Vision,
+    /// Whether `Vision::Auto` may ask the model's server if it sees pictures. That is a request of
+    /// its own, so only a conversation that shows the model pictures (a build) turns it on.
+    pub asks_vision: bool,
     /// A build's hold on its project's spending limit: each request billed to a key reserves its
     /// worst case there first, and isn't sent when that could pass the limit (R5.3). `None`: no hold.
     pub spend_gate: Option<Arc<crate::rebuild::ledger::SpendGate>>,
@@ -340,6 +343,7 @@ impl Default for LoopConfig {
             detach_workspace_investigation: false,
             project: None,
             vision: crate::config::Vision::Auto,
+            asks_vision: false,
             spend_gate: None,
         }
     }
@@ -810,11 +814,7 @@ impl AgentLoop {
             }
         };
         let summary = self.chain.get_mut(self.current).map(|slot| {
-            let _ = events.send(AgentEvent::Raw {
-                kind: crate::raw::RawKind::Request,
-                call_id: None,
-                text: crate::raw::scrub_request(&req),
-            });
+            let _ = events.send(AgentEvent::Raw { kind: crate::raw::RawKind::Request, call_id: None, text: crate::raw::scrub_request(&req) });
             slot.model.turn(&req, say, &stop)
         });
         let mut accounted = None;
@@ -954,11 +954,7 @@ impl AgentLoop {
             let r = if let Some(error) = prompt_error {
                 Err(error)
             } else {
-                let _ = events.send(AgentEvent::Raw {
-                    kind: crate::raw::RawKind::Request,
-                    call_id: None,
-                    text: crate::raw::scrub_request(&req),
-                });
+                let _ = events.send(AgentEvent::Raw { kind: crate::raw::RawKind::Request, call_id: None, text: crate::raw::scrub_request(&req) });
                 slot.model.turn(
                     &req,
                     &mut |d| match d {
@@ -1211,9 +1207,12 @@ fn wait_answer(rx: &Receiver<Answer>, stop: &Stop) -> Option<Answer> {
     }
 }
 
+/// What the worker runs next (a message with its attachments, or a resume) and how long it waited.
+type WorkerTurn = (Option<(String, Vec<Block>)>, Duration);
+
 /// A conversation with an API backend: a worker thread runs [`AgentLoop`].
 pub struct ApiConversation {
-    to_worker: Sender<(Option<(String, Vec<Block>)>, Duration)>,
+    to_worker: Sender<WorkerTurn>,
     waited: Duration,
     events: Receiver<AgentEvent>,
     busy: Arc<AtomicBool>,
@@ -1240,10 +1239,9 @@ impl ApiConversation {
         let sees_pictures = match cfg.vision {
             crate::config::Vision::Yes => true,
             crate::config::Vision::No => false,
-            crate::config::Vision::Auto => chain
-                .first()
-                .and_then(|s| s.model.sees_pictures(&crate::requests::Tag::of(RequestType::ModelList)))
-                .unwrap_or(false),
+            crate::config::Vision::Auto => {
+                cfg.asks_vision && chain.first().and_then(|s| s.model.sees_pictures(&crate::requests::Tag::of(RequestType::ModelList))).unwrap_or(false)
+            }
         };
         let (etx, erx) = std::sync::mpsc::channel();
         let (wtx, wrx) = std::sync::mpsc::channel::<(Option<(String, Vec<Block>)>, Duration)>();
@@ -1311,7 +1309,20 @@ impl ApiConversation {
                 }
             })
             .map_err(|e| ToolError::internal(format!("couldn't start the AI worker: {e}")))?;
-        Ok(ApiConversation { waited: Duration::ZERO, to_worker: wtx, events: erx, busy, stop, cancel, waiters, queued: Vec::new(), resumed, sees_pictures, failure, asked })
+        Ok(ApiConversation {
+            waited: Duration::ZERO,
+            to_worker: wtx,
+            events: erx,
+            busy,
+            stop,
+            cancel,
+            waiters,
+            queued: Vec::new(),
+            resumed,
+            sees_pictures,
+            failure,
+            asked,
+        })
     }
 
     /// It continues a conversation kept in its transcript file.

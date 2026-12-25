@@ -160,7 +160,6 @@ fn own_build(app: &Path, tool: &stacks::Toolchain, stop: &CheckStop, env: &[(&st
 pub(super) enum OwnTestsOutcome {
     Passed,
     Failed,
-    Skipped,
     /// There is positive evidence that no suite exists (a static site; the toolchain's own marker,
     /// such as a package.json with no test script, says none is declared).
     NotApplicable,
@@ -174,8 +173,7 @@ impl OwnTestsOutcome {
     pub(super) fn of(result: &CheckResult) -> OwnTestsOutcome {
         match result.state {
             craft_anything_engine::workspace::CheckState::NotApplicable => OwnTestsOutcome::NotApplicable,
-            craft_anything_engine::workspace::CheckState::CouldNotRun
-            | craft_anything_engine::workspace::CheckState::Pending => OwnTestsOutcome::NoneFound,
+            craft_anything_engine::workspace::CheckState::CouldNotRun | craft_anything_engine::workspace::CheckState::Pending => OwnTestsOutcome::NoneFound,
             craft_anything_engine::workspace::CheckState::Passed => OwnTestsOutcome::Passed,
             craft_anything_engine::workspace::CheckState::Failed => OwnTestsOutcome::Failed,
         }
