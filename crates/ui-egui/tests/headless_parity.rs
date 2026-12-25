@@ -72,6 +72,7 @@ const ACTIONS: &[Action] = &[
     a("delete_project",      "delete a project, keeping the person's files",   Tool(&["project_delete"])),
     a("follow_up",           "ask a finished project for a change",            Cli("rebuild <target> <request> --continue-in")),
     a("send_message",        "send the project's prompt box (a follow-up)",    Cli("rebuild <target> <request> --continue-in")),
+    a("send_normal_message", "send a change to the project, whatever the prompt box holds", Cli("rebuild <target> <request> --continue-in")),
     a("answer_request",      "answer a question or approval card",             Tool(&["project_inbox_answer"])),
     a("pause",               "stop the running build",                         Tool(&["rebuild_stop"])),
     a("unsend",              "take back a note the builder hasn't read yet",   Tool(&["rebuild_note_withdraw"])),

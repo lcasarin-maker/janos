@@ -510,8 +510,6 @@ mod tests {
             kept_checks: Mutex::default(),
             long_step: Default::default(),
             starting_project: Mutex::default(),
-            turn_billing: crate::Billing::OwnServer,
-            turn_unknown_cost: None,
             spend: Default::default(),
             gate: None,
             assets: false,

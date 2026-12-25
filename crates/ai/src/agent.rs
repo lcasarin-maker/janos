@@ -320,6 +320,9 @@ pub struct LoopConfig {
     pub project: Option<std::path::PathBuf>,
     /// Whether this AI's model sees pictures (`auto`, `yes`, or `no`).
     pub vision: crate::config::Vision,
+    /// Whether `Vision::Auto` may ask the model's server if it sees pictures. That is a request of
+    /// its own, so only a conversation that shows the model pictures (a build) turns it on.
+    pub asks_vision: bool,
     /// A build's hold on its project's spending limit: each request billed to a key reserves its
     /// worst case there first, and isn't sent when that could pass the limit (R5.3). `None`: no hold.
     pub spend_gate: Option<Arc<crate::rebuild::ledger::SpendGate>>,
@@ -340,6 +343,7 @@ impl Default for LoopConfig {
             detach_workspace_investigation: false,
             project: None,
             vision: crate::config::Vision::Auto,
+            asks_vision: false,
             spend_gate: None,
         }
     }
@@ -1236,7 +1240,7 @@ impl ApiConversation {
             crate::config::Vision::Yes => true,
             crate::config::Vision::No => false,
             crate::config::Vision::Auto => {
-                chain.first().and_then(|s| s.model.sees_pictures(&crate::requests::Tag::of(RequestType::ModelList))).unwrap_or(false)
+                cfg.asks_vision && chain.first().and_then(|s| s.model.sees_pictures(&crate::requests::Tag::of(RequestType::ModelList))).unwrap_or(false)
             }
         };
         let (etx, erx) = std::sync::mpsc::channel();
