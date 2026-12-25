@@ -743,6 +743,24 @@ fn an_api_backend_refuses_a_model_selection_without_a_sandbox() {
     assert!(refused.to_string().contains("does not offer a live model"), "{refused}");
 }
 
+/// An API model may be named like an agent app; the backend is still not that agent.
+#[test]
+fn an_api_backend_named_like_an_agent_lists_no_models_without_a_sandbox() {
+    let (h, dir) = hub();
+    let backend = BackendConfig {
+        name: "Local".into(),
+        kind: BackendKind::OpenaiCompatible,
+        model: "opencode".into(),
+        base_url: Some("http://127.0.0.1:0/v1".into()),
+        ssh_host: None,
+        enabled: true,
+    };
+    h.add_backend(backend, None).unwrap();
+    h.engine.session().shield = craft_anything_engine::ShieldMode::With(dir.path().join("no-bwrap"));
+    let context = h.model_context("Local").unwrap();
+    assert!(h.agent_models(&context).unwrap().is_empty());
+}
+
 #[test]
 fn a_failed_save_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
