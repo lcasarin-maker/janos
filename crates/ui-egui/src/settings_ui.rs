@@ -1463,7 +1463,9 @@ pub(crate) fn card_config(app: &CraftApp, d: &Detected) -> BackendConfig {
 /// that adds the AI with the one chosen. First run and Settings share it.
 ///
 /// A card that is ready because its key is in the environment lists its models when asked to:
-/// showing the card alone sends that key nowhere.
+/// showing the card alone sends that key nowhere. The exception is
+/// [`uses_environment_picker`](crate::detect_tabs::uses_environment_picker): its list is asked for
+/// at once, and a model from it is added without a typed key.
 pub(crate) fn key_controls(app: &mut CraftApp, ui: &mut Ui, d: &Detected, card: KeyCard) {
     let name = d.suggestion.name.clone();
     let key = {
@@ -1475,12 +1477,14 @@ pub(crate) fn key_controls(app: &mut CraftApp, ui: &mut Ui, d: &Detected, card: 
         key.trim().to_string()
     };
     let slot = Slot::Card(name.clone());
+    let environment = crate::detect_tabs::uses_environment_picker(d);
+    let environment_key = environment && key.is_empty();
     let ask_with = |key: String| Ask { kind: d.suggestion.kind, base_url: d.suggestion.base_url.clone(), key };
     let ask = if model_pick::key_looks_real(&key) {
         Some(ask_with(key.clone()))
     } else {
         // No key given: the listing takes the one in the environment.
-        (!d.needs_key && model_pick::choice_mut(app, &slot).wanted).then(|| ask_with(String::new()))
+        (!d.needs_key && (environment_key || model_pick::choice_mut(app, &slot).wanted)).then(|| ask_with(String::new()))
     };
     let listing = ask.is_some();
     model_pick::drive(app, ui, &slot, ask, &d.suggestion.model, model_pick::Start::Chat);
@@ -1490,7 +1494,12 @@ pub(crate) fn key_controls(app: &mut CraftApp, ui: &mut Ui, d: &Detected, card: 
     // Keep the model picker and button centred; stack them if a narrow card cannot fit both.
     let size = theme::ControlSize::Medium;
     let text_width = |label: &str| widgets::label_galley(ui, &tr(label), size.text(), Tokens::get(ui.ctx()).text).size().x;
-    let button_width = text_width(card.connect) + 2.0 * size.pad_x();
+    let button = match (environment_key, card.first_run) {
+        (false, _) => card.connect,
+        (true, false) => "Add",
+        (true, true) => "Use this",
+    };
+    let button_width = text_width(button) + 2.0 * size.pad_x();
     let gap = ui.spacing().item_spacing.x;
     let beside = match (listing, d.needs_key) {
         (true, _) => Some(80.0),
@@ -1498,8 +1507,14 @@ pub(crate) fn key_controls(app: &mut CraftApp, ui: &mut Ui, d: &Detected, card: 
         (false, true) => None,
     };
     let narrow = beside.is_some_and(|w| ui.available_width() < button_width + gap + w);
+    let can_connect = if environment {
+        let choice = model_pick::choice_mut(app, &slot);
+        listing && !choice.loading() && !choice.chosen().is_empty()
+    } else {
+        !key.is_empty()
+    };
     let actions = |ui: &mut Ui| {
-        connect = widgets::primary_icon(ui, None, card.connect, !key.is_empty()).clicked() && !key.is_empty();
+        connect = widgets::primary_icon(ui, None, button, can_connect).clicked() && can_connect;
         if listing {
             let width = (ui.available_width() - gap).max(1.0);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
