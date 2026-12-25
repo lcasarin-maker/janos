@@ -1462,11 +1462,6 @@ fn run_with_tool_activity(
     }
 }
 
-/// One message as one run of the agent's program (here or over SSH), its events sent on `tx`
-/// as they come. Returns the `TurnDone` that ends the turn, whatever happened, for the caller to
-/// send once the conversation can take the next message. The session it reports is kept for the
-/// next message; one it was asked to continue but doesn't have is forgotten and flagged in
-/// `state.lost` before the error that says so is sent.
 /// The refusal of a question to an agent that can't be held to reading.
 fn cannot_only_read(name: &str) -> AgentEvent {
     AgentEvent::Error {
@@ -1476,6 +1471,11 @@ fn cannot_only_read(name: &str) -> AgentEvent {
     }
 }
 
+/// One message as one run of the agent's program (here or over SSH), its events sent on `tx`
+/// as they come. Returns the `TurnDone` that ends the turn, whatever happened, for the caller to
+/// send once the conversation can take the next message. The session it reports is kept for the
+/// next message; one it was asked to continue but doesn't have is forgotten and flagged in
+/// `state.lost` before the error that says so is sent.
 fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, stop: &Stop, state: &RunState) -> AgentEvent {
     let RunState { session, verified, lost, failure, empty } = state;
     let name = spec.config.name.clone();
