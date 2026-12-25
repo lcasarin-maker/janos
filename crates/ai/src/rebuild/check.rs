@@ -160,7 +160,7 @@ pub(super) enum OwnTestsOutcome {
     /// such as a package.json with no test script, says none is declared).
     NotApplicable,
     /// No tests ran and nothing proves none exist: the runner is unknown, or it ran (even with
-    /// exit 0) and said it found no tests. Unverified, never a pass.
+    /// exit 0) and said it found no tests, or the check couldn't run. Unverified, never a pass.
     NoneFound,
 }
 
