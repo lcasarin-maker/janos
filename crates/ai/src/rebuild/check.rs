@@ -174,8 +174,7 @@ impl OwnTestsOutcome {
     pub(super) fn of(result: &CheckResult) -> OwnTestsOutcome {
         match result.state {
             craft_anything_engine::workspace::CheckState::NotApplicable => OwnTestsOutcome::NotApplicable,
-            craft_anything_engine::workspace::CheckState::CouldNotRun
-            | craft_anything_engine::workspace::CheckState::Pending => OwnTestsOutcome::NoneFound,
+            craft_anything_engine::workspace::CheckState::CouldNotRun | craft_anything_engine::workspace::CheckState::Pending => OwnTestsOutcome::NoneFound,
             craft_anything_engine::workspace::CheckState::Passed => OwnTestsOutcome::Passed,
             craft_anything_engine::workspace::CheckState::Failed => OwnTestsOutcome::Failed,
         }

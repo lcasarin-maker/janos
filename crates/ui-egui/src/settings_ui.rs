@@ -1387,22 +1387,14 @@ fn custom_agent_form(app: &mut CraftApp, ui: &mut Ui) {
     let mut agent_id = ui.data(|d| d.get_temp::<String>(agent_id_key)).unwrap_or_else(|| default_id.to_string());
     let mut program = ui.data(|d| d.get_temp::<String>(program_key)).unwrap_or_default();
     let selected_display = craft_anything_ai::cli_agents::display_for(&agent_id);
-    let label_w = ["Agent", "Program"]
-        .iter()
-        .map(|l| widgets::label_galley(ui, &tr(l), theme::CAPTION, t.text_dim).size().x)
-        .fold(0.0_f32, f32::max)
-        .ceil()
-        + 12.0;
+    let label_w =
+        ["Agent", "Program"].iter().map(|l| widgets::label_galley(ui, &tr(l), theme::CAPTION, t.text_dim).size().x).fold(0.0_f32, f32::max).ceil() + 12.0;
 
     let mut add = false;
     widgets::panel(&t).show(ui, |ui| {
         ui.set_width(ui.available_width());
         widgets::caption(ui, "Add a coding agent by its program");
-        ui.label(
-            RichText::new(tr("For a CLI installed somewhere Craft Anything doesn't look."))
-                .color(t.text_faint)
-                .size(theme::CAPTION),
-        );
+        ui.label(RichText::new(tr("For a CLI installed somewhere Craft Anything doesn't look.")).color(t.text_faint).size(theme::CAPTION));
         ui.add_space(theme::space::XS);
         form_row(ui, label_w, "Agent", |ui, w| {
             let r = widgets::combo(ui, egui::ComboBox::from_id_salt("custom-cli-agent"), w, &selected_display, |ui| {
@@ -2077,9 +2069,7 @@ fn plugins(app: &mut CraftApp, ui: &mut Ui) {
                 }
             });
             widgets::named(r.response, "Plugin test tool");
-            let args_field = ui.add(
-                widgets::field(ui, &mut pt.arguments_text, r#"tool arguments JSON, e.g. {"q":"test"} (optional)"#).desired_width(220.0),
-            );
+            let args_field = ui.add(widgets::field(ui, &mut pt.arguments_text, r#"tool arguments JSON, e.g. {"q":"test"} (optional)"#).desired_width(220.0));
             widgets::named(args_field, "Plugin test tool arguments");
             let call_params = pt.call_params(base_test);
             let run_btn = ui.add(widgets::Button::new(widgets::ButtonKind::Secondary, "Run tool").icon(Some("play")).enabled(call_params.is_some()));
@@ -2093,11 +2083,7 @@ fn plugins(app: &mut CraftApp, ui: &mut Ui) {
         }
         let pt = &app.state.plugin_test;
         if pt.parsed_arguments().is_err() {
-            ui.label(
-                RichText::new(tr(r#"Tool arguments must be a JSON object, like {"query": "test"}."#))
-                    .color(t.warning)
-                    .size(theme::CAPTION),
-            );
+            ui.label(RichText::new(tr(r#"Tool arguments must be a JSON object, like {"query": "test"}."#)).color(t.warning).size(theme::CAPTION));
         }
         ui.label(RichText::new(tr("Running a tool executes it on the plugin server.")).color(t.warning).size(theme::CAPTION));
         if let Some(outcome) = &pt.call_result {
@@ -3801,19 +3787,10 @@ mod model_options_tests {
 
         let tmp = tempfile::tempdir().unwrap();
         let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Experienced, true));
-        app.hub = std::sync::Arc::new(AiHub::with_stores(
-            app.engine.clone(),
-            tmp.path().join("settings.toml"),
-            KeyStore::file_only(tmp.path().join("keys.toml")),
-        ));
-        let existing_openai = BackendConfig {
-            name: "Existing OpenAI".into(),
-            kind: BackendKind::Openai,
-            model: "gpt-4o".into(),
-            base_url: None,
-            ssh_host: None,
-            enabled: true,
-        };
+        app.hub =
+            std::sync::Arc::new(AiHub::with_stores(app.engine.clone(), tmp.path().join("settings.toml"), KeyStore::file_only(tmp.path().join("keys.toml"))));
+        let existing_openai =
+            BackendConfig { name: "Existing OpenAI".into(), kind: BackendKind::Openai, model: "gpt-4o".into(), base_url: None, ssh_host: None, enabled: true };
         let existing_claude = BackendEntry {
             config: BackendConfig {
                 name: "Existing Claude".into(),

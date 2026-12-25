@@ -279,10 +279,7 @@ impl RefreshSeed {
         if self.previous_loaded.as_ref() == Some(&loaded) {
             return PreparedRefresh { epoch: self.epoch, state: PreparedState::Unchanged };
         }
-        PreparedRefresh {
-            epoch: self.epoch,
-            state: PreparedState::Loaded { value: serde_json::from_slice(&bytes).unwrap_or_default(), loaded },
-        }
+        PreparedRefresh { epoch: self.epoch, state: PreparedState::Loaded { value: serde_json::from_slice(&bytes).unwrap_or_default(), loaded } }
     }
 }
 

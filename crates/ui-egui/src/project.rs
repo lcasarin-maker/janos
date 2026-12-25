@@ -175,7 +175,8 @@ impl CraftApp {
         // The person's own project keeps its folder's name; anything else is named for what's made.
         let own = draft.folder.as_deref().and_then(Path::file_name).filter(|_| draft.mine);
         let name = own.map_or_else(|| suggest_name(&request, &target), |n| n.to_string_lossy().into_owned());
-        let (projects_dir, budget, generate, purpose) = (self.settings.projects_dir(), self.settings.assets.budget(), game && draft.generate_assets, self.state.purpose);
+        let (projects_dir, budget, generate, purpose) =
+            (self.settings.projects_dir(), self.settings.assets.budget(), game && draft.generate_assets, self.state.purpose);
         let build_budget = self.settings.build.spending_limit();
         // The folder, its records and copies of the pictures are written on a worker (a slow or
         // network drive must not freeze the window); `created` starts the build.
@@ -371,7 +372,7 @@ impl CraftApp {
             // The accepted run or queue now owns the local message. Its next snapshot or
             // queued overlay supplies that row, so retire the previous unsaved boundary.
             self.conversation_jobs.reading = None;
-        self.conversation_jobs.project_purposes.remove(&ws.root);
+            self.conversation_jobs.project_purposes.remove(&ws.root);
             self.read_conversation(&ws);
         }
         self.refresh_projects();

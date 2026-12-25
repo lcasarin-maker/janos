@@ -528,11 +528,7 @@ impl Session {
         } else {
             HashMap::new()
         };
-        let target_shas = if self.project.is_none() {
-            self.targets.values().map(|t| t.target.sha256.clone()).collect()
-        } else {
-            Vec::new()
-        };
+        let target_shas = if self.project.is_none() { self.targets.values().map(|t| t.target.sha256.clone()).collect() } else { Vec::new() };
         ProjectOpenSeed {
             root,
             previous_digests,
@@ -593,9 +589,8 @@ impl Session {
                 Some(ev) => {
                     // Preserve a concurrent in-memory `record()` that invalidated this id's digest
                     // while we were reading from disk.
-                    let concurrently_overridden = !ledger_unchanged
-                        && self.ledger.contains_key(&entry.id)
-                        && !self.project_evidence_digests.contains_key(&entry.id);
+                    let concurrently_overridden =
+                        !ledger_unchanged && self.ledger.contains_key(&entry.id) && !self.project_evidence_digests.contains_key(&entry.id);
                     if !concurrently_overridden {
                         digests.insert(entry.id, entry.digest);
                         loaded.push(ev);

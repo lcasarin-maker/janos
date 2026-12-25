@@ -46,7 +46,12 @@ fn cancellation(anthropic: bool, when: CancelAt, accounted: bool) -> (usize, Too
         let request =
             TurnRequest { system: "Test conversation", messages: &messages, tools: &tools, effort: Effort::High, max_tokens: 100, tag: Default::default() };
         if matches!(when, CancelAt::DuringPacing) {
-            model = Box::new(crate::pace::Paced { inner: model, backend: format!("cancel-before-send-{url}"), gap: Duration::from_secs(60), tokens_per_minute: None });
+            model = Box::new(crate::pace::Paced {
+                inner: model,
+                backend: format!("cancel-before-send-{url}"),
+                gap: Duration::from_secs(60),
+                tokens_per_minute: None,
+            });
             model.turn(&request, &mut |_| {}, &worker_stop).unwrap();
         }
         if accounted {

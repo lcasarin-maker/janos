@@ -192,9 +192,8 @@ pub fn validate_request_images(messages: &[Msg], limits: ImageLimits) -> Result<
                 return Err(ToolError::invalid(format!("This request has {count} pictures, more than the {} a request may include.", limits.max_count))
                     .with_remediation("Send fewer pictures in one request."));
             }
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(data)
-                .map_err(|_| ToolError::invalid(format!("{name} has invalid base64 picture data.")))?;
+            let bytes =
+                base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| ToolError::invalid(format!("{name} has invalid base64 picture data.")))?;
             if bytes.len() > limits.max_image_bytes {
                 return Err(ToolError::invalid(format!(
                     "{name} is more than the {} MB a picture shown to this model may be.",
@@ -322,11 +321,7 @@ impl Block {
         };
         if bytes.len() > MAX_IMAGE_BYTES {
             let (shrunk_type, shrunk_bytes) = shrink_oversized_image(&name, media_type, bytes)?;
-            return Ok(Block::Image {
-                media_type: shrunk_type.into(),
-                name,
-                data: base64::engine::general_purpose::STANDARD.encode(&shrunk_bytes),
-            });
+            return Ok(Block::Image { media_type: shrunk_type.into(), name, data: base64::engine::general_purpose::STANDARD.encode(&shrunk_bytes) });
         }
         Ok(Block::Image { media_type: media_type.into(), name, data: base64::engine::general_purpose::STANDARD.encode(bytes) })
     }
@@ -689,9 +684,8 @@ mod tests {
         assert!(err.message.contains("more than the 20"), "{err:?}");
 
         // Resumed (empty data) pictures do not count toward the limit.
-        let resumed = (0..=MAX_REQUEST_IMAGES)
-            .map(|i| Block::Image { media_type: "image/png".into(), name: format!("old-{i}.png"), data: String::new() })
-            .collect();
+        let resumed =
+            (0..=MAX_REQUEST_IMAGES).map(|i| Block::Image { media_type: "image/png".into(), name: format!("old-{i}.png"), data: String::new() }).collect();
         assert!(validate_request_images(&[Msg { role: Speaker::User, blocks: resumed }], ImageLimits::REQUEST).is_ok());
 
         // A PNG with 8001x100 exceeds Anthropic's 8000 px limit but fits OpenAI's 16384 px limit.

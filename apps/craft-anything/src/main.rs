@@ -812,10 +812,7 @@ mod graphics_tests {
         });
         app.clamp_window_to_texture_limit(&ctx);
         let mut restore_output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(3000.0, 2500.0))),
-                ..Default::default()
-            },
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(3000.0, 2500.0))), ..Default::default() },
             |_| {},
         );
         let restore_cmds: Vec<_> = restore_output.viewport_output.values().flat_map(|v| v.commands.clone()).collect();
@@ -830,18 +827,13 @@ mod graphics_tests {
             .expect("restored oversized window must emit InnerSize clamp");
         assert!(restored_inner.x * scale <= max_texture_px as f32, "restored width {}px > {max_texture_px}", restored_inner.x * scale);
         assert!(restored_inner.y * scale <= max_texture_px as f32, "restored height {}px > {max_texture_px}", restored_inner.y * scale);
-        assert!(
-            restore_cmds
-                .iter()
-                .any(|cmd| matches!(cmd, egui::ViewportCommand::MaxInnerSize(sz) if sz.x * scale <= max_texture_px as f32 && sz.y * scale <= max_texture_px as f32))
-        );
+        assert!(restore_cmds.iter().any(
+            |cmd| matches!(cmd, egui::ViewportCommand::MaxInnerSize(sz) if sz.x * scale <= max_texture_px as f32 && sz.y * scale <= max_texture_px as f32)
+        ));
 
         // 2. Resized window (and changed DPI scale) above the GPU's 2D texture limit during draw.
         let resize_scale: f32 = 2.5;
-        let mut raw_input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2200.0, 1800.0))),
-            ..Default::default()
-        };
+        let mut raw_input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2200.0, 1800.0))), ..Default::default() };
         raw_input.viewports.insert(
             egui::ViewportId::ROOT,
             egui::ViewportInfo {

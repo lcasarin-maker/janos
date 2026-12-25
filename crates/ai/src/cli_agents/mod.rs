@@ -4425,7 +4425,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
     fn runs_tool_until_released(dir: &std::path::Path, release: &std::path::Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let program = dir.join("claude");
-        let start = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo build"}}]},"session_id":"s1"}"#;
+        let start =
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo build"}}]},"session_id":"s1"}"#;
         let finish = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false,"content":"ok"}]},"session_id":"s1"}"#;
         let done = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"session_id":"s1"}"#;
         std::fs::write(
@@ -4443,7 +4444,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
     #[cfg(windows)]
     fn runs_tool_until_released(dir: &std::path::Path, release: &std::path::Path) -> PathBuf {
         let program = dir.join("claude.cmd");
-        let start = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo build"}}]},"session_id":"s1"}"#;
+        let start =
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo build"}}]},"session_id":"s1"}"#;
         let finish = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false,"content":"ok"}]},"session_id":"s1"}"#;
         let done = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"session_id":"s1"}"#;
         std::fs::write(
@@ -4476,7 +4478,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
             events.extend(c.poll());
             let started = events.iter().any(|e| matches!(e, AgentEvent::ToolStarted { tool, .. } if tool == "Bash"));
             let activity = events.iter().any(|e| matches!(e, AgentEvent::Status { text } if text.starts_with("Running ")));
-            assert!(!events.iter().any(|e| matches!(e, AgentEvent::ToolFinished { .. } | AgentEvent::TurnDone { .. })), "tool completed before release: {events:?}");
+            assert!(
+                !events.iter().any(|e| matches!(e, AgentEvent::ToolFinished { .. } | AgentEvent::TurnDone { .. })),
+                "tool completed before release: {events:?}"
+            );
             if started && activity {
                 break;
             }

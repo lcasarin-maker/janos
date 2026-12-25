@@ -797,10 +797,7 @@ fn descendants_of(root_pid: u32) -> Vec<ChildProcess> {
             let Some((ppid, name)) = parse_proc_stat(&stat) else {
                 continue;
             };
-            let command = std::fs::read(proc_dir.join("cmdline"))
-                .ok()
-                .and_then(|bytes| format_proc_cmdline(&bytes))
-                .unwrap_or_else(|| name.clone());
+            let command = std::fs::read(proc_dir.join("cmdline")).ok().and_then(|bytes| format_proc_cmdline(&bytes)).unwrap_or_else(|| name.clone());
             rows.push((pid, ppid, name, command));
         }
         collect_descendants(root_pid, &rows)
@@ -2570,12 +2567,7 @@ mod tests {
         let script = base.path().join("launched.sh");
         std::fs::write(
             &script,
-            format!(
-                "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.02; done\ntouch '{}'\n",
-                ready.display(),
-                go.display(),
-                done.display()
-            ),
+            format!("#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.02; done\ntouch '{}'\n", ready.display(), go.display(), done.display()),
         )
         .expect("write script");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod script");

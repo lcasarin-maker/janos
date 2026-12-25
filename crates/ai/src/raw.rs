@@ -174,11 +174,7 @@ pub fn scrub_json(input: &Value) -> String {
 
 /// A turn's request (system prompt, tool list, and message history) as readable, redacted JSON.
 pub fn scrub_request(req: &TurnRequest<'_>) -> String {
-    let tools: Vec<Value> = req
-        .tools
-        .iter()
-        .map(|t| serde_json::json!({ "name": t.name, "description": t.description, "schema": t.schema }))
-        .collect();
+    let tools: Vec<Value> = req.tools.iter().map(|t| serde_json::json!({ "name": t.name, "description": t.description, "schema": t.schema })).collect();
     scrub_json(&serde_json::json!({
         "system": req.system,
         "tools": tools,
@@ -636,17 +632,11 @@ mod tests {
         // Interleaved replies, tool calls, and results stay exclusively under each agent.
         s.record(
             &builder,
-            &[
-                delta("Builder "),
-                AgentEvent::ToolStarted { call_id: "b1".into(), tool: "write_file".into(), input: json!({"path": "main.rs"}) },
-            ],
+            &[delta("Builder "), AgentEvent::ToolStarted { call_id: "b1".into(), tool: "write_file".into(), input: json!({"path": "main.rs"}) }],
         );
         s.record(
             &extractor,
-            &[
-                delta("Extractor "),
-                AgentEvent::ToolStarted { call_id: "e1".into(), tool: "extract_pak".into(), input: json!({"src": "data.pak"}) },
-            ],
+            &[delta("Extractor "), AgentEvent::ToolStarted { call_id: "e1".into(), tool: "extract_pak".into(), input: json!({"src": "data.pak"}) }],
         );
         s.record(&checker, &[AgentEvent::Status { text: "retrying check".into() }]);
         s.record(
@@ -659,20 +649,8 @@ mod tests {
         s.record(&cmp_a, &[delta("Claude ")]);
         s.record(&cmp_b, &[delta("Codex ")]);
 
-        s.record(
-            &builder,
-            &[
-                AgentEvent::Raw { kind: RawKind::ToolResult, call_id: Some("b1".into()), text: "wrote main.rs".into() },
-                delta("done."),
-            ],
-        );
-        s.record(
-            &extractor,
-            &[
-                AgentEvent::Raw { kind: RawKind::ToolResult, call_id: Some("e1".into()), text: "extracted 3 files".into() },
-                delta("done."),
-            ],
-        );
+        s.record(&builder, &[AgentEvent::Raw { kind: RawKind::ToolResult, call_id: Some("b1".into()), text: "wrote main.rs".into() }, delta("done.")]);
+        s.record(&extractor, &[AgentEvent::Raw { kind: RawKind::ToolResult, call_id: Some("e1".into()), text: "extracted 3 files".into() }, delta("done.")]);
         s.record(&question, &[delta("It is in main.rs.")]);
         s.record(&cmp_a, &[delta("answer.")]);
         s.record(&cmp_b, &[delta("answer.")]);
@@ -697,10 +675,7 @@ mod tests {
                 (RawKind::Received, "done.".into()),
             ]
         );
-        assert_eq!(
-            s.get(&checker).map(texts).unwrap_or_default(),
-            vec![(RawKind::Sent, "check build".into()), (RawKind::Note, "retrying check".into())]
-        );
+        assert_eq!(s.get(&checker).map(texts).unwrap_or_default(), vec![(RawKind::Sent, "check build".into()), (RawKind::Note, "retrying check".into())]);
         assert_eq!(
             s.get(&question).map(texts).unwrap_or_default(),
             vec![
@@ -710,14 +685,8 @@ mod tests {
                 (RawKind::Received, "It is in main.rs.".into()),
             ]
         );
-        assert_eq!(
-            s.get(&cmp_a).map(texts).unwrap_or_default(),
-            vec![(RawKind::Sent, "explain".into()), (RawKind::Received, "Claude answer.".into())]
-        );
-        assert_eq!(
-            s.get(&cmp_b).map(texts).unwrap_or_default(),
-            vec![(RawKind::Sent, "explain".into()), (RawKind::Received, "Codex answer.".into())]
-        );
+        assert_eq!(s.get(&cmp_a).map(texts).unwrap_or_default(), vec![(RawKind::Sent, "explain".into()), (RawKind::Received, "Claude answer.".into())]);
+        assert_eq!(s.get(&cmp_b).map(texts).unwrap_or_default(), vec![(RawKind::Sent, "explain".into()), (RawKind::Received, "Codex answer.".into())]);
         assert_eq!(
             s.agents().collect::<Vec<_>>(),
             vec![builder.as_str(), extractor.as_str(), checker.as_str(), question.as_str(), cmp_a.as_str(), cmp_b.as_str()]

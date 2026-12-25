@@ -936,11 +936,7 @@ pub fn process_start_time(pid: u32) -> Option<String> {
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {
-        let out = craft_anything_platform::Process::new("ps")
-            .args(["-p", &pid.to_string(), "-o", "lstart="])
-            .timeout(Duration::from_secs(2))
-            .run()
-            .ok()?;
+        let out = craft_anything_platform::Process::new("ps").args(["-p", &pid.to_string(), "-o", "lstart="]).timeout(Duration::from_secs(2)).run().ok()?;
         if !out.success {
             return None;
         }
@@ -970,11 +966,7 @@ fn process_matches(pid: u32, expected_start_time: &str) -> bool {
 /// Persisted runs for `pin` whose PID and OS start time both match a currently live process.
 /// Legacy entries without a recorded `start_time` are excluded.
 pub fn verified_runs(pin: &Pin) -> Vec<PinRun> {
-    pin.runs
-        .iter()
-        .filter(|r| r.start_time.as_deref().is_some_and(|st| process_matches(r.pid, st)))
-        .cloned()
-        .collect()
+    pin.runs.iter().filter(|r| r.start_time.as_deref().is_some_and(|st| process_matches(r.pid, st))).cloned().collect()
 }
 
 /// Record a newly started `pid` and its OS start time in `pin.json`.
@@ -999,10 +991,7 @@ fn stop_verified_process(pid: u32, start_time: &str) -> bool {
     }
     #[cfg(unix)]
     {
-        let _ = craft_anything_platform::Process::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .timeout(Duration::from_secs(2))
-            .run();
+        let _ = craft_anything_platform::Process::new("kill").args(["-TERM", &pid.to_string()]).timeout(Duration::from_secs(2)).run();
         let deadline = std::time::Instant::now() + Duration::from_secs(1);
         while std::time::Instant::now() < deadline {
             if !process_matches(pid, start_time) {
@@ -1013,10 +1002,7 @@ fn stop_verified_process(pid: u32, start_time: &str) -> bool {
         if !process_matches(pid, start_time) {
             return true;
         }
-        let _ = craft_anything_platform::Process::new("kill")
-            .args(["-KILL", &pid.to_string()])
-            .timeout(Duration::from_secs(2))
-            .run();
+        let _ = craft_anything_platform::Process::new("kill").args(["-KILL", &pid.to_string()]).timeout(Duration::from_secs(2)).run();
         let kill_deadline = std::time::Instant::now() + Duration::from_secs(2);
         while std::time::Instant::now() < kill_deadline {
             if !process_matches(pid, start_time) {
@@ -1031,10 +1017,7 @@ fn stop_verified_process(pid: u32, start_time: &str) -> bool {
         if !process_matches(pid, start_time) {
             return false;
         }
-        let _ = craft_anything_platform::Process::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/F"])
-            .timeout(Duration::from_secs(2))
-            .run();
+        let _ = craft_anything_platform::Process::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).timeout(Duration::from_secs(2)).run();
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         while std::time::Instant::now() < deadline {
             if !process_matches(pid, start_time) {

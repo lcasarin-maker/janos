@@ -3773,11 +3773,8 @@ mod picking_up_a_build {
             Some("Rust"),
         );
 
-        std::fs::write(
-            &agent,
-            works.replace("echo Done.", &format!("printf 'print(\"hi\")\\n' > '{}'\necho Done.", ws.app_dir().join("main.py").display())),
-        )
-        .unwrap();
+        std::fs::write(&agent, works.replace("echo Done.", &format!("printf 'print(\"hi\")\\n' > '{}'\necho Done.", ws.app_dir().join("main.py").display())))
+            .unwrap();
         let (ok, feed) = try_with(&b, &ws, RunOptions::default());
         assert!(ok, "{feed:?}");
         let after_retry = Workspace::open(&ws.root).unwrap();
@@ -3800,11 +3797,7 @@ mod picking_up_a_build {
         let started2 = ws2.root.join("started-2");
         std::fs::write(
             &agent,
-            format!(
-                "#!/bin/sh\nprintf 'print(\"hi\")\\n' > '{}'\ntouch '{}'\nsleep 30\n",
-                ws2.app_dir().join("main.py").display(),
-                started2.display()
-            ),
+            format!("#!/bin/sh\nprintf 'print(\"hi\")\\n' > '{}'\ntouch '{}'\nsleep 30\n", ws2.app_dir().join("main.py").display(), started2.display()),
         )
         .unwrap();
         run_and_stop(&ws2, RunOptions { message: Some("Rewrite this in Python".into()), ..RunOptions::default() }, &started2);
@@ -7030,26 +7023,32 @@ fn build_budget_stops_and_asks_on_unknown_cost_or_no_use_key_turn() {
     worker.usage = Some(UsageClock::new(ws.root.clone()));
 
     // Unknown price on an API-key turn never counts as money left.
-    worker.record_usage(Some(&AgentEvent::TurnDone {
-        backend: "Anthropic".into(),
-        input_tokens: 100,
-        output_tokens: 50,
-        tokens_unknown: false,
-        cost_usd: None,
-        cost_is_estimate: false,
-    }), &[]);
+    worker.record_usage(
+        Some(&AgentEvent::TurnDone {
+            backend: "Anthropic".into(),
+            input_tokens: 100,
+            output_tokens: 50,
+            tokens_unknown: false,
+            cost_usd: None,
+            cost_is_estimate: false,
+        }),
+        &[],
+    );
     let err = worker.check_build_budget(&mut ws, "claude-opus-5-5", true).unwrap_err();
     assert_eq!(err.code, ErrorCode::OverLimit);
 
     // Key-billed turn reporting no token use also stops and asks.
-    worker.record_usage(Some(&AgentEvent::TurnDone {
-        backend: "Anthropic".into(),
-        input_tokens: 0,
-        output_tokens: 0,
-        tokens_unknown: false,
-        cost_usd: Some(0.0),
-        cost_is_estimate: false,
-    }), &[]);
+    worker.record_usage(
+        Some(&AgentEvent::TurnDone {
+            backend: "Anthropic".into(),
+            input_tokens: 0,
+            output_tokens: 0,
+            tokens_unknown: false,
+            cost_usd: Some(0.0),
+            cost_is_estimate: false,
+        }),
+        &[],
+    );
     let err = worker.check_build_budget(&mut ws, "claude-opus-5-5", true).unwrap_err();
     assert_eq!(err.code, ErrorCode::OverLimit);
 }
@@ -7173,9 +7172,9 @@ fn vision_capable_builder_receives_check_and_user_pictures() {
     use crate::model::{Block, Speaker, StopReason};
 
     const PNG: &[u8] = &[
-        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15,
-        0xC4, 0x89, 0, 0, 0, 0x0A, b'I', b'D', b'A', b'T', 0x78, 0x9C, 0x63, 0, 1, 0, 0, 5, 0, 1, 0x0D, 0x0A, 0x2D, 0xB4, 0, 0, 0, 0, b'I', b'E',
-        b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15, 0xC4, 0x89,
+        0, 0, 0, 0x0A, b'I', b'D', b'A', b'T', 0x78, 0x9C, 0x63, 0, 1, 0, 0, 5, 0, 1, 0x0D, 0x0A, 0x2D, 0xB4, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42,
+        0x60, 0x82,
     ];
 
     struct ShotCheck;
@@ -7251,8 +7250,15 @@ fn vision_capable_builder_receives_check_and_user_pictures() {
         ]),
         seen: seen.clone(),
     };
-    let slot =
-        ModelSlot { name: "Anthropic".into(), model: Box::new(script), local: false, effort: None, max_turns: 10, context_tokens: 0, tools: Default::default() };
+    let slot = ModelSlot {
+        name: "Anthropic".into(),
+        model: Box::new(script),
+        local: false,
+        effort: None,
+        max_turns: 10,
+        context_tokens: 0,
+        tools: Default::default(),
+    };
     let enabled = std::collections::BTreeSet::from([craft_anything_engine::Toolset::Core, craft_anything_engine::Toolset::Build]);
     let api = ApiConversation::start_with(Arc::new(EngineHost(worker.engine.clone())), vec![slot], LoopConfig::default(), enabled).unwrap();
     let entry = crate::BackendEntry {
@@ -7268,12 +7274,7 @@ fn vision_capable_builder_receives_check_and_user_pictures() {
     };
     let mut kinds = KindRegistry::built_in();
     kinds.register(Arc::new(ShotKind));
-    let opts = RunOptions {
-        message: Some("Make it match".into()),
-        shown_pictures: ref_pics,
-        kinds,
-        ..RunOptions::default()
-    };
+    let opts = RunOptions { message: Some("Make it match".into()), shown_pictures: ref_pics, kinds, ..RunOptions::default() };
     worker.run(&mut ws, entry, Some(api), None, super::KeptHistory::default(), &opts).unwrap();
 
     let requests = seen.lock().unwrap();
@@ -7286,8 +7287,7 @@ fn vision_capable_builder_receives_check_and_user_pictures() {
     let last_req = requests.last().unwrap();
     assert!(
         last_req.iter().any(|m| {
-            m.role == Speaker::User
-                && m.blocks.iter().any(|b| matches!(b, Block::Image { name, data, .. } if name == "screenshot.png" && !data.is_empty()))
+            m.role == Speaker::User && m.blocks.iter().any(|b| matches!(b, Block::Image { name, data, .. } if name == "screenshot.png" && !data.is_empty()))
         }),
         "refinement user message must attach check screenshot.png: {:?}",
         last_req

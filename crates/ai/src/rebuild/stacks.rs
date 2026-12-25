@@ -256,18 +256,12 @@ pub struct PendingMove {
 
 impl PendingMove {
     pub fn from_before(stack: &str, before: &LanguageFiles) -> Self {
-        Self {
-            stack: stack.to_string(),
-            before: before.iter().map(|(name, files)| ((*name).to_string(), files.clone())).collect(),
-        }
+        Self { stack: stack.to_string(), before: before.iter().map(|(name, files)| ((*name).to_string(), files.clone())).collect() }
     }
 
     pub fn before_files(&self) -> LanguageFiles {
         let tools = craft_anything_engine::toolchains::catalogue();
-        self.before
-            .iter()
-            .filter_map(|(name, files)| tools.iter().find(|t| t.name == *name).map(|t| (t.name.as_str(), files.clone())))
-            .collect()
+        self.before.iter().filter_map(|(name, files)| tools.iter().find(|t| t.name == *name).map(|t| (t.name.as_str(), files.clone()))).collect()
     }
 }
 

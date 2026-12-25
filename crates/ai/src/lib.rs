@@ -1672,7 +1672,12 @@ impl AiHub {
     ) -> Result<ApiConversation, ToolError> {
         use craft_anything_engine::Toolset;
         let toolsets = if deep { self.engine.registry().toolsets() } else { vec![Toolset::Core, Toolset::Build] };
-        self.start_loop(entry, &toolsets, LoopConfig { beginner, transcript, deep, lean_for_local: true, notes, spend_gate, ..LoopConfig::default() }, expected_project)
+        self.start_loop(
+            entry,
+            &toolsets,
+            LoopConfig { beginner, transcript, deep, lean_for_local: true, notes, spend_gate, ..LoopConfig::default() },
+            expected_project,
+        )
     }
 
     /// Start the asset extractor: our agent loop with the Build tools and the game archive tools,
