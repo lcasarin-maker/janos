@@ -2,7 +2,9 @@
 id: "JANOS-R2-9-CD32F09498EF"
 kind: "debt"
 title: "Check whether a private browser outlives an abrupt exit on Windows (its Job Object may not be killed when closed); add a watcher there if it does"
-status: "blocked"
+status: "done"
+closed_at: "2026-12-24"
+closure_type: "duplicate"
 severity: "P2"
 efecto: "real"
 tipo_tarea: "delicado"
@@ -31,3 +33,7 @@ Necesita Windows para comprobar Job Object con salida abrupta.
 Matar padre en fixture Windows y observar que proceso privado desaparece.
 
 Falta acreditar un comando de cierre. Conserva la ficha abierta hasta contar con la evidencia requerida.
+
+## Cierre
+
+Cerrada como duplicada: upstream ya resolvió este punto del roadmap en `f8f7e277` (#3141): el vigilante del navegador privado corre también en Windows.

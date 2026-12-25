@@ -2,7 +2,9 @@
 id: "JANOS-R5-2-FE0C2DA2E3FC"
 kind: "debt"
 title: "**decision** First-time contributors' CI: GitHub holds their runs for approval, so their PRs show no `gate` run (#490 and #413 were among them). Appro…"
-status: "blocked"
+status: "done"
+closed_at: "2026-12-24"
+closure_type: "duplicate"
 severity: "P2"
 efecto: "codigo"
 tipo_tarea: "rutinario"
@@ -31,3 +33,7 @@ Aprobar cada primera contribución o cambiar política CI del repo.
 Decisión humana registrada y gate resultante configurado.
 
 Falta acreditar un comando de cierre. Conserva la ficha abierta hasta contar con la evidencia requerida.
+
+## Cierre
+
+Cerrada como duplicada: upstream ya resolvió este punto del roadmap en `e28f2c1e` (#2878): se decidió mantener la aprobación de CI para quien contribuye por primera vez.

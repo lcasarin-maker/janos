@@ -2,7 +2,8 @@
 id: "JANOS-R2-9-FE23A186BE2E"
 kind: "debt"
 title: "A long job that keeps its own copy of a target isn't tied to the project it started in: the session guard covers one call at a time, so after another…"
-status: "open"
+status: "done"
+closed_at: "2026-12-24"
 severity: "P1"
 efecto: "codigo"
 tipo_tarea: "delicado"
@@ -34,3 +35,7 @@ Una tarea iniciada en A nunca escribe su evidencia en B después de cambiar de p
 Pausar trabajo de A, cambiar a B y reanudar; verificar ausencia de escritura en B y resultado coherente con la alternativa elegida.
 
 Las pruebas indicadas en `close_check` aún deben implementarse. El comando falla si no se ejecuta al menos una prueba para cada filtro. Registra el rojo conductual en la base y el verde del candidato.
+
+## Cierre
+
+Integrada en `258cee1c`. El `close_check` literal terminó con código 0 (2 pruebas pasadas) sobre `ee580349`.

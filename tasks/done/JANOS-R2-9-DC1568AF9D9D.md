@@ -2,7 +2,8 @@
 id: "JANOS-R2-9-DC1568AF9D9D"
 kind: "debt"
 title: "Offer the person's own running browser in the app and in `craft-anything-cli rebuild`: only `web_site_open` takes `cdp_endpoint`, so Make's study stil…"
-status: "open"
+status: "done"
+closed_at: "2026-12-24"
 severity: "P2"
 efecto: "codigo"
 tipo_tarea: "delicado"
@@ -34,3 +35,7 @@ Ofrecer estudiar con navegador propio en aplicación y CLI y propagar cdp_endpoi
 En una prueba sin navegador real seleccionar un endpoint en la entrada y verificar que llega a la apertura de Study; cubrir entradas CLI y UI en sus módulos. Añadir casos separados para CLI y UI; cada uno debe ejecutar al menos una prueba.
 
 Las pruebas indicadas en `close_check` aún deben implementarse. El comando falla si no se ejecuta al menos una prueba para cada filtro. Registra el rojo conductual en la base y el verde del candidato.
+
+## Cierre
+
+Integrada en `9eea0092`. El `close_check` literal terminó con código 0 (3 pruebas pasadas) sobre `ee580349`.

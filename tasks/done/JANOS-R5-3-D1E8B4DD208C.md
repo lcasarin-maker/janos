@@ -2,7 +2,9 @@
 id: "JANOS-R5-3-D1E8B4DD208C"
 kind: "debt"
 title: "Hold the limit in each backend: the built-in API loop reserves each request's worst case (estimated input plus `max_tokens`, compaction and retries in…"
-status: "blocked"
+status: "done"
+closed_at: "2026-12-24"
+closure_type: "duplicate"
 severity: "P1"
 efecto: "codigo"
 tipo_tarea: "delicado"
@@ -42,3 +44,7 @@ Depende del contrato de presupuesto línea 520; contabilidad concurrente, reserv
 Son referencias de diseño. Ledger, adaptadores, medición y validación descritos requieren desarrollo futuro; permanece bloqueada por el contrato de presupuesto e integración coordinada.
 
 Falta acreditar un comando de cierre. Conserva la ficha abierta hasta contar con la evidencia requerida.
+
+## Cierre
+
+Cerrada como duplicada: upstream ya resolvió este punto del roadmap en `8cf0c5dd` (#2908): el límite de gasto se aplica solicitud por solicitud y a los agentes que cobran a una clave. El cierre cubre el punto del roadmap; no acredita uno por uno los criterios ampliados de esta ficha.

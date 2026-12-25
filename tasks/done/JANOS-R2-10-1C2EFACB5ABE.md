@@ -2,7 +2,8 @@
 id: "JANOS-R2-10-1C2EFACB5ABE"
 kind: "debt"
 title: "A pin started before the app restarted shows as running (keep its process id and start time in the pin, and check both), and can be stopped"
-status: "open"
+status: "done"
+closed_at: "2026-12-24"
 severity: "P2"
 efecto: "codigo"
 tipo_tarea: "delicado"
@@ -34,3 +35,7 @@ Al iniciar un pin de programa se guarda PID y hora de inicio del proceso; al rea
 El comando de `close_check` exige salida satisfactoria y al menos una prueba pasada; si el filtro aún no existe, el cierre falla en la línea base hasta implementar la prueba focal descrita por el criterio.
 
 No se ejecutó Cargo en esta pasada.
+
+## Cierre
+
+Integrada en `58b02f21`. El `close_check` literal terminó con código 0 (1 prueba pasada) sobre `ee580349`.

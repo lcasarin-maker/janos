@@ -2,7 +2,8 @@
 id: "JANOS-R3-11-6B37FC0E12E9"
 kind: "debt"
 title: "Stand-in backend: a coding agent's builder starts its stand-ins through its own MCP server, so a build's check can't take them back to the start, and…"
-status: "open"
+status: "done"
+closed_at: "2026-12-24"
 severity: "P2"
 efecto: "codigo"
 tipo_tarea: "delicado"
@@ -34,3 +35,7 @@ Los requests de prueba del builder avanzan solo el timeline del stand-in arranca
 El comando de `close_check` exige salida satisfactoria y al menos una prueba pasada; si el filtro aún no existe, el cierre falla en la línea base hasta implementar la prueba focal descrita por el criterio.
 
 No se ejecutó Cargo en esta pasada.
+
+## Cierre
+
+Integrada en `6c77e091`. El `close_check` literal terminó con código 0 (1 prueba pasada) sobre `ee580349`.

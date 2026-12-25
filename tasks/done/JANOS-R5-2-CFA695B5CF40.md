@@ -2,7 +2,8 @@
 id: "JANOS-R5-2-CFA695B5CF40"
 kind: "debt"
 title: "`i18n/awaiting.txt` is still one shared list that PRs append to, so two UI changes that each list strings awaiting translation still conflict there (#…"
-status: "open"
+status: "done"
+closed_at: "2026-12-24"
 severity: "P2"
 efecto: "codigo"
 tipo_tarea: "delicado"
@@ -34,3 +35,7 @@ Evitar conflictos de edición simultánea mediante fragmentos independientes, co
 La comprobación `xtask` consume tres aportaciones independientes con entradas distintas y repetidas, dos de ellas con el mismo ref en forks distintos, más la lista histórica. Conserva las comprobaciones de ausencia, obsolescencia, traducción completa y lectura.
 
 El candidato incluye los controles conductuales, pendiente de ejecución y revisión independiente. El `close_check` comprueba la unión, la deduplicación exacta, el rechazo de nombres inválidos, el rechazo de fragmentos ilegibles y la conservación de las claves de traducción dentro de argumentos de `format!` y en los argumentos traducidos de `row` y `row_with_subtitle` de `settings_ui.rs` en el instrumento `xtask`. Por su impacto en CI se trata como delicado. Registra el rojo conductual en la base y el verde del candidato antes del cierre.
+
+## Cierre
+
+Integrada en `c3aa13b9`. El `close_check` literal terminó con código 0 (11 pruebas pasadas) sobre `ee580349`.
