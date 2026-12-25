@@ -2,7 +2,8 @@
 id: "JANOS-HIPERADELGAZAMIENTO-TOTAL-01"
 kind: "task"
 title: "Hiperadelgazamiento y anticomplejidad total de janos (470k LOC Rust, pegamento Python/SH y consolidación de cola)"
-status: "open"
+status: "done"
+closed_at: "2026-12-24"
 severity: "P1"
 efecto: "codigo"
 tipo_tarea: "delicado"
@@ -26,3 +27,7 @@ Total versionado en `janos`: **474,281 LOC** en **1,205** archivos:
 1. Ejecutar `/ponytail` sobre toda la base Rust (`470.4k LOC`) para localizar módulos muertos, restos de fork, abstracciones innecesarias y duplicación estructural, guardando el resultado en `tasks/evidence/JANOS-HIPERADELGAZAMIENTO-TOTAL-01/auditoria-ponytail.md`.
 2. Consolidar en `tasks/evidence/JANOS-HIPERADELGAZAMIENTO-TOTAL-01/plan-poda.md` las fichas de poda por módulo (incluyendo retiro del pegamento Python/SH bajo A5 y saneamiento de las `199` fichas abiertas en `tasks/backlog/`).
 3. Medir el recorte real con `wc -l` y `/ponytail-gain` en `tasks/evidence/JANOS-HIPERADELGAZAMIENTO-TOTAL-01/marcador-ganancia.md`.
+
+## Cierre
+
+Integrada en `b3e909af`. El `close_check` literal terminó con código 0: existen las tres evidencias exigidas. Es un cierre documental y no ejecuta pruebas.

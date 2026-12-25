@@ -2,7 +2,9 @@
 id: "JANOS-R5-3-A15756ED43AD"
 kind: "debt"
 title: "The spending limit: `build_budget_usd` on the project (a manifest version step), a ToolSpec to read and set it (an agent may only lower it, as with th…"
-status: "open"
+status: "done"
+closed_at: "2026-12-24"
+closure_type: "duplicate"
 severity: "P1"
 efecto: "codigo"
 tipo_tarea: "delicado"
@@ -30,3 +32,7 @@ No se encontró build_budget_usd en crates. Cambios de presupuesto afectan diner
 Manifest versionado y herramienta read/set solo reducir para agente; detener/solicitar al alcanzar límite o desconocer coste.
 
 La prueba focal propuesta debe existir y fallar en la base antes de acreditar el candidato.
+
+## Cierre
+
+Cerrada como duplicada: upstream ya resolvió este punto del roadmap en `99da126f` (#2869, #399): `build_budget_usd`, la herramienta `project_build_budget` (un agente sólo puede leer o bajar el límite) y la comprobación antes de cada turno. La implementación del fork salió en el merge `42b33947`, por lo que el filtro de `close_check` ya no encuentra su prueba.
