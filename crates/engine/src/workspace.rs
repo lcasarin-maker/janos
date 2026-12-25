@@ -3868,13 +3868,22 @@ mod tests {
         assert_eq!((m.version, m.toolchain), (MANIFEST_VERSION, None), "brought forward with no toolchain");
     }
 
-    /// Version 12 gives checks an explicit state: a version-11 record (only `passed` and `skipped`)
+    /// Version 12 gives checks an explicit state: an older record (only `passed` and `skipped`)
     /// is mapped, and a skipped check becomes not applicable: it never held a project back and is never a pass.
     #[test]
     fn a_version_11_manifest_gets_a_state_for_each_of_its_checks() {
+        old_checks_get_a_state(11);
+    }
+
+    #[test]
+    fn a_version_10_manifest_gets_a_state_for_each_of_its_checks() {
+        old_checks_get_a_state(10);
+    }
+
+    fn old_checks_get_a_state(version: u32) {
         let ws = Manifest::new("x", "A thing", TargetRef::None);
         let mut old = serde_json::to_value(&ws).unwrap();
-        old["version"] = 11.into();
+        old["version"] = version.into();
         let rec = |check: &str, passed: bool, skipped: bool| serde_json::json!({"round": 1, "check": check, "passed": passed, "skipped": skipped, "similarity": null, "note": "", "at_ms": 1});
         old["checks"] = serde_json::json!([rec("build", true, false), rec("own-tests", true, true), rec("mechanics", false, false)]);
         let m = read_manifest(&serde_json::to_vec(&old).unwrap()).unwrap();

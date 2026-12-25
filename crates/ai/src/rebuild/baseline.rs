@@ -19,7 +19,7 @@ use craft_anything_engine::workspace::OWN_TESTS_BASELINE;
 use serde::{Deserialize, Serialize};
 
 /// The version of the record's format.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// The most minutes the run before a request may take. A suite that takes longer is cut and
 /// recorded as unfinished: the person's request shouldn't wait on an hour of tests.
@@ -58,9 +58,11 @@ enum State {
     /// The tests couldn't be run to the end (they weren't started, or were cut at the time
     /// limit), so nothing is known about them.
     Unfinished { why: String },
-    /// There was nothing to run: no tests, or no way to run them. The record is kept all the same,
-    /// so a later request can tell that a builder has worked since.
+    /// There is evidence the project has no tests. The record is kept all the same, so a later
+    /// request can tell that a builder has worked since.
     NoTests,
+    /// No tests ran and nothing proves there are none, so nothing is known about them.
+    Unverified { why: String },
 }
 
 impl Baseline {
@@ -69,10 +71,23 @@ impl Baseline {
         Baseline { version: VERSION, toolchain: toolchain.to_string(), at_ms: craft_anything_engine::inbox::now_ms(), settled: true, state }
     }
 
-    /// The record kept in a project, when it's one this version reads.
+    /// The record kept in a project, when it's one this version reads. Version 1 wrote `no_tests`
+    /// both when there were none and when that couldn't be told, so it is read as unchecked. It
+    /// is kept rather than dropped: one that isn't settled must go on excusing nothing.
     pub(super) fn load(root: &Path) -> Option<Baseline> {
         let bytes = std::fs::read(root.join(OWN_TESTS_BASELINE)).ok()?;
-        serde_json::from_slice::<Baseline>(&bytes).ok().filter(|b| b.version == VERSION)
+        let mut kept: Baseline = serde_json::from_slice(&bytes).ok()?;
+        match kept.version {
+            VERSION => {}
+            1 => {
+                kept.version = VERSION;
+                if kept.state == State::NoTests {
+                    kept.state = State::Unverified { why: "The record from an earlier version doesn't say whether there were none.".into() };
+                }
+            }
+            _ => return None,
+        }
+        Some(kept)
     }
 
     fn save(&self, root: &Path) -> Result<(), ToolError> {
@@ -85,13 +100,13 @@ impl Baseline {
     }
 
     /// Whether a round of checks that found this holds the tests: they pass (or only old ones
-    /// fail), or there are none, as there were none before. Tests that were there and no longer
-    /// run aren't held.
+    /// fail), or there is evidence there are none, as there was before. Tests that were there and
+    /// no longer run aren't held, and neither is anything by a round that couldn't tell.
     fn held_by(&self, outcome: OwnTestsOutcome) -> bool {
         match outcome {
             OwnTestsOutcome::Passed => true,
-            OwnTestsOutcome::NotApplicable | OwnTestsOutcome::NoneFound => self.state == State::NoTests,
-            OwnTestsOutcome::Failed => false,
+            OwnTestsOutcome::NotApplicable => self.state == State::NoTests,
+            OwnTestsOutcome::NoneFound | OwnTestsOutcome::Failed => false,
         }
     }
 
@@ -114,6 +129,7 @@ impl Baseline {
             ),
             State::Unfinished { why } => format!("The project's tests didn't finish before the build starts, so nothing is known about them: {why}"),
             State::NoTests => "The project has no tests to run before the build starts.".into(),
+            State::Unverified { why } => format!("The project's tests couldn't be checked before the build starts, so nothing is known about them. {why}"),
         }
     }
 }
@@ -121,7 +137,8 @@ impl Baseline {
 /// What the run before a request found.
 fn record(toolchain: &str, run: &OwnTestsRun) -> Baseline {
     let state = match run.outcome {
-        OwnTestsOutcome::NotApplicable | OwnTestsOutcome::NoneFound => State::NoTests,
+        OwnTestsOutcome::NotApplicable => State::NoTests,
+        OwnTestsOutcome::NoneFound => State::Unverified { why: run.note.clone() },
         OwnTestsOutcome::Passed => State::Passed,
         OwnTestsOutcome::Failed if !run.finished => State::Unfinished { why: run.note.clone() },
         OwnTestsOutcome::Failed => match failing_tests(toolchain, &run.output) {
@@ -147,6 +164,10 @@ pub(super) fn judge(baseline: Option<&Baseline>, toolchain: &str, run: OwnTestsR
             format!(
                 "{note}\nThe tests couldn't be run to the end before your request ({why}), so a failure that was there already can't be told from this build's."
             ),
+        ),
+        (OwnTestsOutcome::Failed, State::Unverified { why }) => (
+            outcome,
+            format!("{note}\nThe tests couldn't be checked before your request, so a failure that was there already can't be told from this build's. {why}"),
         ),
         (OwnTestsOutcome::Failed, State::Failed { tests: already, named }) => {
             let now = if *named && finished { failing_tests(toolchain, &output) } else { None };
@@ -392,28 +413,34 @@ impl Worker {
         if !begins && !cut_short {
             return Ok(());
         }
-        if kept.is_some_and(|b| !b.settled) {
-            self.emit(RunEvent::Agent(AgentEvent::Status {
-                text: "No check has held the project's tests since the last build, so this one is held to how they were before it.".into(),
-            }));
+        if let Some(before) = kept.filter(|b| !b.settled) {
+            let text = match before.state {
+                State::Unverified { why } => format!(
+                    "No check has held the project's tests since the last build, and nothing is known about how they were before it, so no failure is excused. {why}"
+                ),
+                _ => "No check has held the project's tests since the last build, so this one is held to how they were before it.".into(),
+            };
+            self.emit(RunEvent::Agent(AgentEvent::Status { text }));
             return Ok(());
         }
         let app = ws.app_dir();
-        let Some(tool) = stacks::toolchain_for(&ws.manifest.stack, ws.manifest.toolchain.as_deref(), &app) else {
-            return self.hold_own_tests(&ws.root, Baseline::new("", State::NoTests));
-        };
-        // It takes the place of the last request's record before the tests run, so a run stopped
-        // here doesn't leave that one behind.
-        self.hold_own_tests(&ws.root, Baseline::new(&tool.name, State::Unfinished { why: "the run was stopped".into() }))?;
-        self.emit(RunEvent::Agent(AgentEvent::Status {
-            text: "Running the project's own tests once before the build starts, to know which already fail…".into(),
-        }));
-        let run = match check::own_tests_run(&app, Some(tool), MINUTES, &CheckStop::from(&self.stop), &[]) {
+        let tool = stacks::toolchain_for(&ws.manifest.stack, ws.manifest.toolchain.as_deref(), &app);
+        let name = tool.map_or("", |t| t.name.as_str());
+        // Without a toolchain nothing runs: all there is to find is whether there are tests.
+        if tool.is_some() {
+            // It takes the place of the last request's record before the tests run, so a run
+            // stopped here doesn't leave that one behind.
+            self.hold_own_tests(&ws.root, Baseline::new(name, State::Unfinished { why: "the run was stopped".into() }))?;
+            self.emit(RunEvent::Agent(AgentEvent::Status {
+                text: "Running the project's own tests once before the build starts, to know which already fail…".into(),
+            }));
+        }
+        let run = match check::own_tests_run(&app, tool, MINUTES, &CheckStop::from(&self.stop), &[]) {
             Ok(run) => run,
             Err(e) if e.code == ErrorCode::Cancelled => return Err(e),
             Err(e) => OwnTestsRun { outcome: OwnTestsOutcome::Failed, note: e.message, output: String::new(), finished: false },
         };
-        let record = record(&tool.name, &run);
+        let record = record(name, &run);
         self.emit(RunEvent::Agent(AgentEvent::Status { text: record.said() }));
         self.hold_own_tests(&ws.root, record)
     }
@@ -719,10 +746,56 @@ FAILED tests/test_adds.py::test_negative - assert -1 == 1
         assert_eq!((kept().state, kept().settled), (one_failing(), true));
         worker.start_own_tests_baseline(&ws, true).unwrap();
         assert_eq!(kept().state, State::NoTests, "taken again: this project has none");
-        // Where there were none before, none now is as it was.
+        // Where there were none before, none now is as it was. A round that couldn't tell is not that.
         worker.own_tests_unchecked(&ws.root).unwrap();
         worker.own_tests_checked(&ws.root, 4, OwnTestsOutcome::NoneFound).unwrap();
+        assert!(!kept().settled, "a round that couldn't tell holds nothing");
+        worker.own_tests_checked(&ws.root, 5, OwnTestsOutcome::NotApplicable).unwrap();
         assert!(kept().settled);
+    }
+
+    /// "Couldn't check" is not "there are none": it is recorded and said as such, with its reason,
+    /// and no round holds it unless the tests pass.
+    #[test]
+    fn what_could_not_be_checked_is_not_said_to_be_no_tests() {
+        let why = "No tests ran: it can't tell whether it has any.";
+        let run = |outcome| OwnTestsRun { outcome, note: why.into(), output: String::new(), finished: true };
+        let unchecked = record("Rust", &run(OwnTestsOutcome::NoneFound));
+        let said = unchecked.said();
+        assert!(!said.contains("has no tests") && said.contains(why), "{said}");
+        for found in [OwnTestsOutcome::NoneFound, OwnTestsOutcome::NotApplicable, OwnTestsOutcome::Failed] {
+            assert!(!unchecked.held_by(found), "{found:?}");
+        }
+        assert!(record("Rust", &run(OwnTestsOutcome::NotApplicable)).said().contains("has no tests"));
+        let (outcome, note) = judge(Some(&unchecked), "Rust", failed_with(CARGO));
+        assert!(outcome == OwnTestsOutcome::Failed && note.contains("couldn't be checked before your request"), "{note}");
+    }
+
+    /// A kind of project nothing knows how to test may have tests all the same.
+    #[test]
+    fn a_project_nothing_knows_how_to_test_is_recorded_as_unchecked() {
+        let (d, ws, worker) = own_project();
+        std::fs::remove_file(d.path().join("index.html")).unwrap();
+        std::fs::write(d.path().join("main.zig"), "").unwrap();
+        worker.start_own_tests_baseline(&ws, true).unwrap();
+        let said = Baseline::load(&ws.root).unwrap().said();
+        assert!(!said.contains("has no tests") && said.contains("doesn't know how to test"), "{said}");
+    }
+
+    /// Version 1 wrote `no_tests` both when there were none and when it couldn't tell, so neither
+    /// is claimed from one. Whether anything was built since it was taken is kept.
+    #[test]
+    fn a_version_1_record_of_no_tests_claims_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join(OWN_TESTS_BASELINE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for settled in [false, true] {
+            std::fs::write(&path, format!(r#"{{"version":1,"toolchain":"","at_ms":1,"settled":{settled},"state":"no_tests"}}"#)).unwrap();
+            let kept = Baseline::load(d.path()).unwrap();
+            assert!(kept.settled == settled && !kept.said().contains("has no tests"), "{kept:?}");
+        }
+        std::fs::write(&path, br#"{"version":1,"toolchain":"Rust","at_ms":1,"settled":true,"state":"failed","tests":["--lib: a"],"named":true}"#).unwrap();
+        assert_eq!(Baseline::load(d.path()).map(|b| b.state), Some(one_failing()), "the rest reads as it was");
     }
 
     /// A pause while the tests run before a request must not leave their old failures to the build,
@@ -924,7 +997,10 @@ FAILED tests/test_adds.py::test_negative - assert -1 == 1
         let cut = record("Rust", &OwnTestsRun { finished: false, note: "Couldn't run the tests: stopped".into(), ..failed_with("") }).state;
         assert!(matches!(&cut, State::Unfinished { why } if why.contains("stopped")), "a run that couldn't be made is not a failing test: {cut:?}");
         let none = OwnTestsRun { outcome: OwnTestsOutcome::NoneFound, note: String::new(), output: String::new(), finished: true };
-        assert_eq!(record("Rust", &none).state, State::NoTests, "nothing to run is still recorded, so a later build can't pass for old");
+        let found = record("Rust", &none).state;
+        assert!(matches!(found, State::Unverified { .. }), "a run that found nothing to run is still recorded, as unchecked: {found:?}");
+        let absent = OwnTestsRun { outcome: OwnTestsOutcome::NotApplicable, ..none };
+        assert_eq!(record("Rust", &absent).state, State::NoTests, "nothing to run is still recorded, so a later build can't pass for old");
     }
 
     #[test]
