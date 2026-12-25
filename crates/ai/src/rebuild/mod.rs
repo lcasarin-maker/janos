@@ -2529,9 +2529,9 @@ impl Worker {
                     self.spend.turn_reported(&counted);
                     self.record_usage(Some(&counted), &limits);
                     // A request the limit held back was never sent: its turn's empty report isn't
-                    // spending whose cost is unknown.
+                    // spending whose cost is unknown. One that couldn't count its tokens isn't empty.
                     let withheld = self.gate.as_ref().is_some_and(|g| g.has_refused())
-                        && matches!(counted, AgentEvent::TurnDone { input_tokens: 0, output_tokens: 0, .. });
+                        && matches!(counted, AgentEvent::TurnDone { input_tokens: 0, output_tokens: 0, tokens_unknown: false, .. });
                     self.spend.last_turn_unaccounted |= spending::turn_unaccounted(&counted) && !withheld;
                     turn_billed = spending::billed_in(&counted);
                     shown = Some(counted);

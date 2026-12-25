@@ -6996,44 +6996,88 @@ fn build_budget_stops_in_auto_mode_and_asks_in_manual_mode() {
     assert_eq!(Workspace::open(&ws.root).unwrap().manifest.build_budget_usd, Some(2.0));
 }
 
-#[test]
-fn build_budget_stops_and_asks_on_unknown_cost_or_no_use_key_turn() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut ws = Workspace::create(dir.path(), "Unpriced", "Build", TargetRef::None).unwrap();
-    ws.set_person(|m| m.build_budget_usd = Some(5.0)).unwrap();
+/// A builder whose turns end with the given reports, one each time it's sent something. With a
+/// gate, the spending limit refuses a request of the first turn, as it does our own loop's.
+struct Reports {
+    reports: std::collections::VecDeque<AgentEvent>,
+    refuses: Option<Arc<ledger::SpendGate>>,
+    events: Vec<AgentEvent>,
+}
 
+impl Conversation for Reports {
+    fn send(&mut self, _: &str) {
+        if let Some(gate) = self.refuses.take() {
+            assert!(gate.reserve("unpriced", 1, 1, &Default::default()).is_err(), "the limit holds the request back");
+        }
+        self.events.extend(self.reports.pop_front());
+    }
+    fn poll(&mut self) -> Vec<AgentEvent> {
+        std::mem::take(&mut self.events)
+    }
+    fn answer_consent(&mut self, _: &str, _: bool) {}
+    fn stop(&mut self) {}
+    fn is_busy(&self) -> bool {
+        false
+    }
+}
+
+fn turn_report(input_tokens: u64, output_tokens: u64, tokens_unknown: bool, cost_usd: Option<f64>) -> AgentEvent {
+    AgentEvent::TurnDone { backend: "Anthropic".into(), input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate: false }
+}
+
+/// A key-billed worker on a new project with a spending limit.
+fn limited_key_worker(dir: &Path) -> (Workspace, Worker) {
+    let mut ws = Workspace::create(dir, "Unpriced", "Build", TargetRef::None).unwrap();
+    ws.set_person(|m| m.build_budget_usd = Some(5.0)).unwrap();
     let mut worker = check_worker(&ws, true);
-    worker.engine.session().settings.auto_mode = true;
     worker.spend.key_billed = true;
     worker.usage = Some(UsageClock::new(ws.root.clone()));
+    (ws, worker)
+}
 
-    // Unknown price on an API-key turn never counts as money left.
-    let turn = AgentEvent::TurnDone {
-        backend: "Anthropic".into(),
-        input_tokens: 100,
-        output_tokens: 50,
-        tokens_unknown: false,
-        cost_usd: None,
-        cost_is_estimate: false,
-    };
-    worker.record_usage(Some(&turn), &[]);
-    worker.spend.unaccounted = spending::turn_unaccounted(&turn);
-    let err = worker.hold_spending_limit(&mut ws).unwrap_err();
-    assert_eq!(err.code, ErrorCode::OverLimit);
+#[test]
+fn build_budget_stops_and_asks_on_unknown_cost_or_no_use_key_turn() {
+    // An unknown price on an API-key turn never counts as money left, and neither does a key-billed
+    // turn that reports no token use.
+    for report in [turn_report(100, 50, false, None), turn_report(0, 0, false, Some(0.0))] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ws, mut worker) = limited_key_worker(dir.path());
+        worker.engine.session().settings.auto_mode = true;
+        let mut agent = Reports { reports: [report.clone()].into(), refuses: None, events: Vec::new() };
+        worker.builder_turn(&mut ws, &mut agent, "Build it", true, None, &mut Default::default()).unwrap();
+        assert!(worker.spend.unaccounted, "{report:?}");
+        let err = worker.hold_spending_limit(&mut ws).unwrap_err();
+        assert_eq!(err.code, ErrorCode::OverLimit);
+    }
+}
 
-    // Key-billed turn reporting no token use also stops and asks.
-    let turn = AgentEvent::TurnDone {
-        backend: "Anthropic".into(),
-        input_tokens: 0,
-        output_tokens: 0,
-        tokens_unknown: false,
-        cost_usd: Some(0.0),
-        cost_is_estimate: false,
-    };
-    worker.record_usage(Some(&turn), &[]);
-    worker.spend.unaccounted = spending::turn_unaccounted(&turn);
-    let err = worker.hold_spending_limit(&mut ws).unwrap_err();
-    assert_eq!(err.code, ErrorCode::OverLimit);
+/// A turn whose request the limit held back reports no use, which isn't spending of unknown cost.
+/// One that says it couldn't count its tokens is, refusal or not.
+#[test]
+fn a_held_back_request_does_not_hide_a_turn_of_unknown_use() {
+    for (first, unknown) in [(turn_report(0, 0, false, Some(0.0)), false), (turn_report(0, 0, true, None), true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ws, mut worker) = limited_key_worker(dir.path());
+        worker.engine.session().settings.auto_mode = false;
+        let gate = ledger::SpendGate::new(&ws.root);
+        worker.gate = Some(gate.clone());
+        let inbox = worker.inbox.clone();
+        let responder = std::thread::spawn(move || {
+            for _ in 0..1000 {
+                if let Some(req) = inbox.pending().into_iter().next() {
+                    inbox.answer(&req.id, &Answer { allow: Some(true), ..Default::default() }).unwrap();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("expected a card for the held request");
+        });
+        let mut agent = Reports { reports: [first, turn_report(100, 50, false, Some(0.01))].into(), refuses: Some(gate), events: Vec::new() };
+        worker.builder_turn(&mut ws, &mut agent, "Build it", true, None, &mut Default::default()).unwrap();
+        responder.join().unwrap();
+        assert!(agent.reports.is_empty(), "the turn carried on after the card");
+        assert_eq!(worker.spend.unaccounted, unknown);
+    }
 }
 
 #[test]
