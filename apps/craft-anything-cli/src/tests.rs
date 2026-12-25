@@ -780,3 +780,16 @@ fn sandbox_proxy_parses_verbatim_trailing_command_with_global_like_flags() {
         );
     }
 }
+
+#[test]
+fn external_sandbox_refuses_deep_and_host_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let cx = crate::Context { config_dir: Some(dir.path().join("config")), ..crate::Context::default() };
+    let deep_err = invoke_in(&cx, &["--deep", "--external-sandbox", "rebuild", "-", "demo", "--unattended"]);
+    assert_eq!(deep_err.code, 1, "{}", deep_err.err);
+    assert!(deep_err.err.contains("--clean-room"), "{}", deep_err.err);
+
+    let host_err = invoke_in(&cx, &["--clean-room", "--external-sandbox", "rebuild", "-", "demo", "--unattended"]);
+    assert_eq!(host_err.code, 1, "{}", host_err.err);
+    assert!(host_err.err.contains("user namespace"), "{}", host_err.err);
+}

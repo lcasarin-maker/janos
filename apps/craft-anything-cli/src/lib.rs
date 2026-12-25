@@ -94,6 +94,9 @@ pub struct Cli {
     /// Clean room for this run only, whatever Settings say: nothing inside a target is read.
     #[arg(long, global = true)]
     pub clean_room: bool,
+    /// Skip nested builder bwrap when already running inside an external Linux user-namespace sandbox (requires --clean-room).
+    #[arg(long, global = true)]
+    pub external_sandbox: bool,
     /// Print JSON on one line instead of indented.
     #[arg(long, global = true)]
     pub compact: bool,
@@ -460,6 +463,32 @@ pub fn make_engine(project: Option<&Path>, deep_for_run: Option<bool>) -> Result
 
 /// [`make_engine`] over `context`'s settings folder.
 pub fn make_engine_in(context: &Context, project: Option<&Path>, deep_for_run: Option<bool>) -> Result<Arc<Engine>, ToolError> {
+    make_engine_with_sandbox(context, project, deep_for_run, false)
+}
+
+pub(crate) fn make_engine_for_rebuild(context: &Context, deep_for_run: Option<bool>, external_sandbox: bool) -> Result<Arc<Engine>, ToolError> {
+    make_engine_with_sandbox(context, None, deep_for_run, external_sandbox)
+}
+
+fn verify_external_user_namespace() -> Result<(), ToolError> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = std::fs::metadata("/usr/bin/bwrap")
+            .or_else(|_| std::fs::metadata("/bin/bwrap"))
+            .map_err(|_| ToolError::invalid("--external-sandbox requires an active external Linux user namespace sandbox."))?;
+        if meta.uid() != 65534 {
+            return Err(ToolError::invalid("--external-sandbox requires an active external Linux user namespace sandbox."));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(ToolError::invalid("--external-sandbox is only supported on Linux user namespaces."))
+    }
+}
+
+fn make_engine_with_sandbox(context: &Context, project: Option<&Path>, deep_for_run: Option<bool>, external_sandbox: bool) -> Result<Arc<Engine>, ToolError> {
     craft_anything_platform::sync::start_watchdog(context.config_dir().join("logs"));
     let mut session = match &context.config_dir {
         // Folders the settings don't name stay inside it too, like `Session::isolated`: nothing a
@@ -475,6 +504,13 @@ pub fn make_engine_in(context: &Context, project: Option<&Path>, deep_for_run: O
     // A coding agent the app started runs in the mode its run was started in (see `deep_refusal_notice`).
     let agent_env = std::env::var_os(craft_anything_engine::AGENT_ENV);
     session.deep_for_run = craft_anything_engine::cli_run_mode(agent_env.as_deref(), deep_for_run).deep_for_run;
+    if external_sandbox {
+        if !session.clean_room() {
+            return Err(ToolError::invalid("--external-sandbox is only allowed with --clean-room."));
+        }
+        verify_external_user_namespace()?;
+        session.shield = craft_anything_engine::session::ShieldMode::Off;
+    }
     if let Some(dir) = project {
         session.open_project(open_or_create_project(dir)?)?;
     }
@@ -960,6 +996,7 @@ fn tool(io: &mut Io<'_>, cli: &Cli, args: &[String], f: Format) -> i32 {
         allow_run,
         deep,
         clean_room,
+        external_sandbox: cli.external_sandbox,
         compact: cli.compact,
         log: cli.log.clone(),
         command: Command::Commands,

@@ -2,7 +2,7 @@
 //! answered on the terminal, or automatically with `--unattended` (first choice; approvals are
 //! refused, so nothing outside the project happens without a person).
 
-use crate::{Cli, Io, make_engine_in};
+use crate::{Cli, Io};
 use clap::Args;
 use craft_anything_ai::rebuild::{self, RebuildRun, RunEvent, RunOptions};
 use craft_anything_ai::{AgentEvent, AiHub, BackendKind};
@@ -142,7 +142,7 @@ fn build_run_options(
 
 /// The `rebuild` command: open or make the project, start the run, and print its events until it ends.
 fn run(io: &mut Io<'_>, cli: &Cli, a: &RebuildArgs) -> Result<bool, ToolError> {
-    let engine = make_engine_in(&cli.context, None, cli.deep_for_run())?;
+    let engine = crate::make_engine_for_rebuild(&cli.context, cli.deep_for_run(), cli.external_sandbox)?;
     let hub = cli.context.hub(engine.clone());
     // Before the build starts, while no session lock is held (#1225).
     if let Err(e) = hub.ensure_session_id() {
