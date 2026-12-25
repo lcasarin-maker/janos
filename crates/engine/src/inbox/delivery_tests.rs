@@ -651,8 +651,9 @@ fn a_failed_request_withdrawal_returns_no_answer_and_keeps_publication_for_retry
     let answer_bytes = std::fs::read(&answer_path).unwrap();
     assert_eq!(delivery::read(inbox.dir(), &id).unwrap().unwrap().state, delivery::State::Staged);
     assert!(inbox.submission_delivered(&id, &submission).unwrap(), "a matching published answer is evidence before any waiter consumes it");
-    let (request, reservation) = inbox.open_request_files(&id, &request_path).unwrap();
-    reservation.try_lock().unwrap();
+    let request = craft_anything_platform::fs::open_lock_file(&request_path, false).unwrap();
+    // `answer_recorded` just released this reservation; it can look held for a moment after.
+    let reservation = craft_anything_platform::fs::lock_exclusive(&inbox.request_lock_path(&id).unwrap(), Duration::from_secs(10), None).unwrap();
     let error = inbox
         .finish_wait_using(
             &id,
@@ -694,8 +695,9 @@ fn a_request_tombstoned_before_withdrawal_error_still_hands_out_its_answer_once(
     let submission = inbox.answer_recorded(&ws, &id, &reply("Yes"), "Yes").unwrap();
     let request_path = inbox.path(&id, "request").unwrap();
     let answer_path = inbox.path(&id, "answer").unwrap();
-    let (request, reservation) = inbox.open_request_files(&id, &request_path).unwrap();
-    reservation.try_lock().unwrap();
+    let request = craft_anything_platform::fs::open_lock_file(&request_path, false).unwrap();
+    // `answer_recorded` just released this reservation; it can look held for a moment after.
+    let reservation = craft_anything_platform::fs::lock_exclusive(&inbox.request_lock_path(&id).unwrap(), Duration::from_secs(10), None).unwrap();
     let answer = inbox
         .finish_wait_using(
             &id,

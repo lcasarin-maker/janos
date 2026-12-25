@@ -2527,8 +2527,7 @@ mod tests {
         e.session().ext.insert(std::sync::Arc::new(InboxDir(w.inbox_dir())));
         // The run's live feed snapshot, taken before the approval.
         let mut live = crate::feed::load_for_write(&w);
-        let held = craft_anything_platform::fs::open_lock_file(&w.root.join(crate::workspace::MANIFEST_LOCK), true).unwrap();
-        held.try_lock().unwrap();
+        let held = craft_anything_platform::fs::lock_exclusive(&w.root.join(crate::workspace::MANIFEST_LOCK), Duration::from_secs(10), None).unwrap();
         let inbox = Inbox::new(w.inbox_dir());
         let answerer = std::thread::spawn(move || {
             for _ in 0..100 {

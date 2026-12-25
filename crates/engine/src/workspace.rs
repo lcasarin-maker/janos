@@ -3110,8 +3110,7 @@ mod tests {
         run.manifest.note = "Building".into();
         // Another process is saving the person's change and holds the lock. Its write below stands
         // in for a real `set_person`, which does the same read and write inside this lock.
-        let held = craft_anything_platform::fs::open_lock_file(&root.join(MANIFEST_LOCK), true).unwrap();
-        held.try_lock().unwrap();
+        let held = craft_anything_platform::fs::lock_exclusive(&root.join(MANIFEST_LOCK), Duration::from_secs(10), None).unwrap();
         let (started_tx, started) = mpsc::channel();
         let (done, finished) = mpsc::channel();
         let thread_root = root.clone();
@@ -3145,8 +3144,7 @@ mod tests {
         let root = agent.root.clone();
         // The person's save is the bare write below, inside the held lock; a real `set_person`
         // takes the same lock across its read and write.
-        let held = craft_anything_platform::fs::open_lock_file(&root.join(MANIFEST_LOCK), true).unwrap();
-        held.try_lock().unwrap();
+        let held = craft_anything_platform::fs::lock_exclusive(&root.join(MANIFEST_LOCK), Duration::from_secs(10), None).unwrap();
         let (read_tx, read) = mpsc::channel();
         let (go, proceed) = mpsc::channel();
         let lowering = std::thread::spawn(move || {
@@ -3180,8 +3178,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut ws = Workspace::create(dir.path(), "game", "A snake game", TargetRef::None).unwrap();
         let before = std::fs::read(ws.root.join(MANIFEST)).unwrap();
-        let held = craft_anything_platform::fs::open_lock_file(&ws.root.join(MANIFEST_LOCK), true).unwrap();
-        held.try_lock().unwrap();
+        // Creating the project took this lock too, and it can look held for a moment after.
+        let held = craft_anything_platform::fs::lock_exclusive(&ws.root.join(MANIFEST_LOCK), std::time::Duration::from_secs(10), None).unwrap();
         let refused = ws.set_person(|m| m.asset_budget_usd = 42.0).unwrap_err();
         assert_eq!(refused.code, ErrorCode::TimedOut);
         assert_eq!(std::fs::read(ws.root.join(MANIFEST)).unwrap(), before, "nothing is written");

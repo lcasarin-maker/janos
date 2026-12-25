@@ -376,7 +376,12 @@ mod tests {
         let second = open_lock_file(&path, false).unwrap();
         assert!(matches!(second.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
         drop(first);
-        second.try_lock().unwrap();
+        // Not at once: a program another test is starting can hold a copy of `first` until its exec.
+        let dropped = std::time::Instant::now();
+        while second.try_lock().is_err() {
+            assert!(dropped.elapsed() < std::time::Duration::from_secs(10), "dropping a lock releases it");
+            std::thread::sleep(LOCK_POLL);
+        }
         assert!(path.is_file(), "dropping a lock leaves its identity in place");
         assert!(open_lock_file(&dir.path().join("absent/lock"), true).is_err());
         assert!(!dir.path().join("absent").exists());
@@ -405,10 +410,13 @@ mod tests {
         cancel.cancel();
         assert_eq!(lock_exclusive(&path, std::time::Duration::from_secs(60), Some(&cancel)).unwrap_err().code, ErrorCode::Cancelled);
         drop(other);
-        let held = lock_exclusive(&path, std::time::Duration::ZERO, None).unwrap();
+        // A program another test is starting holds a copy of the lock file until its exec closes it, so
+        // a lock just released can still look held for a moment.
+        let released = std::time::Duration::from_secs(10);
+        let held = lock_exclusive(&path, released, None).unwrap();
         assert!(lock_exclusive(&path, std::time::Duration::ZERO, None).is_err(), "a second handle in one process is refused too");
         drop(held);
-        lock_exclusive(&path, std::time::Duration::ZERO, None).unwrap();
+        lock_exclusive(&path, released, None).unwrap();
     }
 
     #[test]

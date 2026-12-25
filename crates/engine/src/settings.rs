@@ -1348,7 +1348,9 @@ default = "Claude Code"
         let path = dir.path().join("config.toml");
         Settings::default().save_to(&path).unwrap();
         let before = std::fs::read(&path).unwrap();
-        let other = craft_anything_platform::fs::lock_exclusive(&save_lock_path(&path), Duration::ZERO, None).unwrap();
+        // A program another test is starting holds a copy of the lock file until its exec closes it, so
+        // the lock the first save just released can still look held for a moment.
+        let other = craft_anything_platform::fs::lock_exclusive(&save_lock_path(&path), SAVE_LOCK_WAIT, None).unwrap();
         let mut s = Settings::load_from(&path);
         s.language = "de".into();
         let started = std::time::Instant::now();

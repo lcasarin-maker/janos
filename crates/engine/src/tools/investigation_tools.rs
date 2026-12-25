@@ -785,7 +785,7 @@ mod tests {
             craft_anything_evidence::ErrorCode::Cancelled
         );
         drop(guard);
-        assert!(super::UpdateLock::acquire(&session, &crate::CancelToken::default(), std::time::Duration::ZERO).is_ok());
+        assert!(super::UpdateLock::acquire(&session, &crate::CancelToken::default(), std::time::Duration::from_secs(10)).is_ok());
     }
 
     #[test]
