@@ -7052,10 +7052,28 @@ fn build_budget_stops_and_asks_on_unknown_cost_or_no_use_key_turn() {
 }
 
 /// A turn whose request the limit held back reports no use, which isn't spending of unknown cost.
-/// One that says it couldn't count its tokens is, refusal or not.
+/// Any other report is, refusal or not: unknown tokens, or a cost that is missing, invalid or only
+/// an estimate.
 #[test]
 fn a_held_back_request_does_not_hide_a_turn_of_unknown_use() {
-    for (first, unknown) in [(turn_report(0, 0, false, Some(0.0)), false), (turn_report(0, 0, true, None), true)] {
+    let estimate = AgentEvent::TurnDone {
+        backend: "Anthropic".into(),
+        input_tokens: 0,
+        output_tokens: 0,
+        tokens_unknown: false,
+        cost_usd: Some(0.0),
+        cost_is_estimate: true,
+    };
+    let cases = [
+        (turn_report(0, 0, false, Some(0.0)), false),
+        (turn_report(0, 0, true, None), true),
+        (turn_report(0, 0, false, None), true),
+        (turn_report(0, 0, false, Some(f64::NAN)), true),
+        (turn_report(0, 0, false, Some(-1.0)), true),
+        (estimate, true),
+    ];
+    let expected = cases.clone().map(|(_, unknown)| unknown);
+    let got = cases.map(|(first, _)| {
         let dir = tempfile::tempdir().unwrap();
         let (mut ws, mut worker) = limited_key_worker(dir.path());
         worker.engine.session().settings.auto_mode = false;
@@ -7076,8 +7094,9 @@ fn a_held_back_request_does_not_hide_a_turn_of_unknown_use() {
         worker.builder_turn(&mut ws, &mut agent, "Build it", true, None, &mut Default::default()).unwrap();
         responder.join().unwrap();
         assert!(agent.reports.is_empty(), "the turn carried on after the card");
-        assert_eq!(worker.spend.unaccounted, unknown);
-    }
+        worker.spend.unaccounted
+    });
+    assert_eq!(got, expected);
 }
 
 #[test]

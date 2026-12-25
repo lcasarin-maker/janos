@@ -2528,10 +2528,15 @@ impl Worker {
                     // The cap held for a coding agent's turn becomes what the turn reports.
                     self.spend.turn_reported(&counted);
                     self.record_usage(Some(&counted), &limits);
-                    // A request the limit held back was never sent: its turn's empty report isn't
-                    // spending whose cost is unknown. One that couldn't count its tokens isn't empty.
+                    // A request the limit held back was never sent, and its turn reports exactly that:
+                    // no tokens and a known cost of zero, which isn't spending of unknown cost. Any
+                    // other report is, such as one with no price or only an estimate. Read as the
+                    // agent reported it, before an estimate is counted as billed.
                     let withheld = self.gate.as_ref().is_some_and(|g| g.has_refused())
-                        && matches!(counted, AgentEvent::TurnDone { input_tokens: 0, output_tokens: 0, tokens_unknown: false, .. });
+                        && matches!(
+                            e,
+                            AgentEvent::TurnDone { input_tokens: 0, output_tokens: 0, tokens_unknown: false, cost_usd: Some(0.0), cost_is_estimate: false, .. }
+                        );
                     self.spend.last_turn_unaccounted |= spending::turn_unaccounted(&counted) && !withheld;
                     turn_billed = spending::billed_in(&counted);
                     shown = Some(counted);
