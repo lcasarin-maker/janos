@@ -1643,41 +1643,14 @@ impl AiHub {
         notes: Option<PathBuf>,
         spend_gate: Option<Arc<rebuild::ledger::SpendGate>>,
     ) -> Result<ApiConversation, ToolError> {
-        self.start_builder_with(entry, beginner, transcript, deep, notes, spend_gate, None)
+        self.start_builder_in(entry, LoopConfig { beginner, transcript, deep, notes, spend_gate, ..LoopConfig::default() }, None)
     }
 
-    pub(crate) fn start_builder_pinned(
-        &self,
-        entry: &BackendEntry,
-        beginner: bool,
-        transcript: Option<PathBuf>,
-        deep: bool,
-        notes: Option<PathBuf>,
-        spend_gate: Option<Arc<rebuild::ledger::SpendGate>>,
-        project: PathBuf,
-    ) -> Result<ApiConversation, ToolError> {
-        self.start_builder_with(entry, beginner, transcript, deep, notes, spend_gate, Some(project))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn start_builder_with(
-        &self,
-        entry: &BackendEntry,
-        beginner: bool,
-        transcript: Option<PathBuf>,
-        deep: bool,
-        notes: Option<PathBuf>,
-        spend_gate: Option<Arc<rebuild::ledger::SpendGate>>,
-        expected_project: Option<PathBuf>,
-    ) -> Result<ApiConversation, ToolError> {
+    /// [`AiHub::start_builder`] with its settings in `cfg`, held to `expected_project` when given.
+    pub(crate) fn start_builder_in(&self, entry: &BackendEntry, cfg: LoopConfig, expected_project: Option<PathBuf>) -> Result<ApiConversation, ToolError> {
         use craft_anything_engine::Toolset;
-        let toolsets = if deep { self.engine.registry().toolsets() } else { vec![Toolset::Core, Toolset::Build] };
-        self.start_loop(
-            entry,
-            &toolsets,
-            LoopConfig { beginner, transcript, deep, lean_for_local: true, notes, spend_gate, ..LoopConfig::default() },
-            expected_project,
-        )
+        let toolsets = if cfg.deep { self.engine.registry().toolsets() } else { vec![Toolset::Core, Toolset::Build] };
+        self.start_loop(entry, &toolsets, LoopConfig { lean_for_local: true, ..cfg }, expected_project)
     }
 
     /// Start the asset extractor: our agent loop with the Build tools and the game archive tools,

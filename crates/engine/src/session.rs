@@ -504,7 +504,7 @@ impl Session {
 
     /// Open or refresh `project` on a mutex-protected session without holding the lock while
     /// scanning, reading, and hashing project files.
-    pub fn open_project_locked(session: &std::sync::Mutex<Session>, project: Project) -> Result<(), ToolError> {
+    pub fn open_project_locked(session: &craft_anything_platform::sync::Mutex<Session>, project: Project) -> Result<(), ToolError> {
         let seed = {
             let guard = session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.project_open_seed(&project)

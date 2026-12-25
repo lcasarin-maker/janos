@@ -233,7 +233,8 @@ fn external_investigation_rewrites_remain_visible_with_identical_metadata() {
 fn hashing_outside_lock_preserves_concurrent_updates() {
     use craft_anything_engine::{CallOptions, Caller, CancelToken, Ctx};
     use craft_anything_evidence::{Severity, Unknown};
-    use std::sync::{Arc, Barrier, Mutex};
+    use craft_anything_platform::sync::Mutex;
+    use std::sync::{Arc, Barrier};
 
     let dir = tempfile::tempdir().unwrap();
     let project = project(&dir.path().join("project.cany"));

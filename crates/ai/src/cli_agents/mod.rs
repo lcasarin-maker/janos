@@ -1777,7 +1777,7 @@ fn run_cli(spec: &CliSpec, text: &str, retry: bool, tx: &Sender<AgentEvent>, sto
     if adapter.prompt_on_stdin() {
         proc = proc.stdin_bytes(adapter.stdin_text(&preamble, text));
     }
-    let result = run_with_tool_activity(proc, &tool_state, &tx, remote.is_none());
+    let result = run_with_tool_activity(proc, &tool_state, tx, remote.is_none());
     let p = parser.lock().unwrap_or_else(PoisonError::into_inner);
     if p.session_missing {
         // The id it reported is the one it couldn't find: the next message starts a new session.

@@ -6144,7 +6144,15 @@ fn a_question_names_a_replaced_saved_builder() {
     .unwrap();
     let mut ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
     ws.set_person(|m| m.builder = Some("Off".into())).unwrap();
-    let answered = super::question::ask(&hub, &settings, None, &ws, "where is it?", None, &CancelToken::default(), Ok(None)).unwrap();
+    let answered = super::question::ask(
+        &hub,
+        super::question::AskContext { settings: &settings, logs: None, shield: Ok(None) },
+        &ws,
+        "where is it?",
+        None,
+        &CancelToken::default(),
+    )
+    .unwrap();
     assert_eq!(answered.backend, "Claude");
     let mut raw = crate::raw::RawStreams::default();
     hub.drain_raw_into(&mut raw);
@@ -6176,7 +6184,16 @@ fn a_question_goes_to_the_ai_named_for_it_instead_of_the_builder() {
     .unwrap();
     let mut ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
     ws.set_person(|m| m.builder = Some("OpenCode".into())).unwrap();
-    let ask = |backend| super::question::ask(&hub, &settings, None, &ws, "where is it?", backend, &CancelToken::default(), Ok(None));
+    let ask = |backend| {
+        super::question::ask(
+            &hub,
+            super::question::AskContext { settings: &settings, logs: None, shield: Ok(None) },
+            &ws,
+            "where is it?",
+            backend,
+            &CancelToken::default(),
+        )
+    };
     assert!(ask(None).unwrap_err().message.contains("only reading"), "the builder is refused");
     let answered = ask(Some("Local")).unwrap();
     assert_eq!((answered.backend.as_str(), answered.answer.as_str()), ("Local", "In app/src."));

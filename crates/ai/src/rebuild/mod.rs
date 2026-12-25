@@ -418,15 +418,15 @@ impl RebuildRun {
                 if !continuing && !ws.capture_dir().exists() {
                     crate::fsio::present(std::fs::remove_file(ws.transcript_path()), "Removing the transcript file");
                 }
-                Some(hub.start_builder_pinned(
-                    &entry,
-                    opts.beginner,
-                    Some(ws.transcript_path()),
-                    run_deep,
-                    Some(notes::notes_dir(&ws.inbox_dir())),
-                    gate.clone(),
-                    ws.investigation_dir(),
-                )?)
+                let cfg = crate::agent::LoopConfig {
+                    beginner: opts.beginner,
+                    transcript: Some(ws.transcript_path()),
+                    deep: run_deep,
+                    notes: Some(notes::notes_dir(&ws.inbox_dir())),
+                    spend_gate: gate.clone(),
+                    ..Default::default()
+                };
+                Some(hub.start_builder_in(&entry, cfg, Some(ws.investigation_dir()))?)
             }
         };
         // A chosen extractor (an API backend, e.g. Kimi K3) takes a game's files out after a fresh
@@ -709,6 +709,9 @@ pub fn preview(ws: &Workspace) -> Result<StaticServer, ToolError> {
 fn needs_decompile_reminder(deep: bool, manifest: &craft_anything_engine::workspace::Manifest) -> bool {
     deep && matches!(manifest.target, TargetRef::Local { .. }) && !manifest.decompiled
 }
+
+/// The prompt for notes added while the agent worked, the Just-ask answers it carries and its pictures.
+type Added = (String, Vec<AskedQuestion>, Vec<PathBuf>);
 
 struct Worker {
     /// Told after each event.
@@ -1091,12 +1094,7 @@ impl Worker {
         Ok(self.added_with_pictures(ws, deep, sees_pictures)?.map(|(prompt, questions, _)| (prompt, questions)))
     }
 
-    fn added_with_pictures(
-        &self,
-        ws: &mut Workspace,
-        deep: bool,
-        sees_pictures: bool,
-    ) -> Result<Option<(String, Vec<AskedQuestion>, Vec<PathBuf>)>, ToolError> {
+    fn added_with_pictures(&self, ws: &mut Workspace, deep: bool, sees_pictures: bool) -> Result<Option<Added>, ToolError> {
         let mut notes = std::mem::take(&mut *self.notes.lock().unwrap_or_else(PoisonError::into_inner));
         if notes.is_empty() {
             return Ok(None);

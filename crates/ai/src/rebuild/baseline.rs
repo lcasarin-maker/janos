@@ -90,7 +90,7 @@ impl Baseline {
     fn held_by(&self, outcome: OwnTestsOutcome) -> bool {
         match outcome {
             OwnTestsOutcome::Passed => true,
-            OwnTestsOutcome::Skipped | OwnTestsOutcome::NotApplicable => self.state == State::NoTests,
+            OwnTestsOutcome::NotApplicable => self.state == State::NoTests,
             OwnTestsOutcome::NoneFound | OwnTestsOutcome::Failed => false,
         }
     }
@@ -121,7 +121,7 @@ impl Baseline {
 /// What the run before a request found.
 fn record(toolchain: &str, run: &OwnTestsRun) -> Baseline {
     let state = match run.outcome {
-        OwnTestsOutcome::Skipped | OwnTestsOutcome::NotApplicable | OwnTestsOutcome::NoneFound => State::NoTests,
+        OwnTestsOutcome::NotApplicable | OwnTestsOutcome::NoneFound => State::NoTests,
         OwnTestsOutcome::Passed => State::Passed,
         OwnTestsOutcome::Failed if !run.finished => State::Unfinished { why: run.note.clone() },
         OwnTestsOutcome::Failed => match failing_tests(toolchain, &run.output) {
@@ -705,7 +705,7 @@ FAILED tests/test_adds.py::test_negative - assert -1 == 1
         // the builder's own check, a round they fail, one where they are gone.
         worker.own_tests_unchecked(&ws.root).unwrap();
         for found in
-            [None, Some((self_check::SELF_CHECK_ROUND, OwnTestsOutcome::Passed)), Some((1, OwnTestsOutcome::Failed)), Some((2, OwnTestsOutcome::Skipped))]
+            [None, Some((self_check::SELF_CHECK_ROUND, OwnTestsOutcome::Passed)), Some((1, OwnTestsOutcome::Failed)), Some((2, OwnTestsOutcome::NotApplicable))]
         {
             if let Some((round, outcome)) = found {
                 worker.own_tests_checked(&ws.root, round, outcome).unwrap();
@@ -721,7 +721,7 @@ FAILED tests/test_adds.py::test_negative - assert -1 == 1
         assert_eq!(kept().state, State::NoTests, "taken again: this project has none");
         // Where there were none before, none now is as it was.
         worker.own_tests_unchecked(&ws.root).unwrap();
-        worker.own_tests_checked(&ws.root, 4, OwnTestsOutcome::Skipped).unwrap();
+        worker.own_tests_checked(&ws.root, 4, OwnTestsOutcome::NotApplicable).unwrap();
         assert!(kept().settled);
     }
 
@@ -910,8 +910,8 @@ FAILED tests/test_adds.py::test_negative - assert -1 == 1
     fn tests_that_pass_now_are_said_to_have_been_failing() {
         let (outcome, note) = judge(Some(&already_failing()), "Rust", passed());
         assert!(outcome == OwnTestsOutcome::Passed && note.contains("Failing before your request, passing now (4):"), "{note}");
-        let skipped = OwnTestsRun { outcome: OwnTestsOutcome::Skipped, note: "No tests ran.".into(), output: String::new(), finished: true };
-        assert_eq!(judge(Some(&already_failing()), "Rust", skipped), (OwnTestsOutcome::Skipped, "No tests ran.".into()));
+        let skipped = OwnTestsRun { outcome: OwnTestsOutcome::NotApplicable, note: "No tests ran.".into(), output: String::new(), finished: true };
+        assert_eq!(judge(Some(&already_failing()), "Rust", skipped), (OwnTestsOutcome::NotApplicable, "No tests ran.".into()));
     }
 
     #[test]
@@ -923,7 +923,7 @@ FAILED tests/test_adds.py::test_negative - assert -1 == 1
         assert!(matches!(unnamed, State::Failed { named: false, .. }), "{unnamed:?}");
         let cut = record("Rust", &OwnTestsRun { finished: false, note: "Couldn't run the tests: stopped".into(), ..failed_with("") }).state;
         assert!(matches!(&cut, State::Unfinished { why } if why.contains("stopped")), "a run that couldn't be made is not a failing test: {cut:?}");
-        let none = OwnTestsRun { outcome: OwnTestsOutcome::Skipped, note: String::new(), output: String::new(), finished: true };
+        let none = OwnTestsRun { outcome: OwnTestsOutcome::NotApplicable, note: String::new(), output: String::new(), finished: true };
         assert_eq!(record("Rust", &none).state, State::NoTests, "nothing to run is still recorded, so a later build can't pass for old");
     }
 

@@ -344,7 +344,7 @@ fn general(app: &mut CraftApp, ui: &mut Ui) {
     }
     one_control(ui, "When a folder you pick has files", "Whether they're the app to edit in place, or material the app starts from beside them.", |ui| {
         let current = crate::folders::EXISTING_CHOICES.iter().find(|(_, v)| *v == app.settings.existing_files).map_or("Ask each time", |(l, _)| *l);
-        let r = widgets::combo(ui, widgets::dropdown("existing-files"), ui.spacing().combo_width, tr(current), |ui| {
+        let r = settings_dropdown(ui, SettingsDropdown::ExistingFiles, tr(current), |ui| {
             for (label, value) in crate::folders::EXISTING_CHOICES {
                 if widgets::menu_item(ui, app.settings.existing_files == value, tr(label)).clicked() {
                     app.settings.existing_files = value;
@@ -352,7 +352,7 @@ fn general(app: &mut CraftApp, ui: &mut Ui) {
                 }
             }
         });
-        label_from_row(r.response, ui);
+        label_from_row(r, ui);
     });
     row(ui, "Theme", "", |ui| {
         // System first: it's the default, and the other two are what it picks between.
@@ -888,21 +888,17 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                             if !effort_levels.is_empty() {
                                 let label = ui.label(RichText::new(tr("Effort:")).color(t.text_faint).size(theme::CAPTION));
                                 let shown = effort.map_or("default", craft_anything_ai::Effort::as_str);
-                                widgets::dropdown(("effort", &b.name))
-                                    .selected_text(shown)
-                                    .show_ui(ui, |ui| {
-                                        // Claude always has a level; an OpenAI-style API is sent none until one is chosen.
-                                        let unset = (effort_levels != craft_anything_ai::Effort::ALL).then_some(None);
-                                        for e in unset.into_iter().chain(effort_levels.iter().map(|&e| Some(e))) {
-                                            if widgets::menu_item(ui, e == effort, e.map_or("default", craft_anything_ai::Effort::as_str)).clicked()
-                                                && e != effort
-                                            {
-                                                chosen_effort = Some((b.name.clone(), e));
-                                            }
+                                settings_dropdown(ui, SettingsDropdown::Effort(&b.name), shown, |ui| {
+                                    // Claude always has a level; an OpenAI-style API is sent none until one is chosen.
+                                    let unset = (effort_levels != craft_anything_ai::Effort::ALL).then_some(None);
+                                    for e in unset.into_iter().chain(effort_levels.iter().map(|&e| Some(e))) {
+                                        if widgets::menu_item(ui, e == effort, e.map_or("default", craft_anything_ai::Effort::as_str)).clicked() && e != effort
+                                        {
+                                            chosen_effort = Some((b.name.clone(), e));
                                         }
-                                    })
-                                    .response
-                                    .labelled_by(label.id);
+                                    }
+                                })
+                                .labelled_by(label.id);
                             }
                         });
                     }
@@ -918,16 +914,13 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                                             .and_then(|value| choices.context.iter().find(|choice| choice.value == value))
                                             .map(|choice| tr(&choice.label))
                                             .unwrap_or_else(|| tr("Default"));
-                                        widgets::dropdown(("model-context", &b.name))
-                                            .selected_text(label)
-                                            .show_ui(ui, |ui| {
-                                                changed |= widgets::menu_choice(ui, &mut draft.context, None, tr("Default"));
-                                                for choice in &choices.context {
-                                                    changed |= widgets::menu_choice(ui, &mut draft.context, Some(choice.value), tr(&choice.label));
-                                                }
-                                            })
-                                            .response
-                                            .labelled_by(ctx_label.id);
+                                        settings_dropdown(ui, SettingsDropdown::Context(&b.name), label, |ui| {
+                                            changed |= widgets::menu_choice(ui, &mut draft.context, None, tr("Default"));
+                                            for choice in &choices.context {
+                                                changed |= widgets::menu_choice(ui, &mut draft.context, Some(choice.value), tr(&choice.label));
+                                            }
+                                        })
+                                        .labelled_by(ctx_label.id);
                                     });
                                 });
                                 if changed {
@@ -990,7 +983,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                 } else {
                     tr("Auto: cloud models see pictures.")
                 };
-                let vision_job_id = egui::Id::new(("settings-vision-job", &b.name));
+                let vision_job_id = egui::Id::unique(("settings-vision-job", &b.name));
                 let pending_vision_job = ui.data(|data| data.get_temp::<u64>(vision_job_id));
                 let pending_vision = app.jobs.running().any(|job| Some(job.id) == pending_vision_job);
                 if !pending_vision && pending_vision_job.is_some() {
@@ -1382,8 +1375,8 @@ fn custom_agent_form(app: &mut CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let known = craft_anything_ai::cli_agents::KNOWN;
     let Some(&(default_id, _, _)) = known.first() else { return };
-    let agent_id_key = egui::Id::new("custom-cli-agent-id");
-    let program_key = egui::Id::new("custom-cli-program-path");
+    let agent_id_key = egui::Id::unique("custom-cli-agent-id");
+    let program_key = egui::Id::unique("custom-cli-program-path");
     let mut agent_id = ui.data(|d| d.get_temp::<String>(agent_id_key)).unwrap_or_else(|| default_id.to_string());
     let mut program = ui.data(|d| d.get_temp::<String>(program_key)).unwrap_or_default();
     let selected_display = craft_anything_ai::cli_agents::display_for(&agent_id);
@@ -1839,7 +1832,7 @@ fn builds(app: &mut CraftApp, ui: &mut Ui) {
     let table = craft_anything_engines::assets::Catalogue::built_in();
     one_control(ui, "Picture model", "What pictures and textures are made with.", |ui| {
         let current = table.image_model(a.image_model.as_deref()).or_else(|_| table.image_model(None)).map(|m| m.name.clone()).unwrap_or_default();
-        let r = widgets::dropdown("image-model").selected_text(current).show_ui(ui, |ui| {
+        let r = settings_dropdown(ui, SettingsDropdown::PictureModel, current, |ui| {
             for m in table.images() {
                 let cost = m.cost(craft_anything_engines::assets::Shape::Square);
                 let label = if cost > 0.0 {
@@ -1854,7 +1847,7 @@ fn builds(app: &mut CraftApp, ui: &mut Ui) {
                 }
             }
         });
-        label_from_row(r.response, ui);
+        label_from_row(r, ui);
     });
     if table.image_model(app.settings.assets.image_model.as_deref()).is_ok_and(|m| m.id == craft_anything_engines::assets::comfyui::ID) {
         changed |= comfy_rows(app, ui);
@@ -2082,7 +2075,7 @@ fn plugins(app: &mut CraftApp, ui: &mut Ui) {
             app.state.plugin_test.begin_call(job);
         }
         let pt = &app.state.plugin_test;
-        if pt.parsed_arguments().is_err() {
+        if pt.parsed_arguments().is_none() {
             ui.label(RichText::new(tr(r#"Tool arguments must be a JSON object, like {"query": "test"}."#)).color(t.warning).size(theme::CAPTION));
         }
         ui.label(RichText::new(tr("Running a tool executes it on the plugin server.")).color(t.warning).size(theme::CAPTION));
@@ -3449,6 +3442,7 @@ mod model_options_tests {
                 enabled: true,
             },
             reason: "Environment key detected".into(),
+            reason_parts: None,
             needs_key: false,
         };
         // Seed the answer for this request without making a listing request or reading a key.

@@ -782,8 +782,7 @@ mod graphics_tests {
         use eframe::egui;
 
         let dir = tempfile::tempdir().unwrap();
-        let mut settings = Settings::default();
-        settings.language = "en".into();
+        let settings = Settings { language: "en".into(), ..Default::default() };
         let engine = Engine::shared_with(Session::new(settings), Vec::new(), Vec::new());
         let keys = craft_anything_ai::KeyStore::file_only(dir.path().join("keys.toml"));
         let hub = Arc::new(AiHub::with_stores(engine.clone(), dir.path().join("config.toml"), keys));

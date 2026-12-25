@@ -160,7 +160,6 @@ fn own_build(app: &Path, tool: &stacks::Toolchain, stop: &CheckStop, env: &[(&st
 pub(super) enum OwnTestsOutcome {
     Passed,
     Failed,
-    Skipped,
     /// There is positive evidence that no suite exists (a static site; the toolchain's own marker,
     /// such as a package.json with no test script, says none is declared).
     NotApplicable,

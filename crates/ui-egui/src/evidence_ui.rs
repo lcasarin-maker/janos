@@ -227,7 +227,7 @@ pub fn ledger_row(ui: &mut Ui, e: &Evidence, selected: bool) -> bool {
         })
         .response;
     // The frame registers its own non-focusable hover response, so give the button a separate stable ID.
-    let resp = ui.interact(resp.rect, ui.id().with(("ledger-row", &e.id)), egui::Sense::click());
+    let resp = ui.interact(resp.rect, ui.scope_id().with(("ledger-row", &e.id)), egui::Sense::click());
     // A row you can pick, named by the operation it starts with (#2813).
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, resp.enabled(), selected, nice_operation(&e.operation)));
     if resp.hovered() && !selected {

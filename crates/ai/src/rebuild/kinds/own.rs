@@ -43,7 +43,7 @@ impl Check for OwnTestsCheck {
         // No suite declared: the check doesn't apply. A runner that found no tests isn't a pass:
         // it couldn't run, said as such.
         Ok(match outcome {
-            OwnTestsOutcome::NotApplicable | OwnTestsOutcome::Skipped => CheckResult::not_applicable(self.id(), cx.round, note),
+            OwnTestsOutcome::NotApplicable => CheckResult::not_applicable(self.id(), cx.round, note),
             OwnTestsOutcome::NoneFound => CheckResult::could_not_run(self.id(), cx.round, note),
             _ => CheckResult::new(self.id(), cx.round, outcome != OwnTestsOutcome::Failed, note),
         })

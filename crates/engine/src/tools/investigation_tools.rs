@@ -230,7 +230,7 @@ pub(crate) struct RefreshSeed {
 enum PreparedState {
     Unchanged,
     Missing,
-    Loaded { value: Investigation, loaded: (PathBuf, String) },
+    Loaded { value: Box<Investigation>, loaded: (PathBuf, String) },
 }
 
 pub(crate) struct PreparedRefresh {
@@ -279,7 +279,7 @@ impl RefreshSeed {
         if self.previous_loaded.as_ref() == Some(&loaded) {
             return PreparedRefresh { epoch: self.epoch, state: PreparedState::Unchanged };
         }
-        PreparedRefresh { epoch: self.epoch, state: PreparedState::Loaded { value: serde_json::from_slice(&bytes).unwrap_or_default(), loaded } }
+        PreparedRefresh { epoch: self.epoch, state: PreparedState::Loaded { value: Box::new(serde_json::from_slice(&bytes).unwrap_or_default()), loaded } }
     }
 }
 
@@ -292,7 +292,7 @@ pub(crate) fn apply_refresh(session: &mut Session, prepared: PreparedRefresh, sw
         PreparedState::Unchanged => {}
         PreparedState::Missing => cache(session, Investigation::default()),
         PreparedState::Loaded { value, loaded } => {
-            cache(session, value);
+            cache(session, *value);
             if let Some(slot) = session.ext.get::<Slot>() {
                 slot.lock().unwrap_or_else(PoisonError::into_inner).loaded = Some(loaded);
             }

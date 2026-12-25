@@ -16,11 +16,11 @@
 use crate::AgentEvent;
 use crate::model::TurnRequest;
 use craft_anything_engine::journal;
+use craft_anything_platform::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::Instant;
 
 /// Project label used in per-agent raw stream names.

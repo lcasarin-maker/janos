@@ -1203,9 +1203,12 @@ fn wait_answer(rx: &Receiver<Answer>, stop: &Stop) -> Option<Answer> {
     }
 }
 
+/// What the worker runs next (a message with its attachments, or a resume) and how long it waited.
+type WorkerTurn = (Option<(String, Vec<Block>)>, Duration);
+
 /// A conversation with an API backend: a worker thread runs [`AgentLoop`].
 pub struct ApiConversation {
-    to_worker: Sender<(Option<(String, Vec<Block>)>, Duration)>,
+    to_worker: Sender<WorkerTurn>,
     waited: Duration,
     events: Receiver<AgentEvent>,
     busy: Arc<AtomicBool>,
