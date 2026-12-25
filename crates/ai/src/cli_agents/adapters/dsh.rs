@@ -50,6 +50,10 @@ impl AgentAdapter for DeepSeekHarness {
         true
     }
 
+    fn supports_native_mcp(&self) -> bool {
+        true
+    }
+
     /// The headless task includes the preamble, with no added or removed whitespace.
     fn stdin_text(&self, preamble: &str, prompt: &str) -> String {
         format!("{preamble}{prompt}")
@@ -324,7 +328,10 @@ fn overlay_yaml(mcp: Option<&McpCommand>, model: Option<&str>, desktop: &str) ->
     let q = |s: &str| format!("'{}'", s.replace('\'', "''"));
     let mut out = String::from("# Craft Anything's overlay for this run. Generated; safe to delete.\n");
     if let Some(mcp) = mcp {
-        let args: String = mcp.args.iter().map(|a| format!("\n          - {}", q(a))).collect();
+        let format_args = |items: &[String]| -> String {
+            if items.is_empty() { " []".to_string() } else { items.iter().map(|a| format!("\n          - {}", q(a))).collect() }
+        };
+        let args = format_args(&mcp.args);
         out.push_str(&format!(
             "- insert:\n    \
                - id: {OVERLAY_ID}\n      \
@@ -337,6 +344,22 @@ fn overlay_yaml(mcp: Option<&McpCommand>, model: Option<&str>, desktop: &str) ->
                    toolCallTimeoutMs: 300000\n",
             q(&mcp.command)
         ));
+        for (idx, extra) in mcp.extra.iter().enumerate() {
+            let extra_args = format_args(&extra.args);
+            out.push_str(&format!(
+                "- insert:\n    \
+                   - id: {OVERLAY_ID}-extra-{idx}\n      \
+                     name: '@deepseek-ai/dsh-mcp-client'\n      \
+                     config:\n        \
+                       serverName: {}\n        \
+                       transport: stdio\n        \
+                       command: {}\n        \
+                       args:{extra_args}\n        \
+                       toolCallTimeoutMs: 300000\n",
+                q(&extra.name),
+                q(&extra.command)
+            ));
+        }
     }
     if let Some(model) = model {
         let (provider, name) = model.split_once('/').unwrap_or(("deepseek-official", model));
@@ -363,6 +386,7 @@ mod tests {
             command: r"C:\Program Files\Craft Anything\craft-anything-cli.exe".into(),
             args: vec!["mcp".into(), "--project".into(), r"C:\w\p\investigation.cany".into()],
             notes: None,
+            extra: Vec::new(),
         }
     }
 
@@ -494,7 +518,7 @@ mod tests {
     /// A path or a flag with a quote in it must not break the overlay's YAML.
     #[test]
     fn quotes_are_escaped_for_yaml() {
-        let mcp = McpCommand { command: "cli's.exe".into(), args: vec!["--project".into(), r"C:\it's here".into()], notes: None };
+        let mcp = McpCommand { command: "cli's.exe".into(), args: vec!["--project".into(), r"C:\it's here".into()], notes: None, extra: Vec::new() };
         let y = overlay_yaml(Some(&mcp), None, "");
         assert!(y.contains("command: 'cli''s.exe'"), "{y}");
         assert!(y.contains("- 'C:\\it''s here'"), "{y}");

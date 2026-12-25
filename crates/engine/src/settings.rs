@@ -214,6 +214,10 @@ pub struct Settings {
     pub plugins: crate::plugins::PluginSettings,
     /// How builds are checked and when refining stops (`[build]`).
     pub build: BuildSettings,
+    /// Additional MCP servers configured by the operator in `config.toml` (`[[extra_mcp]]`),
+    /// passed to CLI builders alongside `craft-anything` in Deep local runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_mcp: Vec<ExtraMcpServer>,
     /// Why config.toml, though there, wasn't loaded (in plain words): it couldn't be read, or
     /// couldn't be used and couldn't be set aside. These settings are then defaults standing in
     /// for the person's, and [`Settings::save_to`] refuses to write them over that file. Never
@@ -505,6 +509,7 @@ impl Default for Settings {
             assets: AssetSettings::default(),
             plugins: crate::plugins::PluginSettings::default(),
             build: BuildSettings::default(),
+            extra_mcp: Vec::new(),
             not_loaded: None,
             saved: SavedView::default(),
         }
@@ -600,8 +605,53 @@ pub fn read_settings(text: &str) -> Result<Settings, String> {
         table.insert("version".into(), toml::Value::Integer(reached.into()));
     }
     let mut settings = table.try_into::<Settings>().map_err(|e| e.to_string())?;
+    validate_extra_mcp(&settings.extra_mcp).map_err(|e| e.message)?;
     settings.saved = SavedView::of(&settings);
     Ok(settings)
+}
+
+/// Reserved MCP server prefix/name used by Craft Anything's own tool server.
+pub const RESERVED_MCP_NAME: &str = "craft-anything";
+
+/// An additional MCP server configured in `config.toml` (`[[extra_mcp]]`) and passed to CLI
+/// builders alongside `craft-anything` in Deep local runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtraMcpServer {
+    pub name: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+}
+
+/// Validate extra MCP server entries: require `[A-Za-z0-9_-]`, forbid `__`, forbid the
+/// `craft-anything` / `craft_anything` prefix, forbid silent trimming, forbid empty commands, and
+/// forbid collisions after case/separator normalization.
+pub fn validate_extra_mcp(servers: &[ExtraMcpServer]) -> Result<(), ToolError> {
+    let mut seen = std::collections::HashSet::with_capacity(servers.len());
+    for server in servers {
+        let name = server.name.as_str();
+        if name.is_empty() {
+            return Err(ToolError::invalid("An extra MCP server name cannot be empty."));
+        }
+        if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return Err(ToolError::invalid(format!("Extra MCP server \"{name}\" may only contain ASCII letters, digits, '-' and '_'.")));
+        }
+        if name.contains("__") {
+            return Err(ToolError::invalid(format!("Extra MCP server \"{name}\" cannot contain \"__\".")));
+        }
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("craft-anything") || lower.starts_with("craft_anything") {
+            return Err(ToolError::invalid(format!("Extra MCP server \"{name}\" cannot use the reserved \"craft-anything\" prefix.")));
+        }
+        let normalized = lower.replace('-', "_");
+        if !seen.insert(normalized) {
+            return Err(ToolError::invalid(format!("Duplicate extra MCP server name: \"{name}\".")));
+        }
+        if server.command.trim().is_empty() {
+            return Err(ToolError::invalid(format!("Extra MCP server \"{name}\" needs a command.")));
+        }
+    }
+    Ok(())
 }
 
 static CONFIG_DIR_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();

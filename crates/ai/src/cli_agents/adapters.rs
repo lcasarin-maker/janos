@@ -114,6 +114,10 @@ pub trait AgentAdapter: Send + Sync {
     fn acp_mcp_options(&self, _mcp: &McpCommand) -> Vec<String> {
         Vec::new()
     }
+    /// Whether this adapter's native (non-ACP) runner passes MCP servers to the agent.
+    fn supports_native_mcp(&self) -> bool {
+        false
+    }
     /// Include `"type": "stdio"` on the MCP server in `session/new`. Grok's server enum requires
     /// it. Other agents leave it off, so a session that has not been checked with the field
     /// stays on the payload it already accepts.
@@ -578,6 +582,10 @@ impl AgentAdapter for ClaudeCode {
         true
     }
 
+    fn supports_native_mcp(&self) -> bool {
+        true
+    }
+
     fn check_tool_server(&self, stop: &CancelToken) -> Result<(), ToolError> {
         cli_can_start(craft_anything_platform::self_cli_path().as_deref(), stop)
     }
@@ -605,7 +613,12 @@ impl AgentAdapter for ClaudeCode {
         if cx.question {
             return question_args(a, cx);
         }
-        let mcp_json = json!({"mcpServers": {MCP_NAME: {"command": cx.mcp.command, "args": cx.mcp.args}}}).to_string();
+        let mut servers = serde_json::Map::new();
+        servers.insert(MCP_NAME.into(), json!({"command": cx.mcp.command, "args": cx.mcp.args}));
+        for extra in &cx.mcp.extra {
+            servers.insert(extra.name.clone(), json!({"command": extra.command, "args": extra.args}));
+        }
+        let mcp_json = json!({"mcpServers": servers}).to_string();
         // A builder with subagents was left to sleep in loops or poll their output files (#2428).
         let preamble = if cx.builder && !cx.reads_checked {
             format!(
@@ -1154,6 +1167,10 @@ impl AgentAdapter for Codex {
         true
     }
 
+    fn supports_native_mcp(&self) -> bool {
+        true
+    }
+
     fn stdin_text(&self, preamble: &str, prompt: &str) -> String {
         format!("{preamble}{prompt}")
     }
@@ -1199,6 +1216,12 @@ impl AgentAdapter for Codex {
             for tool in ["build_checklist", "build_command_run"] {
                 v.extend(["-c".into(), format!("mcp_servers.{MCP_NAME}.tools.{tool}.approval_mode=\"approve\"")]);
             }
+        }
+        for extra in &cx.mcp.extra {
+            let key = toml_key(&extra.name);
+            v.extend(["-c".into(), format!("mcp_servers.{key}.command={}", toml_string(&extra.command))]);
+            let extra_args_toml = format!("[{}]", extra.args.iter().map(|s| toml_string(s)).collect::<Vec<_>>().join(", "));
+            v.extend(["-c".into(), format!("mcp_servers.{key}.args={extra_args_toml}")]);
         }
         if let Some(m) = &cx.options.cli_model {
             v.extend(["-m".into(), m.clone()]);
