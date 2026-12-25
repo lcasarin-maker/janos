@@ -941,12 +941,12 @@ impl Worker {
             (Some(gate), Some(t)) => gate.recorded_with(spending::reported_cost(t).is_some(), save),
             _ => save(),
         };
-        if let Some(AgentEvent::TurnDone { input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate, .. }) = turn {
-            if let Some(clock) = self.usage.as_mut() {
-                clock.run.add_turn(*input_tokens, *output_tokens, *tokens_unknown, *cost_usd, *cost_is_estimate);
-                if let Err(e) = clock.run.save(&clock.root) {
-                    log::warn!("Couldn't save the run's usage in {}: {}", clock.root.display(), e.message);
-                }
+        if let Some(AgentEvent::TurnDone { input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate, .. }) = turn
+            && let Some(clock) = self.usage.as_mut()
+        {
+            clock.run.add_turn(*input_tokens, *output_tokens, *tokens_unknown, *cost_usd, *cost_is_estimate);
+            if let Err(e) = clock.run.save(&clock.root) {
+                log::warn!("Couldn't save the run's usage in {}: {}", clock.root.display(), e.message);
             }
         }
         match saved {
