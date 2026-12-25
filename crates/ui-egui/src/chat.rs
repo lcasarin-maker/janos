@@ -807,6 +807,7 @@ mod tests {
             move |ui, app| {
                 if !std::mem::replace(&mut fonts_ready, true) {
                     theme::install_fonts(ui.ctx());
+                    egui_extras::install_image_loaders(ui.ctx());
                     ui.ctx().request_repaint();
                     return;
                 }
