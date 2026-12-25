@@ -78,7 +78,8 @@ pub struct ModelChoice {
     pub picked: String,
     /// What the list starts on.
     pub start: Start,
-    /// The list was asked for with nothing typed: a card whose key is in the environment.
+    /// The list was asked for with nothing typed: a card whose key is in the environment. A key typed
+    /// on that card takes it back.
     pub wanted: bool,
     /// The typing field has the keyboard focus: the list that takes its place gets it.
     field_focused: bool,

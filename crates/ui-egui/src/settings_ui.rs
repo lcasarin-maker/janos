@@ -1477,6 +1477,13 @@ pub(crate) fn key_controls(app: &mut CraftApp, ui: &mut Ui, d: &Detected, card: 
     let slot = Slot::Card(name.clone());
     let environment = crate::detect_tabs::uses_environment_picker(d);
     let environment_key = environment && key.is_empty();
+    // A key of one's own takes back the request for the list with the environment's: erasing it
+    // must not send that one again unasked.
+    if !key.is_empty() {
+        model_pick::choice_mut(app, &slot).wanted = false;
+    }
+    // Whether the list with the environment's key can be asked for.
+    let offers = !d.needs_key && key.is_empty();
     let ask_with = |key: String| Ask { kind: d.suggestion.kind, base_url: d.suggestion.base_url.clone(), key };
     let ask = if model_pick::key_looks_real(&key) {
         Some(ask_with(key.clone()))
@@ -1499,10 +1506,10 @@ pub(crate) fn key_controls(app: &mut CraftApp, ui: &mut Ui, d: &Detected, card: 
     };
     let button_width = text_width(button) + 2.0 * size.pad_x();
     let gap = ui.spacing().item_spacing.x;
-    let beside = match (listing, d.needs_key) {
+    let beside = match (listing, offers) {
         (true, _) => Some(80.0),
-        (false, false) => Some(text_width(CHOOSE_MODEL)),
-        (false, true) => None,
+        (false, true) => Some(text_width(CHOOSE_MODEL)),
+        (false, false) => None,
     };
     let narrow = beside.is_some_and(|w| ui.available_width() < button_width + gap + w);
     let can_connect = if environment_key {
@@ -1518,7 +1525,7 @@ pub(crate) fn key_controls(app: &mut CraftApp, ui: &mut Ui, d: &Detected, card: 
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 model_pick::model_picker(ui, ("card-model", &name), model_pick::choice_mut(app, &slot), width);
             });
-        } else if !d.needs_key {
+        } else if offers {
             // Where the picker comes, under the start of the key field. The picker's typing field has the
             // same id there, so it takes over the link's keyboard focus.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| choose = widgets::link(ui, CHOOSE_MODEL).clicked());
@@ -3545,6 +3552,66 @@ mod model_options_tests {
             h.run_steps(3);
             let choice = &h.state().card_models["OpenRouter"];
             assert!(!choice.wanted && !choice.shown(), "showing the card sends the key nowhere");
+            assert!(h.state().jobs.list.is_empty());
+        }
+    }
+
+    #[test]
+    fn typing_an_own_key_takes_back_the_request_for_the_environment_keys_list() {
+        use craft_anything_ai::{BackendConfig, BackendKind, Detected};
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        // What is typed into the key field, one value after another: a partial key, and a whole one
+        // that is then erased.
+        for typed in [&["sk-or"][..], &["sk-or-fixture-not-a-key", ""][..]] {
+            let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Experienced, true));
+            app.backends.clear();
+            app.detected = Some(vec![Detected {
+                suggestion: BackendConfig {
+                    name: "OpenRouter".into(),
+                    kind: BackendKind::Openrouter,
+                    model: "fixture/default".into(),
+                    base_url: None,
+                    ssh_host: None,
+                    enabled: true,
+                },
+                reason: "Environment key detected".into(),
+                reason_parts: None,
+                needs_key: false,
+            }]);
+            // The person asked for the list, and it came: seeded, so nothing is requested.
+            let ask = Ask { kind: BackendKind::Openrouter, base_url: None, key: String::new() };
+            let mut choice = model_pick::ModelChoice::default();
+            choice.want(ask.clone());
+            choice.step(0.0, Some(ask));
+            choice.apply(Ok(vec!["fixture/default".into()]));
+            app.card_models.insert("OpenRouter".into(), choice);
+            let mut ready = false;
+            // Frames far shorter than the listing debounce, so a list that typing arms is seen
+            // before it is sent: this test never reaches the network.
+            let mut h = Harness::builder().with_size(egui::vec2(720.0, 900.0)).with_step_dt(0.001).build_ui_state(
+                move |ui, app: &mut CraftApp| {
+                    if !ready {
+                        CraftApp::setup_context(ui.ctx());
+                        ready = true;
+                        return;
+                    }
+                    egui::ScrollArea::vertical().show(ui, |ui| ai(app, ui));
+                },
+                app,
+            );
+            h.run_steps(3);
+            assert!(h.query_by_label("Model").is_some(), "{typed:?}: the list asked for is shown");
+            for key in typed {
+                h.state_mut().key_inputs.insert("OpenRouter".into(), (*key).into());
+                h.run_steps(3);
+            }
+            let choice = &h.state().card_models["OpenRouter"];
+            assert!(!choice.wanted, "{typed:?}: the request is taken back");
+            assert!(!choice.shown(), "{typed:?}: the environment's key is not about to be sent again");
+            // With a key in the field the link would ask with the other one, so it is not there.
+            let empty = typed.last() == Some(&"");
+            assert_eq!(h.query_by_label(CHOOSE_MODEL).is_some(), empty, "{typed:?}: the person can ask again once no key is typed");
             assert!(h.state().jobs.list.is_empty());
         }
     }
