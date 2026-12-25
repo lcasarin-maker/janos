@@ -814,6 +814,11 @@ impl AgentLoop {
             }
         };
         let summary = self.chain.get_mut(self.current).map(|slot| {
+            if !slot.local
+                && let Some(gate) = &self.cfg.spend_gate
+            {
+                gate.mark_sent();
+            }
             let _ = events.send(AgentEvent::Raw { kind: crate::raw::RawKind::Request, call_id: None, text: crate::raw::scrub_request(&req) });
             slot.model.turn(&req, say, &stop)
         });
@@ -954,6 +959,9 @@ impl AgentLoop {
             let r = if let Some(error) = prompt_error {
                 Err(error)
             } else {
+                if !local && let Some(gate) = &self.cfg.spend_gate {
+                    gate.mark_sent();
+                }
                 let _ = events.send(AgentEvent::Raw { kind: crate::raw::RawKind::Request, call_id: None, text: crate::raw::scrub_request(&req) });
                 slot.model.turn(
                     &req,

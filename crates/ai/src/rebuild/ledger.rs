@@ -246,6 +246,8 @@ struct GateState {
     /// The person let this builder turn go on though its AI has no known price; cleared when the
     /// next turn starts.
     unpriced_allowed: bool,
+    /// A request that can be billed left since this was last taken.
+    sent: bool,
 }
 
 impl std::fmt::Debug for SpendGate {
@@ -335,11 +337,19 @@ impl SpendGate {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).unpriced_allowed = true;
     }
 
-    /// A new builder turn: what the person allowed for the last one doesn't carry over.
+    /// A new builder turn: nothing from the last one carries over.
     pub(super) fn new_turn(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.unheld_allowed = false;
-        state.unpriced_allowed = false;
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = GateState::default();
+    }
+
+    /// Note that a request that can be billed is about to leave.
+    pub(crate) fn mark_sent(&self) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).sent = true;
+    }
+
+    /// Whether such a request left since the last call, once.
+    pub(super) fn take_sent(&self) -> bool {
+        std::mem::take(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner).sent)
     }
 
     /// Whether a request was held back and not yet asked about.

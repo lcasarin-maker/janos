@@ -7051,9 +7051,23 @@ fn build_budget_stops_and_asks_on_unknown_cost_or_no_use_key_turn() {
     }
 }
 
+/// Allow the next approval card, from another thread.
+fn allow_next_card(inbox: Inbox) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        for _ in 0..1000 {
+            if let Some(req) = inbox.pending().into_iter().next() {
+                inbox.answer(&req.id, &Answer { allow: Some(true), ..Default::default() }).unwrap();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("expected a card for the held request");
+    })
+}
+
 /// A turn whose request the limit held back reports no use, which isn't spending of unknown cost.
 /// Any other report is, refusal or not: unknown tokens, or a cost that is missing, invalid or only
-/// an estimate.
+/// an estimate, which stays one when the report is read for a coding agent on a key.
 #[test]
 fn a_held_back_request_does_not_hide_a_turn_of_unknown_use() {
     let estimate = AgentEvent::TurnDone {
@@ -7065,31 +7079,24 @@ fn a_held_back_request_does_not_hide_a_turn_of_unknown_use() {
         cost_is_estimate: true,
     };
     let cases = [
-        (turn_report(0, 0, false, Some(0.0)), false),
-        (turn_report(0, 0, true, None), true),
-        (turn_report(0, 0, false, None), true),
-        (turn_report(0, 0, false, Some(f64::NAN)), true),
-        (turn_report(0, 0, false, Some(-1.0)), true),
-        (estimate, true),
+        (turn_report(0, 0, false, Some(0.0)), false, false),
+        (turn_report(0, 0, true, None), false, true),
+        (turn_report(0, 0, false, None), false, true),
+        (turn_report(0, 0, false, Some(f64::NAN)), false, true),
+        (turn_report(0, 0, false, Some(-1.0)), false, true),
+        (turn_report(0, 0, false, Some(-0.0)), false, true),
+        (estimate.clone(), false, true),
+        (estimate, true, true),
     ];
-    let expected = cases.clone().map(|(_, unknown)| unknown);
-    let got = cases.map(|(first, _)| {
+    let expected = cases.clone().map(|(_, _, unknown)| unknown);
+    let got = cases.map(|(first, agent_on_key, _)| {
         let dir = tempfile::tempdir().unwrap();
         let (mut ws, mut worker) = limited_key_worker(dir.path());
+        worker.spend.agent_on_key = agent_on_key;
         worker.engine.session().settings.auto_mode = false;
         let gate = ledger::SpendGate::new(&ws.root);
         worker.gate = Some(gate.clone());
-        let inbox = worker.inbox.clone();
-        let responder = std::thread::spawn(move || {
-            for _ in 0..1000 {
-                if let Some(req) = inbox.pending().into_iter().next() {
-                    inbox.answer(&req.id, &Answer { allow: Some(true), ..Default::default() }).unwrap();
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            panic!("expected a card for the held request");
-        });
+        let responder = allow_next_card(worker.inbox.clone());
         let mut agent = Reports { reports: [first, turn_report(100, 50, false, Some(0.01))].into(), refuses: Some(gate), events: Vec::new() };
         worker.builder_turn(&mut ws, &mut agent, "Build it", true, None, &mut Default::default()).unwrap();
         responder.join().unwrap();
@@ -7097,6 +7104,145 @@ fn a_held_back_request_does_not_hide_a_turn_of_unknown_use() {
         worker.spend.unaccounted
     });
     assert_eq!(got, expected);
+}
+
+/// One server-sent event of an Anthropic reply.
+fn anthropic_event(event: serde_json::Value) -> String {
+    format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap_or_default())
+}
+
+/// A streamed Anthropic reply: `text`, then a call to `tool` when one is named.
+fn anthropic_reply(tokens: (u64, u64), text: &str, tool: Option<&str>) -> (u16, &'static str, String) {
+    let mut events = vec![
+        json!({"type":"message_start","message":{"model":"claude-opus-5-5","usage":{"input_tokens":tokens.0}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}),
+        json!({"type":"content_block_stop","index":0}),
+    ];
+    if let Some(name) = tool {
+        events.push(json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call","name":name,"input":{}}}));
+        events.push(json!({"type":"content_block_stop","index":1}));
+    }
+    let stop = if tool.is_some() { "tool_use" } else { "end_turn" };
+    events.push(json!({"type":"message_delta","delta":{"stop_reason":stop},"usage":{"output_tokens":tokens.1}}));
+    events.push(json!({"type":"message_stop"}));
+    (200, "text/event-stream", events.into_iter().map(anthropic_event).collect())
+}
+
+/// A reply that breaks off with an error after the request was taken, so what it cost isn't known.
+fn anthropic_broken_reply() -> (u16, &'static str, String) {
+    (200, "text/event-stream", anthropic_event(json!({"type":"error","error":{"type":"overloaded_error","message":"busy"}})))
+}
+
+/// A real `ApiConversation` on a key, held to `worker`'s spending limit, with one backend for each
+/// of `servers`: stand-ins that give these replies in order. Also returns what each was sent.
+fn metered_conversation(
+    worker: &mut Worker,
+    ws: &Workspace,
+    servers: Vec<Vec<(u16, &'static str, String)>>,
+    input_per_mtok: f64,
+    context_tokens: u64,
+) -> (crate::agent::ApiConversation, Vec<Arc<Mutex<Vec<crate::tests::Seen>>>>) {
+    let gate = ledger::SpendGate::new(&ws.root);
+    worker.gate = Some(gate.clone());
+    worker.engine.session().settings.auto_mode = false;
+    let (slots, seen): (Vec<_>, Vec<_>) = servers
+        .into_iter()
+        .enumerate()
+        .map(|(index, replies)| {
+            let (url, seen) = crate::tests::mock(replies);
+            let slot = crate::agent::ModelSlot {
+                name: format!("Backend {index}"),
+                model: Box::new(crate::anthropic::Anthropic::new(Some(&url), "test-key".into(), "claude-opus-5-5")),
+                local: false,
+                effort: None,
+                max_turns: 10,
+                context_tokens: 0,
+                tools: Default::default(),
+            };
+            (slot, seen)
+        })
+        .unzip();
+    let price = crate::config::Price { input_per_mtok, output_per_mtok: 1.0, cache_read_per_mtok: None, cache_write_per_mtok: Some(input_per_mtok) };
+    let config =
+        crate::agent::LoopConfig { prices: [("claude-opus-5-5".to_string(), price)].into(), spend_gate: Some(gate), context_tokens, ..Default::default() };
+    let host = Arc::new(crate::agent::EngineHost(worker.engine.clone()));
+    (crate::agent::ApiConversation::start(host, slots, config).unwrap(), seen)
+}
+
+/// A builder turn in which the limit holds a request back and the person allows it. Whether the
+/// run then counts spending of unknown cost.
+fn build_past_a_held_request(worker: &mut Worker, ws: &mut Workspace, agent: &mut dyn Conversation, prompt: &str) -> bool {
+    let responder = allow_next_card(worker.inbox.clone());
+    worker.builder_turn(ws, agent, prompt, true, None, &mut Default::default()).unwrap();
+    responder.join().unwrap();
+    worker.spend.unaccounted
+}
+
+#[test]
+fn a_sent_summary_of_unknown_cost_is_not_hidden_by_the_held_request_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ws, mut worker) = limited_key_worker(dir.path());
+    // Three requests make enough history to summarize; a long next message calls for it.
+    let done = || anthropic_reply((10, 5), "Done.", None);
+    let replies = vec![
+        anthropic_reply((10, 5), "Looking.", Some("list_toolsets")),
+        anthropic_reply((10, 5), "Looking.", Some("list_toolsets")),
+        done(),
+        anthropic_broken_reply(),
+        done(),
+        done(),
+    ];
+    let (mut agent, seen) = metered_conversation(&mut worker, &ws, vec![replies], 1.0, 5_000);
+    worker.builder_turn(&mut ws, &mut agent, "Start", true, None, &mut Default::default()).unwrap();
+    assert!(!worker.spend.unaccounted);
+    assert_eq!(seen[0].lock().unwrap().len(), 3);
+    // Room for the summary request, but not for the next one beside what the summary may have cost.
+    let billed = ProjectUsage::read(&ws.root).known().unwrap().api_billed_usd;
+    ws.set_person(|m| m.build_budget_usd = Some(billed + 0.11)).unwrap();
+
+    let long = format!("Continue. {}", "x".repeat(25_000));
+    assert!(build_past_a_held_request(&mut worker, &mut ws, &mut agent, &long));
+}
+
+#[test]
+fn a_sent_request_of_unknown_cost_is_not_hidden_by_a_held_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ws, mut worker) = limited_key_worker(dir.path());
+    // Room for one request at a time.
+    ws.set_person(|m| m.build_budget_usd = Some(0.1)).unwrap();
+    let servers = vec![vec![anthropic_broken_reply()], vec![anthropic_reply((10, 5), "Done.", None)]];
+    let (mut agent, seen) = metered_conversation(&mut worker, &ws, servers, 1.0, 0);
+
+    assert!(build_past_a_held_request(&mut worker, &mut ws, &mut agent, "Build it"));
+    assert_eq!(seen[0].lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_sent_request_that_reports_no_use_is_not_hidden_by_the_held_request_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ws, mut worker) = limited_key_worker(dir.path());
+    // The first reply is long enough that sending it back costs more than the limit.
+    let replies = vec![anthropic_reply((0, 0), &"word ".repeat(60_000), Some("list_toolsets")), anthropic_reply((10, 5), "Done.", None)];
+    let (mut agent, seen) = metered_conversation(&mut worker, &ws, vec![replies], 100.0, 1_000_000);
+
+    assert!(build_past_a_held_request(&mut worker, &mut ws, &mut agent, "Build it"));
+    assert_eq!(seen[0].lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_turn_held_back_before_sending_anything_is_not_spending_of_unknown_cost() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ws, mut worker) = limited_key_worker(dir.path());
+    let done = || anthropic_reply((10, 5), "Done.", None);
+    let (mut agent, seen) = metered_conversation(&mut worker, &ws, vec![vec![done(), done()]], 1.0, 0);
+    // A turn that sends a request comes first: it mustn't count for the next one.
+    worker.builder_turn(&mut ws, &mut agent, "Start", true, None, &mut Default::default()).unwrap();
+    let billed = ProjectUsage::read(&ws.root).known().unwrap().api_billed_usd;
+    ws.set_person(|m| m.build_budget_usd = Some(billed + 0.01)).unwrap();
+
+    assert!(!build_past_a_held_request(&mut worker, &mut ws, &mut agent, "Continue"));
+    assert_eq!(seen[0].lock().unwrap().len(), 2);
 }
 
 #[test]
