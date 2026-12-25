@@ -21,10 +21,10 @@ pub fn hover_t(ui: &Ui, resp: &Response) -> f32 {
     ui.ctx().animate_bool_with_time(resp.id.with("hover-t"), resp.hovered() || resp.has_focus(), 0.12)
 }
 
-/// The frame every text field uses: a field-coloured box with the edge every control has at
-/// rest, and roomy padding.
+/// The frame every text field uses: a field-coloured box with the 3:1 edge that shows where to
+/// type, and roomy padding.
 pub fn text_field_frame(t: &Tokens) -> Frame {
-    Frame::new().fill(t.field).stroke(Stroke::new(1.0, t.card_border)).corner_radius(t.r()).inner_margin(theme::pad::FIELD)
+    Frame::new().fill(t.field).stroke(Stroke::new(1.0, t.field_border)).corner_radius(t.r()).inner_margin(theme::pad::FIELD)
 }
 
 /// The text-field frame for dense panels (filters, offsets, forms).
@@ -236,9 +236,13 @@ fn menu_item_layout(ui: &mut Ui, selected: bool, text: String, truncate: bool) -
 pub fn action_row(ui: &mut Ui, icon: &str, label: &str, danger: bool) -> Response {
     let t = Tokens::get(ui.ctx());
     let size = ControlSize::Medium;
-    let galley = ui.painter().layout_no_wrap(tr(label), egui::FontId::proportional(size.text()), t.text);
-    let wanted = galley.size().x + size.icon() + theme::space::SM * 3.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(wanted.max(ui.available_width()), size.height()), Sense::click());
+    // A label longer than the row (another language's) goes on to a second line: a wider row would
+    // widen the panel, which then slides under what is beside it (#2943).
+    let width = ui.available_width();
+    let room = (width - size.icon() - theme::space::SM * 3.0).max(0.0);
+    let galley = ui.painter().layout(tr(label), egui::FontId::proportional(size.text()), t.text, room);
+    let height = size.height().max(galley.size().y + theme::space::SM);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     let h = hover_t(ui, &resp);
     let fill = if resp.is_pointer_button_down_on() { t.pressed } else { theme::mix(Color32::TRANSPARENT, t.hover, h) };
     ui.painter().rect_filled(rect, t.radius_sm, fill);
@@ -278,6 +282,21 @@ pub fn disclosure_icon(ui: &mut Ui, openness: f32, resp: &Response) {
 pub fn named(resp: Response, name: &str) -> Response {
     resp.ctx.accesskit_node_builder(resp.id, |b| b.set_label(tr(name)));
     resp
+}
+
+/// Give the resize handle of the panel `panel` (the salt it was shown with, inside `parent`) the
+/// translated `name`; egui gives it none, so it was a nameless stop when tabbing (#2813). egui
+/// keeps the handle under the panel's id (the parent's scope id salted with the panel's) with
+/// `"__resize"`; only a handle that egui drew is named, never one made up here.
+pub fn name_resize_handle(parent: &Ui, panel: &str, name: &str) {
+    let ctx = parent.ctx();
+    let id = parent.scope_id().with_salt(egui::IdSalt::new(panel)).with("__resize");
+    if ctx.read_response(id).is_some() {
+        ctx.accesskit_node_builder(id, |b| {
+            b.set_role(egui::accesskit::Role::Splitter);
+            b.set_label(name);
+        });
+    }
 }
 
 /// A suggestion: a sentence in a hairline box that fills in a field when clicked. Wraps when
@@ -669,13 +688,14 @@ pub fn link_sized(ui: &mut Ui, label: &str, size: f32) -> Response {
 /// [`link`] with its text styled by the caller (an id in the mono font), and not translated.
 pub fn link_text(ui: &mut Ui, text: RichText) -> Response {
     let t = Tokens::get(ui.ctx());
-    let r = ui.add(egui::Label::new(text.color(t.accent_ink)).sense(Sense::click()));
-    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if r.hovered() {
-        let y = r.rect.bottom();
-        ui.painter().hline(r.rect.x_range(), y, Stroke::new(1.0, t.accent_ink));
-    }
-    r
+    // egui's link, so screen readers hear a link with its text as the name, not plain text
+    // (#2813); it underlines itself on hover and on keyboard focus. Not selectable: egui's text
+    // selection gives a selectable link the role of plain text again. Set on this `ui`, not in a
+    // scope, so the link still wraps with the line it closes.
+    let selectable = std::mem::replace(&mut ui.style_mut().interaction.selectable_labels, false);
+    let r = ui.add(egui::Link::new(text.color(t.accent_ink)));
+    ui.style_mut().interaction.selectable_labels = selectable;
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A [`link`] at the size of the caption it sits in.
@@ -1170,6 +1190,115 @@ mod tests {
         assert!(asked, "the window is asked for the clipboard's text");
         assert!(h.ctx.memory(|m| m.has_focus(egui::Id::unique("key"))), "the box has the focus the paste goes to");
         assert!(h.query_by_label("Paste").is_none(), "the menu closes");
+    }
+
+    /// WCAG 1.4.11, on the edge that is painted: a text field, a dropdown and the prompt box keep
+    /// 3:1 against every surface they sit on, at rest, under the pointer and with keyboard focus.
+    #[test]
+    fn a_field_can_be_told_from_its_surface_in_every_state() {
+        use egui_kittest::kittest::Queryable;
+        use theme::ThemeKind;
+        #[derive(Clone, Copy, Debug)]
+        enum State {
+            Rest,
+            Hover,
+            Focus,
+        }
+        const NAMES: [&str; 3] = ["Field", "Choice", "Prompt"];
+        for kind in ThemeKind::ALL {
+            let t = Tokens::for_kind(kind);
+            for surface in [t.canvas, t.card, t.chrome, t.raised] {
+                let mut first = true;
+                let mut h = egui_kittest::Harness::builder().with_size(Vec2::new(400.0, 300.0)).build_ui_state(
+                    |ui, (text, prompt): &mut (String, String)| {
+                        if std::mem::take(&mut first) {
+                            theme::install_fonts(ui.ctx());
+                            egui_extras::install_image_loaders(ui.ctx());
+                            ui.ctx().request_repaint();
+                            return;
+                        }
+                        theme::apply(ui.ctx(), kind);
+                        ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, surface);
+                        let r = ui.add(field(ui, text, ""));
+                        named(r, NAMES[0]);
+                        let r = combo(ui, dropdown("choice"), 120.0, "One", |_| {}).response;
+                        named(r, NAMES[1]);
+                        let prompt_box = crate::prompt_box::PromptBox {
+                            name: NAMES[2],
+                            hint: String::new(),
+                            min_rows: 1,
+                            viewport_height: crate::prompt_box::ViewportHeight::Rows(1),
+                            text_height_limit: None,
+                            attach: None,
+                            previews: &[],
+                            stop_button: None,
+                            stopping: false,
+                            send: false,
+                            recall: false,
+                            history: None,
+                            font_size: theme::BODY,
+                        };
+                        crate::prompt_box::show(ui, prompt, &[], prompt_box);
+                        text_focus_ring(ui.ctx());
+                    },
+                    Default::default(),
+                );
+                h.run();
+                for name in NAMES {
+                    for state in [State::Rest, State::Hover, State::Focus] {
+                        h.hover_at(egui::pos2(399.0, 299.0));
+                        h.ctx.memory_mut(|m| m.stop_text_input());
+                        match state {
+                            State::Rest => {}
+                            State::Hover => h.get_by_label(name).hover(),
+                            State::Focus => h.get_by_label(name).focus(),
+                        }
+                        h.run();
+                        let at = h.get_by_label(name).rect();
+                        let edge = painted_edge(&h.output().shapes, at).unwrap_or_else(|| panic!("{name} has no edge"));
+                        let ratio = theme::contrast(edge, surface);
+                        assert!(ratio >= 3.0, "{kind:?} {name} {state:?} on {surface:?}: {edge:?} is {ratio:.2}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The colour of the edge that belongs to the control at `at`: the smallest opaque one around it,
+    /// so not the frame of something the control sits in, whichever was painted last. Of edges on the
+    /// same box, such as a field's own and its focus ring, the last covers the others.
+    fn painted_edge(shapes: &[egui::epaint::ClippedShape], at: egui::Rect) -> Option<Color32> {
+        fn edges(shape: &egui::Shape, at: egui::Rect, out: &mut Vec<(f32, Color32)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| edges(s, at, out)),
+                egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.stroke.color.is_opaque() && r.rect.expand(1.0).contains_rect(at) => {
+                    out.push((r.rect.width() + r.rect.height(), r.stroke.color))
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|s| edges(&s.shape, at, &mut out));
+        let smallest = out.iter().map(|(size, _)| *size).fold(f32::INFINITY, f32::min);
+        // A stroke drawn inside a box and one drawn on its line are a point apart on each side.
+        out.iter().rev().find(|(size, _)| *size <= smallest + 4.0).map(|(_, color)| *color)
+    }
+
+    /// A frame around a control is not taken for the control's own edge, painted before or after it.
+    #[test]
+    fn a_controls_edge_is_its_own_not_the_frame_around_it() {
+        use egui::{Rect, Shape, StrokeKind, pos2};
+        let at = Rect::from_min_max(pos2(20.0, 20.0), pos2(80.0, 40.0));
+        let edge = |by: f32, color| egui::epaint::ClippedShape {
+            clip_rect: Rect::EVERYTHING,
+            shape: Shape::Vec(vec![Shape::rect_stroke(at.expand(by), 0.0, Stroke::new(1.0, color), StrokeKind::Inside)]),
+            transform_after_tessellation: Default::default(),
+        };
+        let (frame, own, ring) = (edge(10.0, Color32::RED), edge(0.0, Color32::GREEN), edge(0.0, Color32::BLUE));
+        assert_eq!(painted_edge(&[frame.clone(), own.clone()], at), Some(Color32::GREEN));
+        assert_eq!(painted_edge(&[own.clone(), frame.clone()], at), Some(Color32::GREEN));
+        assert_eq!(painted_edge(&[own, ring, frame], at), Some(Color32::BLUE), "the focus ring covers the edge");
+        assert_eq!(painted_edge(&[edge(-5.0, Color32::GREEN)], at), None, "a mark inside the control is not its edge");
     }
 
     /// #2488: the right press moves the cursor, so the menu keeps the selection made before it;

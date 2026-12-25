@@ -7,7 +7,7 @@ name = "Rust"
 found_by = ["Cargo.toml"]
 sources = ["src/*.rs"]
 build = ["cargo", "build", "--quiet"]
-test = ["cargo", "test", "--quiet"]
+test = ["cargo", "test", "--quiet", "--no-fail-fast"]
 # Every binary prints "test result: ok. N passed; M failed; K ignored"; ignored didn't run.
 count_lines = ["test result:"]
 count_words = ["passed", "failed"]
@@ -29,8 +29,9 @@ sources = ["*.py"]
 standalone_entrypoints = true
 python_console_script = true
 build = ["python3", "-m", "compileall", "-q", "-f", "-x", '[\\/](\.?venv|node_modules|\.git)[\\/]', "."]
-test = ["python3", "-m", "pytest", "-q", "-rpxX", "-p", "no:cacheprovider"]
-# `-rpxX` prints one "PASSED/XFAIL/XPASS <id>" line per test that ran; skipped tests, and a suite that only skips (exit 0), ran none.
+test = ["python3", "-m", "pytest", "-q", "-rfEpxX", "-p", "no:cacheprovider", "--maxfail=0"]
+# `pxX` prints one "PASSED/XFAIL/XPASS <id>" line per test that ran; skipped tests, and a suite that only skips (exit 0), ran none.
+# `fE` keeps the "FAILED <id>" and "ERROR <id>" lines that name what failed, which `-r` would otherwise drop.
 count_lines = ["PASSED ", "XFAIL ", "XPASS "]
 # `xfail(run=False)` is reported as "XFAIL <id> - [NOTRUN] <reason>" and never ran its test. A test
 # id or a written reason can hold " - " too, so any line with the marker is left out: it can't be

@@ -269,14 +269,8 @@ fn limits(app: &mut CraftApp, ui: &mut Ui) {
                     changed |= crate::settings_ui::number(ui, &mut b.command_limit_minutes, craft_anything_engine::settings::COMMAND_LIMIT_MINUTES, "", &minutes);
                 },
             );
-            if let Some(name) = builder.as_ref().filter(|c| !craft_anything_ai::cli_agents::grants::shell_limit(c).by_us()).map(|c| &c.name) {
-                limit_note(
-                    ui,
-                    crate::i18n::trf(
-                        "Craft Anything doesn't run {builder}'s commands or set their time limit, so this limit doesn't reach them. A command that runs long is named in the build's feed.",
-                        &[("builder", name)],
-                    ),
-                );
+            if let Some(note) = builder.as_ref().and_then(crate::project::command_limit_note) {
+                limit_note(ui, note);
             }
             let billing = builder.as_ref().map(craft_anything_ai::billing_of);
             match builder.as_ref() {
@@ -372,7 +366,8 @@ fn brain_card(app: &mut CraftApp, ui: &mut Ui, d: &Detected) {
                 app.choose_backend(Some(name.clone()));
             }
         } else if !d.needs_key && widgets::primary(&mut row, "Use this").clicked() {
-            app.add_backend(d.suggestion.clone(), None);
+            let config = crate::settings_ui::card_config(app, d);
+            app.add_backend(config, None);
         }
 
         let left = row.available_rect_before_wrap();
@@ -385,8 +380,9 @@ fn brain_card(app: &mut CraftApp, ui: &mut Ui, d: &Detected) {
         #[cfg(test)]
         lead.ctx().data_mut(|data| data.insert_temp(provider_icon_rect_id(&name), icon));
         lead.vertical(|ui| {
+            let reason = crate::detect_tabs::reason_words(d);
             ui.add(egui::Label::new(theme::heading(&name, theme::CARD)).truncate());
-            ui.add(egui::Label::new(RichText::new(&d.reason).color(t.text_dim).size(theme::SMALL)).truncate()).on_hover_text(d.reason.as_str());
+            ui.add(egui::Label::new(RichText::new(&reason).color(t.text_dim).size(theme::SMALL)).truncate()).on_hover_text(reason);
         });
         // Hosted API providers accept a pasted key even when the environment already has one, so a
         // different key can be stored without editing environment variables (#1358).
@@ -526,6 +522,7 @@ mod tests {
             },
             reason: reason.clone(),
             needs_key: false,
+            reason_parts: None,
         };
         let mut app = crate::demo::app(crate::demo::engine(Mode::Beginner, true));
         app.state.first_run = step;
@@ -665,6 +662,7 @@ mod tests {
             suggestion: BackendConfig { name: name.to_owned(), kind, model: "fixture-model".to_owned(), base_url: None, ssh_host: None, enabled: true },
             reason: synthetic_reason(),
             needs_key,
+            reason_parts: None,
         };
         for (size, scale) in [(egui::vec2(2048.0, 1300.0), 1.0), (egui::vec2(520.0, 720.0), 1.5)] {
             let mut h = guide(FirstRunStep::Brain, size, scale);
