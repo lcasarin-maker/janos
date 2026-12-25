@@ -712,6 +712,18 @@ fn model_context_distinguishes_a_busy_session_from_no_project() {
     assert!(h.model_context("missing").is_err());
 }
 
+/// A backend with no catalogue starts nothing, so its empty list doesn't depend on a sandbox.
+#[test]
+fn an_agent_without_a_catalogue_lists_no_models_without_a_sandbox() {
+    let (h, dir) = hub();
+    let backend =
+        BackendConfig { name: "Claude".into(), kind: BackendKind::AgentCli, model: "claude-code".into(), base_url: None, ssh_host: None, enabled: true };
+    h.add_backend(backend, None).unwrap();
+    h.engine.session().shield = craft_anything_engine::ShieldMode::With(dir.path().join("no-bwrap"));
+    let context = h.model_context("Claude").unwrap();
+    assert!(h.agent_models(&context).unwrap().is_empty());
+}
+
 #[test]
 fn a_failed_save_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();

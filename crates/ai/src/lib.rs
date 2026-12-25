@@ -1278,10 +1278,15 @@ impl AiHub {
 
     /// Model metadata from an agent's own instance; no API-provider catalogue is substituted.
     pub fn agent_models(&self, context: &ModelContext) -> Result<Vec<AgentModel>, ToolError> {
+        let e = &context.backend;
+        let adapter = cli_agents::adapter_for(&e.config.model);
+        // With no catalogue nothing is started, so no shield is needed to say there are none.
+        if !adapter.has_model_catalog() {
+            return Ok(Vec::new());
+        }
         let writable: Vec<&Path> = context.directory.iter().map(PathBuf::as_path).collect();
         let _shield_scope = craft_anything_platform::ShieldScope::enter(self.builder_shield(&writable)?);
-        let e = &context.backend;
-        cli_agents::adapter_for(&e.config.model).model_catalog(&e.config, &e.options, context.directory.as_deref(), &Stop::default())
+        adapter.model_catalog(&e.config, &e.options, context.directory.as_deref(), &Stop::default())
     }
 
     /// Set an agent's model and thinking together. None uses OpenCode's default.
@@ -1293,6 +1298,8 @@ impl AiHub {
 
     /// Commit a picker selection only if its captured settings and project are still current.
     pub fn set_agent_selection(&self, context: &ModelContext, model: Option<&str>, thinking: Option<Effort>) -> Result<bool, ToolError> {
+        // Refused before the shield: a machine without a sandbox still says what is wrong.
+        cli_agents::models::require_catalog(&context.backend)?;
         let options = {
             let writable: Vec<&Path> = context.directory.iter().map(PathBuf::as_path).collect();
             let _shield_scope = craft_anything_platform::ShieldScope::enter(self.builder_shield(&writable)?);
