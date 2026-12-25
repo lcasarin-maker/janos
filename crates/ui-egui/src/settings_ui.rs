@@ -1463,9 +1463,7 @@ pub(crate) fn card_config(app: &CraftApp, d: &Detected) -> BackendConfig {
 /// that adds the AI with the one chosen. First run and Settings share it.
 ///
 /// A card that is ready because its key is in the environment lists its models when asked to:
-/// showing the card alone sends that key nowhere. The exception is
-/// [`uses_environment_picker`](crate::detect_tabs::uses_environment_picker): its list is asked for
-/// at once, and a model from it is added without a typed key.
+/// showing the card alone sends that key nowhere.
 pub(crate) fn key_controls(app: &mut CraftApp, ui: &mut Ui, d: &Detected, card: KeyCard) {
     let name = d.suggestion.name.clone();
     let key = {
@@ -1484,7 +1482,7 @@ pub(crate) fn key_controls(app: &mut CraftApp, ui: &mut Ui, d: &Detected, card: 
         Some(ask_with(key.clone()))
     } else {
         // No key given: the listing takes the one in the environment.
-        (!d.needs_key && (environment_key || model_pick::choice_mut(app, &slot).wanted)).then(|| ask_with(String::new()))
+        (!d.needs_key && model_pick::choice_mut(app, &slot).wanted).then(|| ask_with(String::new()))
     };
     let listing = ask.is_some();
     model_pick::drive(app, ui, &slot, ask, &d.suggestion.model, model_pick::Start::Chat);
@@ -1507,7 +1505,7 @@ pub(crate) fn key_controls(app: &mut CraftApp, ui: &mut Ui, d: &Detected, card: 
         (false, true) => None,
     };
     let narrow = beside.is_some_and(|w| ui.available_width() < button_width + gap + w);
-    let can_connect = if environment {
+    let can_connect = if environment_key {
         let choice = model_pick::choice_mut(app, &slot);
         listing && !choice.loading() && !choice.chosen().is_empty()
     } else {
@@ -3463,6 +3461,8 @@ mod model_options_tests {
         // Seed the answer for this request without making a listing request or reading a key.
         let ask = Ask { kind: d.suggestion.kind, base_url: None, key: String::new() };
         let mut choice = model_pick::ModelChoice::default();
+        // The person asked for the list.
+        choice.want(ask.clone());
         choice.step(0.0, Some(ask.clone()));
         choice.step(1.0, Some(ask));
         choice.apply(Ok(vec!["fixture/default".into(), "fixture/selected".into()]));
@@ -3501,6 +3501,52 @@ mod model_options_tests {
         let saved = h.state().hub.backends().into_iter().find(|b| b.name == "OpenRouter").expect("backend saved");
         assert_eq!(saved.model, "fixture/selected");
         assert!(!h.state().hub.saved_backend_key("OpenRouter").unwrap());
+    }
+
+    #[test]
+    fn showing_an_openrouter_environment_card_asks_for_no_list() {
+        use craft_anything_ai::{BackendConfig, BackendKind, Detected};
+
+        for first_run in [false, true] {
+            let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+            app.backends.clear();
+            app.state.first_run = crate::state::FirstRunStep::Brain;
+            app.detected = Some(vec![Detected {
+                suggestion: BackendConfig {
+                    name: "OpenRouter".into(),
+                    kind: BackendKind::Openrouter,
+                    model: "fixture/default".into(),
+                    base_url: None,
+                    ssh_host: None,
+                    enabled: true,
+                },
+                reason: "Environment key detected".into(),
+                reason_parts: None,
+                needs_key: false,
+            }]);
+            let mut ready = false;
+            // Frames far shorter than the listing debounce: a list that showing the card arms is
+            // seen here before it is sent, so this test never reaches the network.
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(820.0, 900.0)).with_step_dt(0.001).build_ui_state(
+                move |ui, app: &mut CraftApp| {
+                    if !ready {
+                        CraftApp::setup_context(ui.ctx());
+                        ready = true;
+                        return;
+                    }
+                    if first_run {
+                        crate::first_run::show(app, ui);
+                    } else {
+                        egui::ScrollArea::vertical().show(ui, |ui| ai(app, ui));
+                    }
+                },
+                app,
+            );
+            h.run_steps(3);
+            let choice = &h.state().card_models["OpenRouter"];
+            assert!(!choice.wanted && !choice.shown(), "showing the card sends the key nowhere");
+            assert!(h.state().jobs.list.is_empty());
+        }
     }
 
     /// #1358: an API provider detected from an environment variable still offers a labelled key
