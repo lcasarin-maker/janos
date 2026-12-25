@@ -100,8 +100,9 @@ pub struct AskContext<'a> {
 }
 
 /// Answer `question` about `ws` (see the module docs) with the AI named `backend`, else the
-/// project's builder, with what `from_session` holds. Blocks until it's answered, `cancel` is set, or [`WAIT`] passes: call it off
-/// the UI thread.
+/// project's builder. The caller takes the settings, log folder and shield from its session and
+/// passes them in `from_session`. Blocks until it's answered, `cancel` is set, or [`WAIT`] passes:
+/// call it off the UI thread.
 pub fn ask(
     hub: &AiHub,
     from_session: AskContext<'_>,
