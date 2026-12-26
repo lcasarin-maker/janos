@@ -891,6 +891,94 @@ fn utc_iso(secs: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, (rest % 3600) / 60, rest % 60)
 }
 
+/// Classification of an HTTP probe response based on status, content type, and body prefix.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeClass {
+    RealJson,
+    CatchAllHtml,
+    Other,
+}
+
+/// Classify an HTTP probe response as real JSON, catch-all HTML, or other.
+pub fn classify_http_probe(status: u16, content_type: &str, body: &str) -> ProbeClass {
+    if !(200..=299).contains(&status) {
+        return ProbeClass::Other;
+    }
+    let trimmed = body.trim();
+    if contains_ascii_ci(content_type, "json") && (trimmed.starts_with('{') || trimmed.starts_with('[')) {
+        return ProbeClass::RealJson;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if contains_ascii_ci(content_type, "html") || lower.starts_with("<!doctype") || lower.starts_with("<html") {
+        return ProbeClass::CatchAllHtml;
+    }
+    ProbeClass::Other
+}
+
+/// One grouped row in an HTTP capture summary, keyed by normalized route template and probe class.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct HttpCaptureSummaryRow {
+    pub route: String,
+    pub class: ProbeClass,
+    pub count: usize,
+}
+
+/// Summarize pipe-delimited `path|status|content_type|body` capture lines by normalized route and probe class.
+pub fn summarize_http_capture(raw: &str) -> Vec<HttpCaptureSummaryRow> {
+    let mut counts: BTreeMap<(String, ProbeClass), usize> = BTreeMap::new();
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(4, '|');
+        let (Some(path), Some(status_str), Some(content_type), Some(body)) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let Ok(status) = status_str.trim().parse::<u16>() else {
+            continue;
+        };
+        let route = path_template(path.trim());
+        let class = classify_http_probe(status, content_type.trim(), body);
+        *counts.entry((route, class)).or_insert(0) += 1;
+    }
+    counts.into_iter().map(|((route, class), count)| HttpCaptureSummaryRow { route, class, count }).collect()
+}
+
+/// Stable-sort non-empty `<ts>|...` socket event lines ascending by `u64` timestamp (unparseable last).
+pub fn order_socket_events(log: &str) -> Vec<String> {
+    let mut lines: Vec<String> = log.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+    lines.sort_by_key(|line| line.split_once('|').and_then(|(ts, _)| ts.trim().parse::<u64>().ok()).unwrap_or(u64::MAX));
+    lines
+}
+
+/// Filter non-empty trimmed URL lines using comma-separated `include=<substr>` and `exclude=<substr>` rules.
+pub fn filter_capture_urls(rules: &str, urls: &str) -> Vec<String> {
+    let mut includes = Vec::new();
+    let mut excludes = Vec::new();
+    for rule in rules.split(',').map(str::trim).filter(|r| !r.is_empty()) {
+        if let Some(pat) = rule.strip_prefix("include=") {
+            let pat = pat.trim();
+            if !pat.is_empty() {
+                includes.push(pat);
+            }
+        } else if let Some(pat) = rule.strip_prefix("exclude=") {
+            let pat = pat.trim();
+            if !pat.is_empty() {
+                excludes.push(pat);
+            }
+        }
+    }
+    urls.lines()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .filter(|url| includes.is_empty() || includes.iter().any(|pat| url.contains(pat)))
+        .filter(|url| !excludes.iter().any(|pat| url.contains(pat)))
+        .map(str::to_owned)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1138,5 +1226,46 @@ mod tests {
         assert_eq!(utc_iso(0), "1970-01-01T00:00:00Z");
         assert_eq!(utc_iso(86_399), "1970-01-01T23:59:59Z");
         assert_eq!(utc_iso(951_782_400), "2000-02-29T00:00:00Z");
+    }
+
+    #[test]
+    fn probe_classification_distinguishes_json_from_catchall_html() {
+        assert_eq!(classify_http_probe(200, "Application/JSON; charset=utf-8", "  {\"ok\":true}"), ProbeClass::RealJson);
+        assert_eq!(classify_http_probe(201, "application/json", "[1,2]"), ProbeClass::RealJson);
+        assert_eq!(classify_http_probe(200, "application/json", "<!doctype html><html></html>"), ProbeClass::CatchAllHtml);
+        assert_eq!(classify_http_probe(200, "text/html", "hello"), ProbeClass::CatchAllHtml);
+        assert_eq!(classify_http_probe(200, "text/plain", "  <HTML><body>hi</body></html>"), ProbeClass::CatchAllHtml);
+        assert_eq!(classify_http_probe(404, "application/json", "{\"err\":1}"), ProbeClass::Other);
+        assert_eq!(classify_http_probe(200, "text/plain", "plain text"), ProbeClass::Other);
+    }
+
+    #[test]
+    fn http_capture_summary_groups_by_normalized_route_and_class() {
+        let raw = "\n/v1/users/42|200|application/json|{\"id\":42}\n/v1/users/99|200|application/json|{\"id\":99}\n/v1/users/42|200|text/html|<!DOCTYPE html>\n/v1/items|500|application/json|{\"err\":true}\n";
+        let rows = summarize_http_capture(raw);
+        assert_eq!(
+            rows,
+            vec![
+                HttpCaptureSummaryRow { route: "/v1/items".to_string(), class: ProbeClass::Other, count: 1 },
+                HttpCaptureSummaryRow { route: "/v1/users/{n}".to_string(), class: ProbeClass::RealJson, count: 2 },
+                HttpCaptureSummaryRow { route: "/v1/users/{n}".to_string(), class: ProbeClass::CatchAllHtml, count: 1 },
+            ]
+        );
+    }
+
+    #[test]
+    fn socket_events_sort_stably_by_timestamp_with_unparseable_last() {
+        let log = "\n  20|msg-a\n  bad|first-bad\n  10|msg-early\n  20|msg-b\n  nope|second-bad\n";
+        assert_eq!(order_socket_events(log), vec!["10|msg-early", "20|msg-a", "20|msg-b", "bad|first-bad", "nope|second-bad"]);
+    }
+
+    #[test]
+    fn capture_url_filter_applies_include_and_exclude_rules() {
+        let urls = "\nhttps://api.example.test/v1/users\nhttps://api.example.test/v1/users/avatar.png\nhttps://cdn.example.test/app.js\n";
+        assert_eq!(filter_capture_urls("include=/v1/, exclude=.png", urls), vec!["https://api.example.test/v1/users"]);
+        assert_eq!(
+            filter_capture_urls("exclude=cdn.example.test", urls),
+            vec!["https://api.example.test/v1/users", "https://api.example.test/v1/users/avatar.png",]
+        );
     }
 }
