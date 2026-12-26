@@ -90,6 +90,7 @@ pub const TOOLS: &[&str] = &[
     "build_file_edit",
     "build_checklist",
     "build_command_run",
+    "build_clean_room_sweep",
     // Settings, engines, plugins and this computer's setup.
     "settings_show",
     "settings_set",

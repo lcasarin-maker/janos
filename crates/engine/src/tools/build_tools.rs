@@ -110,6 +110,15 @@ pub fn specs() -> Vec<ToolSpec> {
             schema_of::<CommandParams>,
             build_command_run,
         ),
+        spec(
+            "build_clean_room_sweep",
+            "Sweep project for clean-room leaks",
+            "Scan the built project's files, filenames and folder names for leftover brand names, domains or hex colors. Skips build output, dependencies, lockfiles and binary or non-UTF-8 files.",
+            "Checks that the built project has no leftover names, domains or colors.",
+            Effects::READ_ONLY,
+            schema_of::<CleanRoomSweepParams>,
+            build_clean_room_sweep,
+        ),
     ]
 }
 
@@ -206,6 +215,29 @@ fn build_checklist(_ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Tool
     let done = p.todos.iter().filter(|t| t.status == "completed").count();
     Ok(ToolOutput::Value(json!({"steps": p.todos.len(), "done": done})))
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CleanRoomSweepParams {
+    /// A folder relative to the project (default: the app folder; for a project edited in
+    /// place, the project folder itself).
+    #[serde(default)]
+    pub folder: Option<String>,
+    /// Brand or product names to check for (split on whitespace, hyphens and underscores so
+    /// `"Acme Studio"` also catches `"AcmeStudio"`, `"acme_studio"` and `"acme-studio"`).
+    #[serde(default)]
+    pub names: Vec<String>,
+    /// Domain names to check for (case-insensitive).
+    #[serde(default)]
+    pub domains: Vec<String>,
+    /// Hex colors (3- or 6-digit, with or without `#`) to check for.
+    #[serde(default)]
+    pub colors: Vec<String>,
+}
+
+const MAX_SWEEP_HITS: usize = 100;
+const SWEEP_SKIP_DIRS: [&str; 5] = [".git", "target", "node_modules", "dist", "build"];
+const SWEEP_SKIP_FILES: [&str; 4] = ["Cargo.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"];
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -600,6 +632,229 @@ fn build_command_run(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Too
         );
     }
     Ok(ToolOutput::Value(v))
+}
+
+struct SweepNeedle {
+    kind: &'static str,
+    needle: String,
+    variants: Vec<String>,
+    is_color: bool,
+}
+
+fn build_sweep_needles(p: &CleanRoomSweepParams) -> Result<Vec<SweepNeedle>, ToolError> {
+    let mut needles = Vec::new();
+    for raw in &p.names {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let tokens: Vec<String> = trimmed.split(|c: char| c.is_whitespace() || c == '-' || c == '_').filter(|t| !t.is_empty()).map(str::to_lowercase).collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        let mut variants = Vec::new();
+        for candidate in [tokens.join(""), tokens.join(" "), tokens.join("-"), tokens.join("_"), trimmed.to_lowercase()] {
+            if !variants.contains(&candidate) {
+                variants.push(candidate);
+            }
+        }
+        needles.push(SweepNeedle { kind: "name", needle: trimmed.to_string(), variants, is_color: false });
+    }
+    for raw in &p.domains {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+        let norm = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")).unwrap_or(&lower).trim_end_matches('/');
+        if norm.is_empty() {
+            continue;
+        }
+        needles.push(SweepNeedle { kind: "domain", needle: trimmed.to_string(), variants: vec![norm.to_string()], is_color: false });
+    }
+    for raw in &p.colors {
+        let trimmed = raw.trim();
+        let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+        if !(hex.len() == 3 || hex.len() == 6) || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(ToolError::invalid(format!("Invalid hex color {raw:?}: expected 3 or 6 hex digits.")));
+        }
+        let lower = hex.to_ascii_lowercase();
+        let mut variants = Vec::new();
+        if lower.len() == 3 {
+            let expanded: String = lower.chars().flat_map(|c| [c, c]).collect();
+            variants.push(format!("#{lower}"));
+            variants.push(format!("#{expanded}"));
+        } else {
+            variants.push(format!("#{lower}"));
+            let b = lower.as_bytes();
+            if b[0] == b[1] && b[2] == b[3] && b[4] == b[5] {
+                variants.push(format!("#{}{}{}", b[0] as char, b[2] as char, b[4] as char));
+            }
+        }
+        needles.push(SweepNeedle { kind: "color", needle: format!("#{lower}"), variants, is_color: true });
+    }
+    Ok(needles)
+}
+
+fn find_sweep_variant(haystack_lower: &str, needle: &SweepNeedle) -> Option<usize> {
+    for variant in &needle.variants {
+        let mut search_from = 0;
+        while let Some(rel) = haystack_lower[search_from..].find(variant.as_str()) {
+            let start = search_from + rel;
+            let end = start + variant.len();
+            if needle.is_color && variant.len() == 4 && haystack_lower[end..].chars().next().is_some_and(|c| c.is_ascii_hexdigit()) {
+                search_from = end;
+                continue;
+            }
+            return Some(start);
+        }
+    }
+    None
+}
+
+fn sweep_root(ctx: &Ctx<'_>, folder: Option<&str>) -> Result<(Option<Workspace>, PathBuf, PathBuf), ToolError> {
+    if inbox(ctx).as_ref().and_then(workspace_of).is_none()
+        && let Some(proj_root) = ctx.session.project_root()
+    {
+        let root = match folder {
+            Some(rel) => {
+                resolve(&proj_root, rel).filter(|p| really_inside(&proj_root, p)).ok_or_else(|| ToolError::invalid(format!("{rel} is outside the project.")))?
+            }
+            None => proj_root.clone(),
+        };
+        if !root.is_dir() {
+            return Err(ToolError::invalid("Target folder does not exist or is not a directory."));
+        }
+        return Ok((None, root, proj_root));
+    }
+    let ws = workspace(ctx)?;
+    let default = if ws.manifest.app_in_root || !ws.app_dir().is_dir() { "." } else { "app" };
+    let root = in_project_or_app(&ws, folder.unwrap_or(default), false)?;
+    if !root.is_dir() {
+        return Err(ToolError::invalid(format!("{} is not a folder.", shown(&ws, &root))));
+    }
+    let base = ws.root.clone();
+    Ok((Some(ws), root, base))
+}
+
+fn build_clean_room_sweep(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
+    let p: CleanRoomSweepParams = parse_params(params)?;
+    let (ws, root, base) = sweep_root(ctx, p.folder.as_deref())?;
+    let needles = build_sweep_needles(&p)?;
+    if needles.is_empty() {
+        return Ok(ToolOutput::Value(json!({
+            "clean": true,
+            "hit_count": 0,
+            "hits": [],
+            "truncated": false,
+        })));
+    }
+    let sweeping_own = ws.as_ref().is_some_and(|w| w.is_own_record(&root));
+    let show_path = |path: &Path| -> String {
+        if let Some(w) = &ws {
+            shown(w, path)
+        } else {
+            let rel = path.strip_prefix(&base).unwrap_or(path);
+            if rel.as_os_str().is_empty() { ".".to_string() } else { rel.to_string_lossy().replace('\\', "/") }
+        }
+    };
+    let mut hits = Vec::new();
+    let mut truncated = false;
+    let mut stack = vec![root];
+    'walk: while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut items: Vec<_> = entries.flatten().collect();
+        items.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+        for e in items {
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = e.path();
+            if !sweeping_own && ws.as_ref().is_some_and(|w| w.is_own_record(&path)) {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            if ft.is_dir() {
+                if SWEEP_SKIP_DIRS.contains(&name.as_str()) {
+                    continue;
+                }
+                let name_lower = name.to_lowercase();
+                for needle in &needles {
+                    if find_sweep_variant(&name_lower, needle).is_some() {
+                        hits.push(json!({
+                            "kind": needle.kind,
+                            "needle": needle.needle,
+                            "path": show_path(&path),
+                            "line": Value::Null,
+                            "excerpt": name,
+                        }));
+                        if hits.len() >= MAX_SWEEP_HITS {
+                            truncated = true;
+                            break 'walk;
+                        }
+                    }
+                }
+                stack.push(path);
+                continue;
+            }
+            if SWEEP_SKIP_FILES.contains(&name.as_str()) {
+                continue;
+            }
+            let name_lower = name.to_lowercase();
+            for needle in &needles {
+                if find_sweep_variant(&name_lower, needle).is_some() {
+                    hits.push(json!({
+                        "kind": needle.kind,
+                        "needle": needle.needle,
+                        "path": show_path(&path),
+                        "line": Value::Null,
+                        "excerpt": name,
+                    }));
+                    if hits.len() >= MAX_SWEEP_HITS {
+                        truncated = true;
+                        break 'walk;
+                    }
+                }
+            }
+            let Ok(bytes) = craft_anything_platform::fs::read_file_capped(&path, MAX_READ_FILE) else { continue };
+            if bytes.iter().take(8000).any(|b| *b == 0) {
+                continue;
+            }
+            let Ok(text) = std::str::from_utf8(&bytes) else { continue };
+            for (idx, line) in text.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let lower = trimmed.to_lowercase();
+                for needle in &needles {
+                    if let Some(at) = find_sweep_variant(&lower, needle) {
+                        let clamped = at.min(trimmed.len());
+                        let start = trimmed.floor_char_boundary(clamped.saturating_sub(MATCH_LINE / 2));
+                        let excerpt = trimmed.get(start..trimmed.floor_char_boundary(start + MATCH_LINE)).unwrap_or(trimmed);
+                        hits.push(json!({
+                            "kind": needle.kind,
+                            "needle": needle.needle,
+                            "path": show_path(&path),
+                            "line": idx + 1,
+                            "excerpt": excerpt,
+                        }));
+                        if hits.len() >= MAX_SWEEP_HITS {
+                            truncated = true;
+                            break 'walk;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(ToolOutput::Value(json!({
+        "clean": hits.is_empty(),
+        "hit_count": hits.len(),
+        "hits": hits,
+        "truncated": truncated,
+    })))
 }
 
 /// How long a build command may run: what it asked for, held to the person's ceiling, else the
@@ -1118,5 +1373,71 @@ mod tests {
         assert_eq!(written["written"], "app/page.tsx");
         assert_eq!(std::fs::read_to_string(ws.app_dir().join("app/page.tsx")).unwrap(), "nested");
         assert_eq!(std::fs::read_to_string(ws.app_dir().join("page.tsx")).unwrap(), "top");
+    }
+
+    #[test]
+    fn clean_room_sweep_catches_names_domains_colors_and_skips_noise() {
+        let (_d, ws, e) = building();
+        e.session().settings.deep_mode = false;
+        // Clean project first.
+        call(&e, "build_file_write", json!({"path": "app/src/main.rs", "content": "fn main() {}\n"})).unwrap();
+        let clean = call(&e, "build_clean_room_sweep", json!({"names": ["Acme Studio"], "domains": ["acme.com"], "colors": ["#f0a"]})).unwrap();
+        assert_eq!((clean["clean"].as_bool(), clean["hit_count"].as_u64()), (Some(true), Some(0)));
+
+        // Add leaks in content, filename, and dirname.
+        call(
+            &e,
+            "build_file_write",
+            json!({
+                "path": "app/src/theme.css",
+                "content": "/* AcmeStudio */\n.a { color: #FF00AA; }\n.b { color: #f0a; }\n.ok { color: #f0a123; }\n"
+            }),
+        )
+        .unwrap();
+        call(&e, "build_file_write", json!({"path": "app/acme-studio/Acme_Studio.ts", "content": "export const url = 'https://ACME.COM/api';\n"})).unwrap();
+
+        // Add skipped dirs, lockfiles, binary and non-UTF-8 files containing the same needles.
+        for skipped_dir in [".git", "target", "node_modules", "dist", "build"] {
+            let p = ws.app_dir().join(skipped_dir);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join("leak.txt"), "Acme Studio https://acme.com #ff00aa\n").unwrap();
+        }
+        for lock in ["Cargo.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"] {
+            std::fs::write(ws.app_dir().join(lock), "Acme Studio https://acme.com #ff00aa\n").unwrap();
+        }
+        std::fs::write(ws.app_dir().join("bin.dat"), b"Acme Studio\0binary").unwrap();
+        std::fs::write(ws.app_dir().join("latin1.txt"), b"Acme Studio \xff\xfe").unwrap();
+
+        let dirty = call(&e, "build_clean_room_sweep", json!({"names": ["Acme Studio"], "domains": ["acme.com"], "colors": ["f0a"]})).unwrap();
+        assert_eq!(dirty["clean"], false);
+        let hits = dirty["hits"].as_array().unwrap();
+        assert!(hits.iter().any(|h| h["kind"] == "name" && h["path"] == "app/acme-studio" && h["line"].is_null()), "{dirty}");
+        assert!(hits.iter().any(|h| h["kind"] == "name" && h["path"] == "app/acme-studio/Acme_Studio.ts" && h["line"].is_null()), "{dirty}");
+        assert!(hits.iter().any(|h| h["kind"] == "domain" && h["path"] == "app/acme-studio/Acme_Studio.ts" && h["line"] == 1), "{dirty}");
+        assert!(hits.iter().any(|h| h["kind"] == "name" && h["path"] == "app/src/theme.css" && h["line"] == 1), "{dirty}");
+        assert!(hits.iter().any(|h| h["kind"] == "color" && h["path"] == "app/src/theme.css" && h["line"] == 2), "{dirty}");
+        assert!(hits.iter().any(|h| h["kind"] == "color" && h["path"] == "app/src/theme.css" && h["line"] == 3), "{dirty}");
+        // `#f0a123` is a 6-digit hex that starts with `#f0a` but is a different color.
+        assert!(!hits.iter().any(|h| h["path"] == "app/src/theme.css" && h["line"] == 4), "{dirty}");
+        // Skipped files/dirs must not appear.
+        for noise in
+            [".git", "target", "node_modules", "dist", "build", "Cargo.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bin.dat", "latin1.txt"]
+        {
+            assert!(!hits.iter().any(|h| h["path"].as_str().unwrap_or_default().contains(noise)), "unexpected hit in {noise}: {dirty}");
+        }
+    }
+
+    #[test]
+    fn clean_room_sweep_caps_hits_and_validates_inputs() {
+        let (_d, _ws, e) = building();
+        let lines: String = (0..120).map(|i| format!("line {i} AcmeStudio\n")).collect();
+        call(&e, "build_file_write", json!({"path": "app/many.txt", "content": lines})).unwrap();
+        let res = call(&e, "build_clean_room_sweep", json!({"names": ["Acme Studio"]})).unwrap();
+        assert_eq!((res["clean"].as_bool(), res["hit_count"].as_u64(), res["truncated"].as_bool()), (Some(false), Some(100), Some(true)));
+
+        // Outside folder is refused.
+        assert!(call(&e, "build_clean_room_sweep", json!({"folder": "../outside", "names": ["Acme"]})).is_err());
+        // Invalid hex color is refused.
+        assert!(call(&e, "build_clean_room_sweep", json!({"colors": ["not-a-color"]})).is_err());
     }
 }
