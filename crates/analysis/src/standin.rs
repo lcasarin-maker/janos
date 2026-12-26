@@ -1534,5 +1534,24 @@ pub fn nearest(standin: &StandIn, method: &str, path: &str) -> Vec<NearbyRoute> 
     scored.into_iter().take(MAX_NEAREST).map(|(_, r)| NearbyRoute { method: r.method.clone(), template: r.template.clone() }).collect()
 }
 
+/// Lifetime scope for a mock or stand-in override.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MockTtl {
+    Persistent,
+    Session,
+    Ephemeral,
+}
+
+/// Parses a mock TTL scope name (case-insensitive, trimmed), returning `None` for unknown scopes.
+pub fn parse_mock_ttl(raw: &str) -> Option<MockTtl> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "config" | "persistent" => Some(MockTtl::Persistent),
+        "connection" | "session" => Some(MockTtl::Session),
+        "per-test" | "per_test" | "ephemeral" => Some(MockTtl::Ephemeral),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -1329,3 +1329,32 @@ fn a_read_answered_before_its_time_takes_no_turn_from_the_reads_after_the_write(
     let seen: Vec<String> = (0..3).map(|_| body(&found(get(&s, &mut t, "/job", "")))).collect();
     assert_eq!(seen, [r#"{"state":"running"}"#, r#"{"state":"done"}"#, r#"{"state":"running"}"#]);
 }
+
+#[test]
+fn parse_mock_ttl_accepts_all_aliases_with_case_and_whitespace_normalization() {
+    for (input, expected) in [
+        ("config", MockTtl::Persistent),
+        ("persistent", MockTtl::Persistent),
+        ("  CONFIG ", MockTtl::Persistent),
+        ("\tPersistent\n", MockTtl::Persistent),
+        ("connection", MockTtl::Session),
+        ("session", MockTtl::Session),
+        (" Connection ", MockTtl::Session),
+        ("SESSION", MockTtl::Session),
+        ("per-test", MockTtl::Ephemeral),
+        ("per_test", MockTtl::Ephemeral),
+        ("ephemeral", MockTtl::Ephemeral),
+        ("  Per-Test ", MockTtl::Ephemeral),
+        ("PER_TEST", MockTtl::Ephemeral),
+        ("\tEphemeral ", MockTtl::Ephemeral),
+    ] {
+        assert_eq!(parse_mock_ttl(input), Some(expected), "failed for {input:?}");
+    }
+}
+
+#[test]
+fn parse_mock_ttl_rejects_unknown_scopes() {
+    for input in ["", "   ", "forever", "global", "per test", "temp", "persistent_session"] {
+        assert_eq!(parse_mock_ttl(input), None, "expected None for {input:?}");
+    }
+}
