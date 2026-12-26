@@ -279,6 +279,110 @@ fn javascript_type(t: Option<&str>, language: Option<&str>) -> bool {
     JAVASCRIPT_MIME_TYPES.iter().filter_map(|m| m.strip_prefix("text/")).any(|m| m.eq_ignore_ascii_case(language))
 }
 
+/// Result of comparing two `tag:parent:class` DOM selector tuples.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SelectorMatch {
+    Exact,
+    Relocated,
+    Miss,
+}
+
+fn parse_selector_tuple(selector: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = selector.split(':');
+    let tag = parts.next()?.trim();
+    let parent = parts.next()?.trim();
+    let class = parts.next()?.trim();
+    if parts.next().is_some() || tag.is_empty() || class.is_empty() {
+        return None;
+    }
+    Some((tag, parent, class))
+}
+
+/// Compare two `tag:parent:class` selector tuples.
+pub fn match_dom_selector(target: &str, candidate: &str) -> SelectorMatch {
+    let (Some(t), Some(c)) = (parse_selector_tuple(target), parse_selector_tuple(candidate)) else {
+        return SelectorMatch::Miss;
+    };
+    if t == c {
+        SelectorMatch::Exact
+    } else if t.0 == c.0 && t.2 == c.2 {
+        SelectorMatch::Relocated
+    } else {
+        SelectorMatch::Miss
+    }
+}
+
+/// Outcome of locating or relocating a `#id` or `.class` selector in HTML.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DomRelocation {
+    Matched(String),
+    Relocated(String),
+    NotFound,
+}
+
+/// Locate `#id` or `.class` in HTML with strict attribute-name matching, falling back to `data-testid`.
+pub fn relocate_dom_candidate(target: &str, html: &str) -> DomRelocation {
+    enum Kind<'a> {
+        Id(&'a str),
+        Class(&'a str),
+    }
+
+    let kind = if let Some(id) = target.strip_prefix('#').filter(|s| !s.is_empty()) {
+        Kind::Id(id)
+    } else if let Some(class) = target.strip_prefix('.').filter(|s| !s.is_empty()) {
+        Kind::Class(class)
+    } else {
+        return DomRelocation::NotFound;
+    };
+
+    let target_name = match kind {
+        Kind::Id(name) | Kind::Class(name) => name,
+    };
+
+    let lower = html.to_ascii_lowercase();
+    let b = lower.as_bytes();
+    let mut pos = 0usize;
+    let mut tags = 0usize;
+    let mut testid_match = false;
+
+    while let Some(rel) = lower.get(pos..).and_then(|r| r.find('<')) {
+        tags += 1;
+        if tags > MAX_TAGS * 50 {
+            break;
+        }
+        let at = pos + rel;
+        let rest = lower.get(at + 1..).unwrap_or("");
+        if let Some(comment) = rest.strip_prefix("!--") {
+            pos = at + 4 + comment_end(comment);
+            continue;
+        }
+        if !rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+            pos = at + 1;
+            continue;
+        }
+        let mut after = at + 1;
+        while b.get(after).is_some_and(|c| !c.is_ascii_whitespace() && *c != b'/' && *c != b'>') {
+            after += 1;
+        }
+        let Some((attrs, end)) = attributes(html, &lower, after) else {
+            break;
+        };
+        let exact = match kind {
+            Kind::Id(name) => get(&attrs, "id") == Some(name),
+            Kind::Class(name) => get(&attrs, "class").is_some_and(|classes| classes.split_ascii_whitespace().any(|token| token == name)),
+        };
+        if exact {
+            return DomRelocation::Matched(target.to_string());
+        }
+        if get(&attrs, "data-testid") == Some(target_name) {
+            testid_match = true;
+        }
+        pos = end.max(at + 1);
+    }
+
+    if testid_match { DomRelocation::Relocated(format!("[data-testid=\"{target_name}\"]")) } else { DomRelocation::NotFound }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,6 +421,28 @@ mod tests {
         for s in ["<", "<script", "<script src=", "<script src='x", "<<<<>>>", "<script>é", "<meta http-equiv=content-security-policy content=\"é", "<!--"] {
             let _ = scan_html(s);
         }
+    }
+
+    #[test]
+    fn matches_dom_selector_tuples() {
+        assert_eq!(match_dom_selector("button:form:primary", "button:form:primary"), SelectorMatch::Exact);
+        assert_eq!(match_dom_selector("button:form:primary", "button:toolbar:primary"), SelectorMatch::Relocated);
+        assert_eq!(match_dom_selector("button:form:primary", "a:form:primary"), SelectorMatch::Miss);
+        assert_eq!(match_dom_selector("button:form:primary", "button:form:secondary"), SelectorMatch::Miss);
+        assert_eq!(match_dom_selector("button:form", "button:form:primary"), SelectorMatch::Miss);
+    }
+
+    #[test]
+    fn relocates_dom_candidates_with_attribute_boundaries() {
+        let exact_html = r#"<div class="card"><button id="save-btn" class="btn primary">Save</button></div>"#;
+        assert_eq!(relocate_dom_candidate("#save-btn", exact_html), DomRelocation::Matched("#save-btn".into()));
+        assert_eq!(relocate_dom_candidate(".primary", exact_html), DomRelocation::Matched(".primary".into()));
+
+        let testid_only = r#"<button data-testid="save-btn" class="btn">Save</button>"#;
+        assert_eq!(relocate_dom_candidate("#save-btn", testid_only), DomRelocation::Relocated(r#"[data-testid="save-btn"]"#.into()));
+
+        let unrelated = r#"<button data-testid="other-btn" class="btn">Other</button>"#;
+        assert_eq!(relocate_dom_candidate("#save-btn", unrelated), DomRelocation::NotFound);
     }
 }
 
