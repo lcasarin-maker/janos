@@ -137,7 +137,7 @@ fn stand_in_builder(app: &mut CraftApp) -> StandIns {
 fn the_palette_refuses_a_new_conversation_while_the_desktop_builder_runs_or_waits() {
     let dir = tempfile::Builder::new().prefix("ca").tempdir().unwrap();
     let mut h = with_ai_tools();
-    stand_in_builder(h.state_mut());
+    let runs = stand_in_builder(h.state_mut());
 
     for (name, expected) in [("Active", Started::Running), ("Queued", Started::Queued { position: 1 })] {
         let mut ws = Workspace::create(dir.path(), name, "A notes app", TargetRef::None).unwrap();
@@ -156,6 +156,23 @@ fn the_palette_refuses_a_new_conversation_while_the_desktop_builder_runs_or_wait
         assert!(!Workspace::open(&ws.root).unwrap().manifest.fresh_conversation, "{name}: the request was saved");
         assert!(!feed::load(&ws).iter().any(|item| matches!(item, FeedItem::Step { text, .. } if text == FRESH_CONVERSATION_NOTE)));
     }
+
+    let started = runs.started();
+    let active = &started[0];
+    let app = h.state_mut();
+    app.runs.get(active).unwrap().add_note("Add search".into(), "Add search".into(), Vec::new());
+    assert!(runs.finish(active));
+    let tool = craft_anything_ai::rebuild::tools::FRESH_CONVERSATION_TOOL;
+    let alternate_path = active.join("..").join(active.file_name().unwrap());
+    app.run_tool(tool, serde_json::json!({"project": alternate_path}), Route::Palette, Consent::Granted);
+    assert_eq!(runs.started(), started, "requesting the restart must not launch the queued project");
+    assert_eq!(app.runs.get(active).unwrap().queued(), 1);
+    step_until(
+        &mut h,
+        "the palette never rejected the restart when a note was waiting",
+        |h| matches!(h.state().state.views.get(&CenterTab::Result), Some(Fill::Error(message, _)) if message.contains("can't be changed now")),
+    );
+    assert!(!Workspace::open(active).unwrap().manifest.fresh_conversation);
 }
 
 #[test]
@@ -164,6 +181,7 @@ fn a_palette_restart_waiting_for_the_engine_keeps_the_projects_message_draft() {
     let ws = Workspace::create(dir.path(), "Notes", "A notes app", TargetRef::None).unwrap();
     let mut h = with_ai_tools();
     let app = h.state_mut();
+    stand_in_builder(app);
     app.open_workspace(ws.clone());
     let engine = app.engine.clone();
     let session = engine.session();

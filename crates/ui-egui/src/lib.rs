@@ -1379,13 +1379,7 @@ impl CraftApp {
                 {
                     return Err(ToolError::invalid("Wait for the project to finish opening before asking for a new builder conversation."));
                 }
-                let mut busy = self.runs.busy();
-                if !busy.contains(&root) {
-                    // A just-finished turn may leave messages for an automatic follow-up.
-                    self.poll_run();
-                    busy.extend(self.runs.busy());
-                }
-                Ok((root, busy))
+                Ok((root, self.runs.busy_with_pending_notes()))
             })
             .transpose();
         let reserve = matches!(&desktop, Ok(Some((root, busy))) if !busy.contains(root));

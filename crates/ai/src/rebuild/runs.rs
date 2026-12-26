@@ -208,7 +208,18 @@ impl RunSet {
 
     /// The projects working or waiting.
     pub fn busy(&self) -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = self.runs.iter().filter(|(_, r)| r.is_running()).map(|(p, _)| p.clone()).collect();
+        self.busy_matching(RebuildRun::is_running)
+    }
+
+    /// Include finished runs whose unread desktop notes will start a follow-up.
+    pub fn busy_with_pending_notes(&self) -> Vec<PathBuf> {
+        // A worker may hold the notes lock while checking the inbox on disk. Count that
+        // project as busy without waiting for it.
+        self.busy_matching(|run| run.is_running() || run.notes.try_lock().map_or(true, |notes| !notes.is_empty()))
+    }
+
+    fn busy_matching(&self, is_busy: impl Fn(&RebuildRun) -> bool) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = self.runs.iter().filter(|(_, run)| is_busy(run)).map(|(root, _)| root.clone()).collect();
         v.extend(self.queue.iter().map(|(ws, _)| ws.root.clone()));
         v
     }
