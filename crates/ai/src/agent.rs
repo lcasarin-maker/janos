@@ -40,6 +40,36 @@ const BUILD_COMMAND_TOOL: &str = "build_command_run";
 /// spent 9.4M tokens in one stage). Each failed build sends the whole conversation again.
 pub const MAX_FAILED_BUILDS: u32 = 25;
 
+/// Consecutive identical `(tool, input)` calls before a step stops as a spin loop.
+const MAX_IDENTICAL_TOOL_CALLS: u32 = 5;
+
+#[derive(Default)]
+struct SpinGuard {
+    last_call: Option<(String, Value)>,
+    consecutive: u32,
+}
+
+impl SpinGuard {
+    fn reset(&mut self) {
+        self.last_call = None;
+        self.consecutive = 0;
+    }
+
+    fn record(&mut self, name: &str, input: &Value) {
+        let same = self.last_call.as_ref().is_some_and(|(last_name, last_input)| last_name == name && last_input == input);
+        if same {
+            self.consecutive = self.consecutive.saturating_add(1);
+        } else {
+            self.last_call = Some((name.to_string(), input.clone()));
+            self.consecutive = 1;
+        }
+    }
+
+    fn tripped(&self) -> bool {
+        self.consecutive >= MAX_IDENTICAL_TOOL_CALLS
+    }
+}
+
 /// What the loop needs from the engine (a trait so tests can inject behaviour).
 pub trait ToolHost: Send + Sync {
     /// Tool definitions for the enabled toolsets (without the meta-tools).
@@ -459,6 +489,8 @@ pub struct AgentLoop {
     asked: Arc<Mutex<Asked>>,
     /// Build commands that failed in a row in this step (see [`MAX_FAILED_BUILDS`]).
     failed_builds: u32,
+    /// Consecutive identical tool calls in this step (see [`MAX_IDENTICAL_TOOL_CALLS`]).
+    spin_guard: SpinGuard,
     /// Context windows servers said they have, by chain position: a request that didn't fit
     /// tells us the real size (#962), which may be smaller than the budget we assumed.
     server_windows: BTreeMap<usize, u64>,
@@ -574,6 +606,7 @@ impl AgentLoop {
         let mut msg_cost: Option<f64> = Some(0.0);
         let mut turns = 0u32;
         self.failed_builds = 0;
+        self.spin_guard.reset();
         loop {
             if self.stop.is_stopped() {
                 self.emit(AgentEvent::Status { text: "Stopped.".into() });
@@ -655,6 +688,15 @@ impl AgentLoop {
                             remediation: Some(
                                 "Ask for a fix (say what to change), or try a stronger model. Try again carries on from the project as it is.".into(),
                             ),
+                            log: None,
+                        });
+                        break;
+                    }
+                    if self.spin_guard.tripped() {
+                        let tool = self.spin_guard.last_call.as_ref().map(|(n, _)| n.as_str()).unwrap_or("unknown");
+                        self.emit(AgentEvent::Error {
+                            message: format!("Stopped: the assistant called {tool} with the exact same input {} times in a row.", self.spin_guard.consecutive),
+                            remediation: Some("Ask it to try a different approach, or narrow the request.".into()),
                             log: None,
                         });
                         break;
@@ -1001,6 +1043,12 @@ impl AgentLoop {
                 out.push(Block::ToolResult { tool_use_id: id.clone(), content: "Not run: the user pressed stop.".into(), is_error: true });
                 continue;
             }
+            if name == BUILD_COMMAND_TOOL {
+                // Build commands have their own MAX_FAILED_BUILDS guard.
+                self.spin_guard.reset();
+            } else {
+                self.spin_guard.record(name, input);
+            }
             self.emit(AgentEvent::ToolStarted { call_id: id.clone(), tool: name.clone(), input: input.clone() });
             let (content, ok, summary, evidence_id) = self.run_one(id, name, input.clone());
             self.emit(AgentEvent::Raw { kind: crate::raw::RawKind::ToolResult, call_id: Some(id.clone()), text: crate::raw::scrub(&content) });
@@ -1175,6 +1223,7 @@ impl ApiConversation {
             failure: failure.clone(),
             asked: asked.clone(),
             failed_builds: 0,
+            spin_guard: SpinGuard::default(),
             server_windows: BTreeMap::new(),
             read_windows: BTreeMap::new(),
             resend: false,
@@ -1707,6 +1756,54 @@ pub(crate) mod tests {
         assert!(events.iter().any(|e| matches!(e, AgentEvent::TextDelta { text } if text == "done")));
     }
 
+    #[test]
+    fn spin_guard_stops_repeated_identical_tool_calls_and_resets_on_change() {
+        let call = |name: &str, input: Value, n: usize| turn(vec![Block::ToolUse { id: format!("c{n}"), name: name.into(), input }], StopReason::ToolUse);
+        let run = |turns: Vec<Result<TurnResult, ToolError>>| {
+            let host = Arc::new(FakeHost { calls: Mutex::default(), journal: Mutex::default() });
+            let script = Scripted { turns: VecDeque::from(turns), seen: Arc::default() };
+            let slot = ModelSlot {
+                name: "Fake".into(),
+                model: Box::new(script),
+                local: false,
+                effort: None,
+                max_turns: 40,
+                context_tokens: 0,
+                tools: Default::default(),
+            };
+            let mut c = ApiConversation::start(host, vec![slot], LoopConfig::default()).unwrap();
+            c.send("inspect it");
+            drain_until_done(&mut c, |_, _| {})
+        };
+        let limit = MAX_IDENTICAL_TOOL_CALLS as usize;
+        // Below the limit: completes normally without an error.
+        let mut ok_turns: Vec<_> = (0..limit - 1).map(|i| call("look", json!({"path": "a"}), i)).collect();
+        ok_turns.push(turn(vec![Block::Text { text: "done".into() }], StopReason::EndTurn));
+        let events = run(ok_turns);
+        assert!(!events.iter().any(|e| matches!(e, AgentEvent::Error { .. })), "{events:?}");
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::TextDelta { text } if text == "done")));
+
+        // At the limit: stops with an error explaining the repeated identical tool call loop.
+        let events = run((0..limit + 2).map(|i| call("look", json!({"path": "a"}), i)).collect());
+        let stopped = events.iter().find_map(|e| match e {
+            AgentEvent::Error { message, .. } => Some(message.clone()),
+            _ => None,
+        });
+        assert!(stopped.as_deref().is_some_and(|m| m.contains("look") && m.contains(&format!("{limit} times in a row"))), "{stopped:?}");
+        assert_eq!(events.iter().filter(|e| matches!(e, AgentEvent::ToolFinished { .. })).count(), limit);
+
+        // Changing either input or tool resets the counter.
+        let mut reset_turns: Vec<_> = (0..limit - 1).map(|i| call("look", json!({"path": "a"}), i)).collect();
+        reset_turns.push(call("look", json!({"path": "b"}), 50));
+        reset_turns.extend((0..limit - 2).map(|i| call("look", json!({"path": "b"}), 51 + i)));
+        reset_turns.push(call("other", json!({"path": "b"}), 80));
+        reset_turns.extend((0..limit - 2).map(|i| call("other", json!({"path": "b"}), 81 + i)));
+        reset_turns.push(turn(vec![Block::Text { text: "done".into() }], StopReason::EndTurn));
+        let events = run(reset_turns);
+        assert!(!events.iter().any(|e| matches!(e, AgentEvent::Error { .. })), "{events:?}");
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::TextDelta { text } if text == "done")));
+    }
+
     /// A note the person adds while an API-backend builder works reaches it at its next step,
     /// after that step's tool results, and is claimed so the build doesn't send it again after
     /// the turn. Without a notes folder the note waits.
@@ -1945,6 +2042,7 @@ pub(crate) mod tests {
             failure: Arc::default(),
             asked: Arc::default(),
             failed_builds: 0,
+            spin_guard: SpinGuard::default(),
             server_windows: BTreeMap::new(),
             read_windows: BTreeMap::new(),
             resend: false,
@@ -2009,6 +2107,7 @@ pub(crate) mod tests {
             failure: Arc::default(),
             asked: Arc::default(),
             failed_builds: 0,
+            spin_guard: SpinGuard::default(),
             server_windows: BTreeMap::new(),
             read_windows: BTreeMap::new(),
             resend: false,
@@ -2061,6 +2160,7 @@ pub(crate) mod tests {
             failure: Arc::default(),
             asked: Arc::default(),
             failed_builds: 0,
+            spin_guard: SpinGuard::default(),
             server_windows: BTreeMap::new(),
             read_windows: BTreeMap::new(),
             resend: false,
