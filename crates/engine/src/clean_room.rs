@@ -84,6 +84,7 @@ pub const TOOLS: &[&str] = &[
     "rebuild_question_ask",
     "rebuild_questions_list",
     "rebuild_stop",
+    "rebuild_conversation_restart",
     // The builder's own project.
     "build_files_list",
     "build_files_search",

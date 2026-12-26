@@ -381,6 +381,15 @@ opened, and a project's original capture was that new-tab page (#3151). Once a t
 the tools after it look up that tab by its target id (`SiteBrowser::opened_tab`, as `own_tab` does in
 the person's browser), and a capture checks the page is not one of the browser's own.
 
+**Vivaldi never answered a page we attached to too early.** It writes `DevToolsActivePort` about 0.1 s
+after it starts, but lists its first page with an empty `title` until that page commits (about 0.7 s,
+over 2 s on a loaded machine). A `Page.enable` sent before then is never answered, and neither is any
+later attach to that page, so every website tool ended in "the browser did not answer in time" (#2915).
+A fixed delay fails under load and a retry can't recover a wedged page. `Browser::launch` now polls
+`/json/list` over HTTP, without attaching, until a page has a title (`await_first_page`); Chromium has
+one within 50 ms (Chromium 158), and Chrome and Edge on Windows 11 within 0.2 s; Brave was not tried. A browser that is attached to by a different path (`launch_app`, `cdp_endpoint`) is not
+held up.
+
 **A separate config folder hides the agent's own settings.** To keep a live run from touching the
 real `config.toml`, `XDG_CONFIG_HOME` was pointed at a scratch folder; the agent CLI we start reads
 the same variable, lost its own provider settings, and failed with "unsupported provider". Back up
@@ -874,6 +883,12 @@ navigation vanished from the run's network capture. Only the code that owns a ru
 drains its event queue; steps leave events where they are, and the run keeps them all, tagged
 with the step they arrived in.
 
+**A lexical path check let a planted link carry writes out.** `game_pak_extract` checked each pak
+path for `..` and drives, then made its folders with `create_dir_all`, which follows a link already
+under the output folder, so a hostile pak plus a planted link wrote outside it (#3031). Checking
+the names isn't checking the disk: resolve the root once, make folders one level at a time and
+refuse any part that is a link (`platform::fs::create_new_within`), and test with a real link.
+
 **Exclusive creation left a permission window.** Opening a private temporary file with default
 permissions could let another process retain a readable descriptor before a later chmod. Set
 mode 0600 in the first Unix open for private files. Temporary names must also stay short and
@@ -1305,6 +1320,14 @@ filter answers by its own mode.
 
 **A command read as Bash and run by cmd.** Auto mode's read exception (#2484) parsed a command's quotes as Bash does, but `build_command_run` asked under the name `Bash` and ran the command with `cmd /C` on Windows, and ACP agents' commands were asked about as `Bash` whatever shell ran them. cmd.exe takes `'` as text, so `cat 'x & del ..\craft.json & rem '`, one quoted word to the parser, deleted the manifest (found in review of #2535). A command is judged in the shell that runs it: ask under the name of that shell (`CommandShell`), treat a shell you don't know as cmd, and test the cmd path on Linux through the typed value, not `cfg(windows)`.
 
+**A shell command passed to cmd as an ordinary argument.** Rust escapes a `"` in it as `\"`, which cmd doesn't understand: a quoted relative path meant one at the root of the drive, so `rmdir "x"` in a project removed `C:\x` and reported success (#3359). Run a command line with `Process::shell`, which hands it over as written, and test it with quotes on Windows.
+
+**Text handed on without the mode it was written in.** Clean room never resumed a Deep session, but a
+new conversation was given the project's copy of that session and its last reply as text, and neither
+recorded its mode. The rule covers the words, not only the session id: whatever one run hands to the
+next carries the mode it was written in, text with no recorded mode counts as Deep, and a test runs
+Clean room beside each thing a Deep run leaves behind.
+
 **Lower-casing a command, then comparing its paths.** Auto mode lower-cased a shell command to
 match keywords, then checked its paths against the project folder with that same text; Windows
 compares paths without case, so only a Mac showed it: deleting `/Users/…/app/Build` in the
@@ -1314,6 +1337,12 @@ The same check split the command at every space, quotes included, so `"…/MyGam
 began with the project's path and went through; it had been noted as "only refuses too much"
 without trying a folder named like the project. Read arguments as the shell does, and test a
 path rule with the folder beside the target, not only the target.
+Clean room's command check then looked only for the original's full path in the text, so
+`cd ../../<original> && cat x` and a link in app/ to the original went through in Auto mode
+(#3029). A check that keeps a folder out has to resolve what the command opens: its `cd`s and
+operands from where it runs, followed through links, not only the folder's spelling.
+A wildcard was still matched only against the original's own path, so `type lnk\*.txt` read it
+through a link: a wildcard is checked against what it matches on disk, links included.
 
 **A path read as outside before its `cd`.** Auto mode's delete check treated every `..` as
 outside, so `cd app && rm -r ../reports/<run>` (the project's own folder) was refused even though

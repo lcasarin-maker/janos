@@ -296,6 +296,9 @@ pub struct LoopConfig {
     /// Keep the conversation in this file after every step, and continue it when it's there in
     /// this same mode.
     pub transcript: Option<std::path::PathBuf>,
+    /// Start a new conversation although one is kept in `transcript` (#2436). The kept one stays
+    /// until the model has answered in the new one, so a turn that never got going loses nothing.
+    pub fresh: bool,
     /// The mode the conversation runs in (`true`: Deep). A kept transcript from the other mode
     /// isn't loaded, since it may carry what a Deep run read. Must be set whenever `transcript`
     /// is `Some`; `Default` is Deep, the safe direction.
@@ -335,6 +338,7 @@ impl Default for LoopConfig {
             beginner: false,
             prices: BTreeMap::new(),
             transcript: None,
+            fresh: false,
             deep: true,
             context_tokens: 0,
             lean_for_local: false,
@@ -454,6 +458,8 @@ pub struct AgentLoop {
     sent_overhead_estimate: u64,
     failure: Arc<Mutex<Option<TurnFailure>>>,
     asked: Arc<Mutex<Asked>>,
+    /// The transcript file holds this conversation (see [`Conversation::can_be_continued`]).
+    kept: Arc<AtomicBool>,
     /// Build commands that failed in a row in this step (see [`MAX_FAILED_BUILDS`]).
     failed_builds: u32,
     /// Context windows servers said they have, by chain position: a request that didn't fit
@@ -717,10 +723,13 @@ impl AgentLoop {
 
     /// Keep the conversation in its transcript file, when it has one.
     fn save_transcript(&self) {
-        if let Some(p) = &self.cfg.transcript
-            && let Err(e) = context::save(p, &self.history, self.cfg.deep)
-        {
-            log::warn!("couldn't keep the conversation in {}: {}", p.display(), e.message);
+        let Some(p) = &self.cfg.transcript else { return };
+        if self.cfg.fresh && !self.history.iter().any(|m| m.role == Speaker::Assistant) {
+            return;
+        }
+        match context::save(p, &self.history, self.cfg.deep) {
+            Ok(()) => self.kept.store(true, Ordering::SeqCst),
+            Err(e) => log::warn!("couldn't keep the conversation in {}: {}", p.display(), e.message),
         }
     }
 
@@ -1230,6 +1239,8 @@ pub struct ApiConversation {
     queued: Vec<AgentEvent>,
     resumed: bool,
     sees_pictures: bool,
+    /// Its transcript file holds this conversation.
+    kept: Arc<AtomicBool>,
     failure: Arc<Mutex<Option<TurnFailure>>>,
     asked: Arc<Mutex<Asked>>,
 }
@@ -1260,8 +1271,9 @@ impl ApiConversation {
         let waiters: Waiters = Arc::default();
         let failure: Arc<Mutex<Option<TurnFailure>>> = Arc::default();
         // A kept conversation continues where it stopped, in the mode it ran in.
-        let history = cfg.transcript.as_deref().and_then(|p| context::load(p, cfg.deep)).unwrap_or_default();
+        let history = cfg.transcript.as_deref().filter(|_| !cfg.fresh).and_then(|p| context::load(p, cfg.deep)).unwrap_or_default();
         let resumed = !history.is_empty();
+        let kept = Arc::new(AtomicBool::new(resumed));
         let mut agent = AgentLoop {
             host,
             chain,
@@ -1282,6 +1294,7 @@ impl ApiConversation {
             sent_overhead_estimate: 0,
             failure: failure.clone(),
             asked: asked.clone(),
+            kept: kept.clone(),
             failed_builds: 0,
             server_windows: BTreeMap::new(),
             read_windows: BTreeMap::new(),
@@ -1328,6 +1341,7 @@ impl ApiConversation {
             queued: Vec::new(),
             resumed,
             sees_pictures,
+            kept,
             failure,
             asked,
         })
@@ -1383,6 +1397,10 @@ impl Conversation for ApiConversation {
 
     fn last_failure(&self) -> Option<TurnFailure> {
         *self.failure.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn can_be_continued(&self) -> bool {
+        self.kept.load(Ordering::SeqCst)
     }
 
     fn poll(&mut self) -> Vec<AgentEvent> {
@@ -2137,6 +2155,7 @@ pub(crate) mod tests {
             sent_overhead_estimate: 0,
             failure: Arc::default(),
             asked: Arc::default(),
+            kept: Arc::default(),
             failed_builds: 0,
             server_windows: BTreeMap::new(),
             read_windows: BTreeMap::new(),
@@ -2201,6 +2220,7 @@ pub(crate) mod tests {
             sent_overhead_estimate: 0,
             failure: Arc::default(),
             asked: Arc::default(),
+            kept: Arc::default(),
             failed_builds: 0,
             server_windows: BTreeMap::new(),
             read_windows: BTreeMap::new(),
@@ -2253,6 +2273,7 @@ pub(crate) mod tests {
             sent_overhead_estimate: 0,
             failure: Arc::default(),
             asked: Arc::default(),
+            kept: Arc::default(),
             failed_builds: 0,
             server_windows: BTreeMap::new(),
             read_windows: BTreeMap::new(),
@@ -2944,6 +2965,7 @@ pub(crate) mod tests {
                 sent_overhead_estimate: 0,
                 failure: Arc::default(),
                 asked: Arc::default(),
+                kept: Arc::default(),
                 failed_builds: 0,
                 server_windows: BTreeMap::new(),
                 read_windows: BTreeMap::new(),
