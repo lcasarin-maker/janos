@@ -77,6 +77,29 @@ pub struct LaunchRecipe {
     pub runnable_jar: bool,
 }
 
+/// Whether a line of `output`, without colours and indentation, starts with one of `prefixes`.
+fn has_line_starting(output: &str, prefixes: &[String]) -> bool {
+    without_ansi(output).lines().map(str::trim_start).any(|l| prefixes.iter().any(|p| l.starts_with(p.as_str())))
+}
+
+/// `text` without the terminal's colour and cursor codes (`ESC [`, parameters, a final character).
+fn without_ansi(text: &str) -> String {
+    let mut parts = text.split("\x1b[");
+    let mut plain = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let rest = part.trim_start_matches(|c| matches!(c, '0'..='?')).trim_start_matches(|c| matches!(c, ' '..='/'));
+        match rest.strip_prefix(|c| matches!(c, '@'..='~')) {
+            Some(after) => plain.push_str(after),
+            // Not a whole code: kept as written.
+            None => {
+                plain.push_str("\x1b[");
+                plain.push_str(part);
+            }
+        }
+    }
+    plain
+}
+
 #[derive(Default, serde::Deserialize)]
 struct Table {
     toolchain: Vec<Toolchain>,
@@ -183,21 +206,13 @@ impl Toolchain {
 
     /// Whether `output` shows a test failing, by this toolchain's `fail_lines`.
     pub fn shows_failing_test(&self, output: &str) -> bool {
-        output.lines().map(str::trim_start).any(|l| self.fail_lines.iter().any(|p| l.starts_with(p.as_str())))
+        has_line_starting(output, &self.fail_lines)
     }
 
     /// Whether `errors`, the run's standard error, says the tests didn't build or the harness
     /// didn't start. Test messages are not read here: libtest prints them to standard output.
     pub fn shows_broken_tests(&self, errors: &str) -> bool {
-        static ANSI: OnceLock<Result<regex::Regex, regex::Error>> = OnceLock::new();
-        let ansi = match ANSI.get_or_init(|| regex::Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]")) {
-            Ok(ansi) => ansi,
-            Err(error) => {
-                eprintln!("Cannot parse terminal colours: {error}");
-                return false;
-            }
-        };
-        ansi.replace_all(errors, "").lines().map(str::trim_start).any(|l| self.broken_text.iter().any(|b| l.starts_with(b.as_str())))
+        has_line_starting(errors, &self.broken_text)
     }
 
     /// Whether one of the files that name it is in `dir`.
@@ -354,6 +369,14 @@ mod tests {
         assert!(rust.shows_broken_tests("\x1b[1m\x1b[91merror[E0425]\x1b[0m\x1b[1m: cannot find value\x1b[0m\n"));
         assert!(rust.shows_broken_tests("\x1b[1m\x1b[91merror\x1b[0m: could not compile `fixture`\n"));
         assert!(!rust.shows_broken_tests("note: error[E0425] is an example\n"));
+    }
+
+    #[test]
+    fn a_failing_test_is_recognised_with_ansi_colour() {
+        let rust = catalogue().iter().find(|tool| tool.name == "Rust").unwrap();
+        assert!(rust.shows_failing_test("test result: \x1b[1m\x1b[31mFAILED\x1b[0m. 0 passed; 1 failed\n"));
+        assert!(rust.shows_failing_test("\x1b[31mtest result: FAILED\x1b[0m. 0 passed; 1 failed\n"));
+        assert!(!rust.shows_failing_test("test result: \x1b[32mok\x1b[0m. 1 passed; 0 failed\n"));
     }
 
     /// Every catalogue row still has its original build/test commands and valid launch recipes.
