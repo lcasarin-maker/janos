@@ -6615,7 +6615,9 @@ fn a_window_wider_than_the_gpu_can_draw_is_brought_within_its_limit() {
         let mut input =
             egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, pixels / SCALE)), max_texture_side: limit, ..Default::default() };
         input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(SCALE);
-        let out = ctx.run_ui(input, |ui| app.show(ui));
+        let mut out = ctx.run_ui(input, |ui| app.show(ui));
+        // Nothing draws here; egui asks for unused texture changes to be dropped on purpose.
+        out.textures_delta.clear();
         out.viewport_output[&ViewportId::ROOT].commands.clone()
     }
     fn asked_size(commands: &[ViewportCommand]) -> Option<egui::Vec2> {
