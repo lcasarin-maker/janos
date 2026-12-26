@@ -6719,8 +6719,10 @@ fn the_gpu_limit_holds_after_the_window_system_rounds() {
                     }
                     px => wrong.push(format!("over the limit, asked for {px:?}: {case}")),
                 }
-                if smallest(&first).or(smallest(&over)).is_some() {
-                    wrong.push(format!("smallest size changed without need: {case}"));
+                // The smallest size is lowered exactly when the one the window was built with can't be drawn.
+                let fits = (built * zoom * native).max_elem() <= s;
+                if smallest(&first).or(smallest(&over)).is_some() == fits {
+                    wrong.push(format!("smallest size changed without need, or not when needed: {case}"));
                 }
             }
         }
