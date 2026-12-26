@@ -660,6 +660,16 @@ pub fn preview(ws: &Workspace) -> Result<StaticServer, ToolError> {
     serve_dir(&site).map_err(|e| ToolError::io(site.display(), e))
 }
 
+/// Adds a round's results to the build's record and returns them as recorded. Each is numbered by
+/// its place among the build's checks, carrying on from the checks earlier rounds recorded, so
+/// every card in the feed has its own title (#2814).
+fn record_checks(manifest: &mut craft_anything_engine::workspace::Manifest, checks: Vec<CheckResult>) -> Vec<CheckResult> {
+    let first = manifest.checks.len();
+    manifest.checks.extend(checks);
+    manifest.number_checks();
+    manifest.checks.get(first..).unwrap_or_default().to_vec()
+}
+
 /// Deep mode on a program requires decompiling, so a build turn that ends without the builder
 /// ever having decompiled in this project gets [`DECOMPILE_FIRST`] (once per run). A decompile in
 /// an earlier run counts: each request from the person starts a new run.
@@ -1439,10 +1449,10 @@ impl Worker {
                     // The round couldn't be finished: what it did and didn't run is still recorded.
                     let unfinished = std::mem::take(&mut self.kept_checks.lock().unwrap_or_else(PoisonError::into_inner).unfinished);
                     if e.code != ErrorCode::Cancelled && !unfinished.is_empty() {
-                        ws.manifest.checks.extend(unfinished.iter().cloned());
+                        let unfinished = record_checks(&mut ws.manifest, unfinished);
                         ws.save()?;
-                        for c in &unfinished {
-                            self.emit(RunEvent::Checked(c.clone()));
+                        for c in unfinished {
+                            self.emit(RunEvent::Checked(c));
                         }
                     }
                     return Err(e);
@@ -1451,12 +1461,7 @@ impl Worker {
             // A pause the last check didn't notice, or took for a failure: the round doesn't count,
             // and the build still awaits its check (#2430).
             self.stop.check()?;
-            // Each result is numbered by its place among the build's checks, carrying on from the
-            // checks earlier runs recorded, so every card in the feed has its own title (#2814).
-            let first = ws.manifest.checks.len();
-            ws.manifest.checks.extend(checks);
-            ws.manifest.number_checks();
-            let checks: Vec<CheckResult> = ws.manifest.checks.get(first..).unwrap_or_default().to_vec();
+            let checks = record_checks(&mut ws.manifest, checks);
             ws.manifest.awaiting_check = false;
             // A round in which every check works (built and served) ends the streak; a round with a
             // failed check adds to it, across runs, until the limit stops the build. A check that
@@ -1529,7 +1534,7 @@ impl Worker {
             return Err(ToolError::new(ErrorCode::ProgramFailed, format!("The build isn't working yet. {why}").trim().to_string())
                 .with_remediation("Ask for a fix in the box below, or press Try again."));
         }
-        // The four counts are always said, zeros included. Ready means every expected check ran
+        // The count of each check state is always said, zeros included. Ready means every expected check ran
         // and passed: a round where one couldn't run (or none was expected) stays with the person.
         let counts = self_check::counts_line(&last_round);
         if self_check::verdict(&last_round) == self_check::Verdict::Undetermined {

@@ -319,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn a_round_where_a_check_could_not_run_is_undetermined_and_says_all_four_counts() {
+    fn a_round_where_a_check_could_not_run_is_undetermined_and_says_the_count_of_every_state() {
         let built = CheckResult::new("build", 1, true, "Built.");
         let broken = CheckResult::could_not_run("judge_style", 1, "The Style check couldn't run: boom");
         let later = CheckResult::pending("mechanics", 1, "Not run.");

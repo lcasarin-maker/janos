@@ -1,3 +1,4 @@
+use super::tests::check_worker_with_events;
 use super::*;
 use crate::agent::tests::{Scripted, turn};
 use crate::agent::{ApiConversation, EngineHost, LoopConfig, ModelSlot};
@@ -711,31 +712,33 @@ fn the_check_retry_returns_cancellation_unchanged_on_either_attempt() {
     }
 }
 
+/// A check that errors, followed by one that the round then never reaches.
+struct ErrorsThenMore(RetryErrors);
+impl TargetKind for ErrorsThenMore {
+    fn id(&self) -> &'static str {
+        "errors-then-more"
+    }
+    fn words(&self) -> KindWords {
+        NeverBuilt.words()
+    }
+    fn detect(&self, cx: &DetectCx) -> Option<u32> {
+        NeverBuilt.detect(cx)
+    }
+    fn default_stack(&self, cx: &DetectCx) -> &'static str {
+        NeverBuilt.default_stack(cx)
+    }
+    fn goal(&self) -> &'static str {
+        NeverBuilt.goal()
+    }
+    fn checks(&self, _ws: &Workspace) -> Vec<Box<dyn Check>> {
+        vec![Box::new(self.0.clone()), Box::new(NeverBuiltCheck)]
+    }
+}
+
 /// A check that errors twice leaves the run with its results so far: the check as not run and the
 /// ones after it pending, so the counts cover all the expected work although the round gave up.
 #[test]
 fn a_round_that_errors_twice_records_the_check_not_run_and_the_rest_pending() {
-    struct ErrorsThenMore(RetryErrors);
-    impl TargetKind for ErrorsThenMore {
-        fn id(&self) -> &'static str {
-            "errors-then-more"
-        }
-        fn words(&self) -> KindWords {
-            NeverBuilt.words()
-        }
-        fn detect(&self, cx: &DetectCx) -> Option<u32> {
-            NeverBuilt.detect(cx)
-        }
-        fn default_stack(&self, cx: &DetectCx) -> &'static str {
-            NeverBuilt.default_stack(cx)
-        }
-        fn goal(&self) -> &'static str {
-            NeverBuilt.goal()
-        }
-        fn checks(&self, _ws: &Workspace) -> Vec<Box<dyn Check>> {
-            vec![Box::new(self.0.clone()), Box::new(NeverBuiltCheck)]
-        }
-    }
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::create(dir.path(), "Errors twice", "Build an app", TargetRef::None).unwrap();
     let errors = [ToolError::invalid("The first check failed."), ToolError::invalid("The second check failed.")];
@@ -793,6 +796,17 @@ fn run_paid_build(ws: &mut Workspace, auto_mode: bool, priced: bool, cards: Vec<
             }
         })
     };
+    let mut kinds = KindRegistry::built_in();
+    kinds.register(Arc::new(NeverBuilt));
+    let (error, sent) = run_scripted(&mut worker, ws, kinds, priced);
+    done.store(true, Ordering::SeqCst);
+    person.join().unwrap();
+    (error, sent)
+}
+
+/// Runs one build whose stand-in builder, billed to an API key, answers every turn without writing
+/// a file, and returns the run's error and how many turns it was sent.
+fn run_scripted(worker: &mut Worker, ws: &mut Workspace, kinds: KindRegistry, priced: bool) -> (ToolError, usize) {
     let seen = Arc::default();
     let turns = (0..4)
         .map(|_| {
@@ -825,14 +839,43 @@ fn run_paid_build(ws: &mut Workspace, auto_mode: bool, priced: bool, cards: Vec<
         },
         options: Default::default(),
     };
-    let mut kinds = KindRegistry::built_in();
-    kinds.register(Arc::new(NeverBuilt));
     let opts = RunOptions { message: Some("Build the app".into()), kinds, max_rounds: 6, ..RunOptions::default() };
     let error = worker.run(ws, entry, Some(api), None, super::super::KeptHistory::default(), &opts).unwrap_err();
-    done.store(true, Ordering::SeqCst);
-    person.join().unwrap();
     let sent = seen.lock().unwrap().len();
     (error, sent)
+}
+
+/// #2814: a round that couldn't be finished records and sends its results numbered on from the
+/// earlier rounds', as a finished one does.
+#[test]
+fn an_unfinished_rounds_checks_are_numbered_after_the_earlier_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::create(dir.path(), "Numbered", "Build an app", TargetRef::None).unwrap();
+    ws.manifest.stack = "Scripted stack".into();
+    ws.manifest.checks = vec![CheckResult::new("build", 1, true, "Built."), CheckResult::new("own-tests", 1, true, "Passed.")];
+    ws.manifest.number_checks();
+    ws.save().unwrap();
+    let errors = [ToolError::invalid("The first check failed."), ToolError::invalid("The second check failed.")];
+    let mut kinds = KindRegistry::built_in();
+    kinds.register(Arc::new(ErrorsThenMore(RetryErrors { errors: Arc::new(Mutex::new(errors.into())) })));
+    let (mut worker, events) = check_worker_with_events(&ws, false);
+
+    let (error, _) = run_scripted(&mut worker, &mut ws, kinds, true);
+
+    assert!(error.message.contains("The second check failed."), "{error:?}");
+    // The file as written: opening the project would number the checks again.
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(ws.root.join(craft_anything_engine::workspace::MANIFEST)).unwrap()).unwrap();
+    let saved: Vec<CheckResult> = serde_json::from_value(doc["checks"].clone()).unwrap();
+    let numbers: Vec<_> = saved.iter().map(|c| c.number).collect();
+    assert_eq!(numbers, [1, 2, 3, 4], "{saved:?}");
+    let sent: Vec<CheckResult> = events
+        .try_iter()
+        .filter_map(|e| match e {
+            RunEvent::Checked(c) => Some(c),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, saved[2..], "the cards sent carry the numbers recorded");
 }
 
 /// #399: a build billed to an API key whose project has reached its spending limit stops before
