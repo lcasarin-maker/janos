@@ -234,11 +234,15 @@ pub fn windows(app: &mut CraftApp, ctx: &egui::Context) {
         let running = app.runs.is_busy(&w.root);
         let id = Id::unique(("activity-window", &w.root));
         let title = trf("{name}: build activity", &[("name", &w.name)]);
-        let builder = egui::ViewportBuilder::default().with_title(&title).with_inner_size([820.0, 560.0]).with_min_inner_size([360.0, 220.0]);
+        let smallest = [360.0, 220.0];
+        let builder = egui::ViewportBuilder::default().with_title(&title).with_inner_size([820.0, 560.0]).with_min_inner_size(smallest);
         let (close, log) = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(id), builder, |ui, class| {
-            crate::window_limit::keep_within_gpu(ui.ctx());
             let t = Tokens::get(ui.ctx());
             let embedded = class == egui::ViewportClass::EmbeddedWindow;
+            // Inside the app it draws on the main window, which has made this call already.
+            if !embedded {
+                crate::window_limit::keep_within_gpu(ui.ctx(), smallest);
+            }
             let mut close = ui.input(|i| i.viewport().close_requested());
             let mut log = false;
             let frame = if embedded { egui::Frame::new() } else { egui::Frame::new().fill(t.canvas).inner_margin(theme::pad::PANEL) };

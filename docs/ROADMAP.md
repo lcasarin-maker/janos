@@ -2618,8 +2618,9 @@ Gaps found while using the app for real projects.
       the window's size in pixels, a restored one and a resized one too, within the limit of the
       GPU it is drawn with
       — claimed: lcasarin-maker, branch bugfix/r2.9-clamp-window-gpu-texture
-- [ ] Check #3326 live on a GPU that stops at 8192 px with a desktop wider than that (built and
-      checked headless only)
+- [ ] Check #3326 live on a GPU that stops at 8192 px with a desktop wider than that, and on a
+      Wayland compositor with a fractional scale (built and checked headless only; the window
+      system can refuse what is asked)
 - [ ] The macOS app may now send Apple Events to another app the person asks it to control
       (#1939, #2121). Check on a signed, notarised build that macOS shows its Automation prompt
       and lists the app under Privacy → Automation, and whether the prompt appears when the

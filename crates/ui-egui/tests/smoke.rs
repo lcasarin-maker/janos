@@ -6652,3 +6652,101 @@ fn a_window_wider_than_the_gpu_can_draw_is_brought_within_its_limit() {
     let size = asked_size(&frame(&ctx, &mut app, wide, None)).expect("a window resized too wide is resized back");
     assert!(size.x <= SIDE as f32 && size.y == wide.y, "{size:?}");
 }
+
+/// #3326: what reaches the window system is what counts. winit takes whole pixels and, on Wayland,
+/// whole points at the window's own scale; the window's smallest size is in those points too.
+#[test]
+fn the_gpu_limit_holds_after_the_window_system_rounds() {
+    use egui::{Pos2, RawInput, Rect, Vec2, ViewportCommand, ViewportId, vec2};
+    fn open(zoom: f32) -> (egui::Context, CraftApp) {
+        let ctx = egui::Context::default();
+        CraftApp::setup_context(&ctx);
+        // A zoom applies from the next pass.
+        ctx.set_zoom_factor(zoom);
+        ctx.run_ui(RawInput::default(), |_| {}).textures_delta.clear();
+        (ctx, demo::app(demo::engine(Mode::Beginner, true)))
+    }
+    fn frame(ctx: &egui::Context, app: &mut CraftApp, native: f32, pixels: Vec2, limit: Option<usize>) -> Vec<ViewportCommand> {
+        let screen = Rect::from_min_size(Pos2::ZERO, pixels / (native * ctx.zoom_factor()));
+        let mut input = RawInput { screen_rect: Some(screen), max_texture_side: limit, ..Default::default() };
+        input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(native);
+        let mut out = ctx.run_ui(input, |ui| app.show(ui));
+        out.textures_delta.clear();
+        out.viewport_output[&ViewportId::ROOT].commands.clone()
+    }
+    fn inner(commands: &[ViewportCommand]) -> Option<Vec2> {
+        commands.iter().find_map(|c| if let ViewportCommand::InnerSize(size) = c { Some(*size) } else { None })
+    }
+    fn largest(commands: &[ViewportCommand]) -> Option<Vec2> {
+        commands.iter().find_map(|c| if let ViewportCommand::MaxInnerSize(size) = c { Some(*size) } else { None })
+    }
+    fn smallest(commands: &[ViewportCommand]) -> Option<Vec2> {
+        commands.iter().find_map(|c| if let ViewportCommand::MinInnerSize(size) = c { Some(*size) } else { None })
+    }
+    // A size in egui points, in the whole points winit asks Wayland for.
+    fn asked(size: Vec2, native: f32, zoom: f32) -> Vec2 {
+        let one = |points: f32| (f64::from((native * zoom * points).round()) / f64::from(native)).round() as f32;
+        vec2(one(size.x), one(size.y))
+    }
+    // The app window's smallest size, as apps/craft-anything builds it.
+    let built = vec2(760.0, 520.0);
+    let mut wrong = Vec::new();
+
+    for side in [4096_usize, 8192] {
+        for native in [1.0, 1.25, 1.5, 5.0 / 3.0, 1.75, 2.25, 3.0_f32] {
+            for zoom in [1.0, 1.1, 2.0_f32] {
+                let case = format!("side {side}, scale {native}, zoom {zoom}");
+                let (ctx, mut app) = open(zoom);
+                let s = side as f32;
+                // Exactly at the limit, then taller: nothing to bring in.
+                let first = frame(&ctx, &mut app, native, vec2(s, 1400.0), Some(side));
+                let taller = [1401.0, 1402.0].map(|h| frame(&ctx, &mut app, native, vec2(s, h), None));
+                if std::iter::once(&first).chain(&taller).any(|c| inner(c).is_some()) {
+                    wrong.push(format!("resized at the limit: {case}"));
+                }
+                // The largest size allowed, as it reaches the screen: within, and no more than a point short.
+                let screen = largest(&first).map(|size| (asked(size, native, zoom).x * native).round());
+                if !screen.is_some_and(|px| px <= s && px >= s - native - 1.0) {
+                    wrong.push(format!("largest size is {screen:?} pixels: {case}"));
+                }
+                // A pixel over: brought within, and left alone once there.
+                let over = frame(&ctx, &mut app, native, Vec2::splat(s + 1.0), None);
+                match inner(&over).map(|size| (asked(size, native, zoom) * native).round()) {
+                    Some(px) if px.max_elem() <= s => {
+                        if inner(&frame(&ctx, &mut app, native, px, None)).is_some() {
+                            wrong.push(format!("resized again after obeying: {case}"));
+                        }
+                    }
+                    px => wrong.push(format!("over the limit, asked for {px:?}: {case}")),
+                }
+                if smallest(&first).or(smallest(&over)).is_some() {
+                    wrong.push(format!("smallest size changed without need: {case}"));
+                }
+            }
+        }
+    }
+
+    // A GPU that can't draw the window's smallest size: the limit wins, until the window moves to
+    // a screen where both fit.
+    for (side, native, zoom) in [(2048_usize, 3.0_f32, 1.0_f32), (2048, 2.0, 2.0), (1024, 2.0, 1.0)] {
+        let case = format!("side {side}, scale {native}, zoom {zoom}");
+        let (ctx, mut app) = open(zoom);
+        let own = built * zoom;
+        let first = frame(&ctx, &mut app, native, own * native, Some(side));
+        let min = smallest(&first).map_or(own, |size| asked(size, native, zoom));
+        let max = largest(&first).map_or(Vec2::INFINITY, |size| asked(size, native, zoom));
+        if min.x > max.x || min.y > max.y {
+            wrong.push(format!("smallest size {min:?} is past the largest {max:?}: {case}"));
+        }
+        if !frame(&ctx, &mut app, native, own * native, None).is_empty() {
+            wrong.push(format!("asked again on an unchanged frame: {case}"));
+        }
+        let moved = frame(&ctx, &mut app, 1.0, own, None);
+        let restored = smallest(&moved).map_or(min, |size| asked(size, 1.0, zoom));
+        if restored != own {
+            wrong.push(format!("smallest size stayed {restored:?}, not {own:?}: {case}"));
+        }
+    }
+
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}

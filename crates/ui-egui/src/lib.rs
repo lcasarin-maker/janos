@@ -2763,7 +2763,8 @@ impl CraftApp {
 
     /// Draw the whole interface.
     pub fn show(&mut self, ui: &mut egui::Ui) {
-        window_limit::keep_within_gpu(ui.ctx());
+        // The smallest size apps/craft-anything builds its window with.
+        window_limit::keep_within_gpu(ui.ctx(), [760.0, 520.0]);
         self.draw(ui);
         // Read after drawing, on every path out of it: the next frame's Esc needs it.
         self.text_was_focused = ui.ctx().text_edit_focused();
