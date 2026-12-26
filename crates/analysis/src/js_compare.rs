@@ -399,6 +399,90 @@ pub fn compare_export_outlines(l: &AppGraph, r: &AppGraph) -> Value {
     json!({"modules": rows, "changed": changed, "rows_capped": rows_capped})
 }
 
+/// Strip a trailing `//` or `#` comment outside string literals and trim trailing whitespace.
+pub fn strip_trailing_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+        } else if b == b'\'' || b == b'"' || b == b'`' {
+            quote = Some(b);
+        } else if b == b'#' || (b == b'/' && bytes.get(i + 1) == Some(&b'/')) {
+            return line[..i].trim_end();
+        }
+        i += 1;
+    }
+    line.trim_end()
+}
+
+fn strip_block_comments(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut in_block = false;
+    let mut in_line = false;
+    let mut copy_from = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_block {
+            if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                in_block = false;
+                i += 2;
+                copy_from = i;
+                continue;
+            }
+        } else if in_line {
+            if b == b'\n' {
+                in_line = false;
+            }
+        } else if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+        } else if b == b'\'' || b == b'"' || b == b'`' {
+            quote = Some(b);
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            out.push_str(&raw[copy_from..i]);
+            in_block = true;
+            i += 2;
+            continue;
+        } else if b == b'#' || (b == b'/' && bytes.get(i + 1) == Some(&b'/')) {
+            in_line = true;
+        }
+        i += 1;
+    }
+    if !in_block {
+        out.push_str(&raw[copy_from..]);
+    }
+    out
+}
+
+/// Normalize a source block by stripping `/* ... */` block comments, trailing comments, and empty lines.
+pub fn clean_source_block(raw: &str) -> Vec<String> {
+    strip_block_comments(raw).lines().map(strip_trailing_comment).filter(|line| !line.is_empty()).map(String::from).collect()
+}
+
+/// Return whether two source blocks are identical after comment and blank-line normalization.
+pub fn are_sources_duplicate(left: &str, right: &str) -> bool {
+    clean_source_block(left) == clean_source_block(right)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -692,5 +776,30 @@ mod tests {
         assert_eq!(d["changed"], 1);
         assert_eq!(d["modules"][0]["diff"]["added"], json!(["c"]));
         assert_eq!(d["modules"][0]["diff"]["removed"], json!(["b"]));
+    }
+
+    #[test]
+    fn strip_trailing_comment_preserves_quoted_markers_and_strips_comments() {
+        assert_eq!(strip_trailing_comment("const x = 1; // comment  "), "const x = 1;");
+        assert_eq!(strip_trailing_comment("x = 1 # py comment"), "x = 1");
+        assert_eq!(strip_trailing_comment(r#"const url = "https://a.test/#b"; // end"#), r#"const url = "https://a.test/#b";"#);
+        assert_eq!(strip_trailing_comment(r"const s = 'a\'b // keep'; # drop"), r"const s = 'a\'b // keep';");
+        assert_eq!(strip_trailing_comment("const t = `a // keep # keep`; // drop"), "const t = `a // keep # keep`;");
+        assert_eq!(strip_trailing_comment("   // only comment"), "");
+    }
+
+    #[test]
+    fn clean_source_block_strips_block_and_line_comments_and_blank_lines() {
+        let src = "/* header\n * note\n */\nconst a = 1; // inline\n\nconst b = \"/* keep */\"; # tail\n// /* ignored\nconst c = 2;\n";
+        assert_eq!(clean_source_block(src), vec!["const a = 1;", r#"const b = "/* keep */";"#, "const c = 2;"]);
+    }
+
+    #[test]
+    fn are_sources_duplicate_ignores_comments_and_blank_lines_only() {
+        let a = "const x = 1; // first\n\n/* block */\nconst y = 2;\n";
+        let b = "# different comment\nconst x = 1;\nconst y = 2; // tail\n";
+        let c = "const x = 1;\nconst y = 3;\n";
+        assert!(are_sources_duplicate(a, b));
+        assert!(!are_sources_duplicate(a, c));
     }
 }
