@@ -1653,12 +1653,7 @@ impl AiHub {
     }
 
     /// Start a builder whose tools stay bound to the expected project, when given.
-    pub(crate) fn start_builder_in(
-        &self,
-        entry: &BackendEntry,
-        cfg: LoopConfig,
-        expected_project: Option<PathBuf>,
-    ) -> Result<ApiConversation, ToolError> {
+    pub(crate) fn start_builder_in(&self, entry: &BackendEntry, cfg: LoopConfig, expected_project: Option<PathBuf>) -> Result<ApiConversation, ToolError> {
         use craft_anything_engine::Toolset;
         let toolsets = if cfg.deep { self.engine.registry().toolsets() } else { vec![Toolset::Core, Toolset::Build] };
         self.start_loop(entry, &toolsets, LoopConfig { lean_for_local: true, ..cfg }, expected_project)
