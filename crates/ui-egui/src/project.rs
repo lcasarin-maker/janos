@@ -3322,7 +3322,7 @@ impl CraftApp {
         if self.queue_position().is_some() {
             return self.toast(tr("This project is waiting its turn. Send your message once it starts."), true);
         }
-        self.deliver_message(ws.root, text, Vec::new(), Ok(Vec::new()), false);
+        self.deliver(ws.root, text, Vec::new(), Ok(Vec::new()), false);
     }
 
     /// Send what's in the project's prompt box: a follow-up, or a note while it's working.
@@ -3354,7 +3354,7 @@ impl CraftApp {
         self.state.project_input.clear();
         let attachments = std::mem::take(&mut self.state.project_attachments);
         if attachments.is_empty() {
-            return self.deliver(ws.root, text, attachments, Ok(Vec::new()));
+            return self.deliver(ws.root, text, attachments, Ok(Vec::new()), true);
         }
         // Pictures are copied into the project on a worker, then the message goes.
         self.jobs.spawn(tr("Attach pictures"), false, move |_| {
@@ -3365,11 +3365,7 @@ impl CraftApp {
 
     /// Send a message once its pictures are in the project (`files`: their copies there); if they
     /// couldn't be copied, it goes back in the box.
-    pub(crate) fn deliver(&mut self, root: PathBuf, text: String, attachments: Vec<PathBuf>, files: Result<Vec<PathBuf>, String>) {
-        self.deliver_message(root, text, attachments, files, true);
-    }
-
-    fn deliver_message(&mut self, root: PathBuf, text: String, attachments: Vec<PathBuf>, files: Result<Vec<PathBuf>, String>, from_draft: bool) {
+    pub(crate) fn deliver(&mut self, root: PathBuf, text: String, attachments: Vec<PathBuf>, files: Result<Vec<PathBuf>, String>, from_draft: bool) {
         let Some(ws) = self.workspace.clone().filter(|w| w.root == root) else {
             return self.toast(tr("Your message wasn't sent: another project was opened while its pictures were copied."), true);
         };
@@ -4135,7 +4131,7 @@ mod tests {
                 let files = if pictures { vec![a.root.join("reference.png")] } else { Vec::new() };
                 if pictures {
                     std::fs::write(&files[0], b"test picture").unwrap();
-                    app.deliver(a.root.clone(), "Repeat these words".into(), Vec::new(), Ok(files.clone()));
+                    app.deliver(a.root.clone(), "Repeat these words".into(), Vec::new(), Ok(files.clone()), true);
                 } else {
                     app.follow_up(Some("Repeat these words".into()));
                 }

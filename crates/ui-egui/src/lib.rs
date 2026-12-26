@@ -2705,7 +2705,7 @@ impl CraftApp {
             Done::ToAttach(files) => self.attach(files),
             Done::Pasted { project, files, refused } => self.pasted(project, files, refused),
             Done::PicturesChecked { files, refused, target } => self.pictures_checked(files, refused, target),
-            Done::Attached { root, text, attachments, files } => self.deliver(root, text, attachments, files),
+            Done::Attached { root, text, attachments, files } => self.deliver(root, text, attachments, files, true),
             Done::GameEngines(inv) => self.engines_found(inv),
             Done::GameFound { path, found } => {
                 // Only if that game is still the one picked.
