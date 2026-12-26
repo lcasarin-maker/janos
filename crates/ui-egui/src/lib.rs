@@ -48,6 +48,7 @@ pub mod theme;
 pub mod titlebar;
 pub mod usage;
 pub mod widgets;
+mod window_limit;
 pub mod workbench;
 
 use craft_anything_ai::{AgentEvent, AiHub, BackendConfig, BackendEntry, BackendOptions, Conversation, Detected};
@@ -2762,6 +2763,7 @@ impl CraftApp {
 
     /// Draw the whole interface.
     pub fn show(&mut self, ui: &mut egui::Ui) {
+        window_limit::keep_within_gpu(ui.ctx());
         self.draw(ui);
         // Read after drawing, on every path out of it: the next frame's Esc needs it.
         self.text_was_focused = ui.ctx().text_edit_focused();

@@ -6602,3 +6602,51 @@ fn older_saved_findings_are_reached_a_page_at_a_time() {
     page_at(&mut h, 0, 1);
     assert_eq!(ids(&h).len(), 1);
 }
+
+/// #3326: a window wider than the GPU's largest texture is brought within it, whether it was
+/// restored that size or resized to it.
+#[test]
+fn a_window_wider_than_the_gpu_can_draw_is_brought_within_its_limit() {
+    use egui::{ViewportCommand, ViewportId};
+    const SIDE: usize = 8192;
+    const SCALE: f32 = 2.0;
+    // One frame of a window `pixels` large. The GPU's limit comes with the first input only, as in eframe.
+    fn frame(ctx: &egui::Context, app: &mut CraftApp, pixels: egui::Vec2, limit: Option<usize>) -> Vec<ViewportCommand> {
+        let mut input =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, pixels / SCALE)), max_texture_side: limit, ..Default::default() };
+        input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(SCALE);
+        let out = ctx.run_ui(input, |ui| app.show(ui));
+        out.viewport_output[&ViewportId::ROOT].commands.clone()
+    }
+    fn asked_size(commands: &[ViewportCommand]) -> Option<egui::Vec2> {
+        commands.iter().find_map(|c| match c {
+            ViewportCommand::InnerSize(size) => Some(*size * SCALE),
+            _ => None,
+        })
+    }
+    fn keeps_to(commands: &[ViewportCommand]) -> bool {
+        commands.iter().any(|c| matches!(c, ViewportCommand::MaxInnerSize(max) if (max.x * SCALE) <= SIDE as f32))
+    }
+    let start = || {
+        let ctx = egui::Context::default();
+        CraftApp::setup_context(&ctx);
+        (ctx, demo::app(demo::engine(Mode::Beginner, true)))
+    };
+    let wide = egui::vec2(12000.0, 1400.0);
+
+    // Restored that wide: the first frame asks for a width the GPU can draw, and keeps the height.
+    let (ctx, mut app) = start();
+    let commands = frame(&ctx, &mut app, wide, Some(SIDE));
+    let size = asked_size(&commands).expect("a restored window that is too wide is resized");
+    assert!(size.x <= SIDE as f32 && size.y == wide.y, "{size:?}");
+    assert!(keeps_to(&commands), "{commands:?}");
+    assert_eq!(asked_size(&frame(&ctx, &mut app, wide, None)), None, "asked once, not every frame");
+
+    // Resized later: a window within the limit is left alone, then one stretched past it is not.
+    let (ctx, mut app) = start();
+    let commands = frame(&ctx, &mut app, egui::vec2(2000.0, 1400.0), Some(SIDE));
+    assert_eq!(asked_size(&commands), None);
+    assert!(keeps_to(&commands), "the window is kept from growing past the limit: {commands:?}");
+    let size = asked_size(&frame(&ctx, &mut app, wide, None)).expect("a window resized too wide is resized back");
+    assert!(size.x <= SIDE as f32 && size.y == wide.y, "{size:?}");
+}
