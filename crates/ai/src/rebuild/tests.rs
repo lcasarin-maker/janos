@@ -3623,7 +3623,9 @@ mod picking_up_a_build {
             ssh_host: None,
             enabled: true,
         };
-        b.hub.add_backend(config, None).unwrap();
+        // This server scripts builder turns. A vision probe would consume a chat response.
+        let options = crate::BackendOptions { vision: Some(crate::config::Vision::No), ..Default::default() };
+        b.hub.add_backend_with(crate::BackendEntry { config, options }, None).unwrap();
         let mut ws = worked_on(&b);
         ws.manifest.agent_session = None;
         ws.save().unwrap();
@@ -3664,7 +3666,12 @@ mod picking_up_a_build {
         let (b, ws, seen) = asked_of_an_api_builder(vec![refusal, api_says(json!({"content": "Built."}), "stop")]);
         // Without a capture the run studies again, and that doesn't take the conversation away either.
         std::fs::remove_dir_all(ws.capture_dir()).unwrap();
-        assert_eq!(run_api_builder(&b, &ws, false), (false, false));
+        let refused = run_api_builder(&b, &ws, false);
+        let requests = seen.lock().unwrap();
+        assert_eq!(refused, (false, false));
+        assert_eq!(requests.len(), 1, "the refusal reached the only builder request");
+        assert!(requests[0].body["messages"].is_array(), "the refusal was a reply to a conversation");
+        drop(requests);
         assert!(transcript_of(&ws).contains("THE OLD TALK"), "nothing started, so nothing is lost: {}", transcript_of(&ws));
         assert!(Workspace::open(&ws.root).unwrap().manifest.fresh_conversation, "the request waits for the next turn");
 

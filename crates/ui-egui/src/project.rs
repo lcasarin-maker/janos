@@ -315,8 +315,19 @@ impl CraftApp {
         false
     }
 
+    fn conversation_restart_pending(&self, root: &Path) -> bool {
+        if self.conversation_restarts.is_empty() {
+            return false;
+        }
+        let canonical = std::fs::canonicalize(root).ok();
+        self.conversation_restarts.values().any(|pending| pending == root || Some(pending) == canonical.as_ref())
+    }
+
     /// Start a run, or queue it when as many as Settings allows are already building.
     fn launch(&mut self, ws: Workspace, opts: RunOptions) -> Result<Started, craft_anything_engine::evidence::ToolError> {
+        if self.conversation_restart_pending(&ws.root) {
+            return Err(craft_anything_engine::evidence::ToolError::invalid("Wait for the new builder conversation request to finish."));
+        }
         self.runs.set_limit(self.settings.build.parallel);
         self.runs.set_held(self.installing_update());
         // Cleared even when the start fails, so an error card never shows an earlier run's use,
@@ -473,6 +484,9 @@ impl CraftApp {
     pub fn follow_up(&mut self, text: Option<String>) {
         if self.running() {
             return;
+        }
+        if self.workspace.as_ref().is_some_and(|ws| self.conversation_restart_pending(&ws.root)) {
+            return self.toast(tr("Wait for the new builder conversation request to finish."), true);
         }
         if let Some(t) = &text {
             self.state.feed.push(FeedItem::User(UserItem::Text(t.clone())));
@@ -3325,6 +3339,9 @@ impl CraftApp {
         if self.queue_position().is_some() {
             return self.toast(tr("This project is waiting its turn. Send your message once it starts."), true);
         }
+        if self.conversation_restart_pending(&ws.root) {
+            return self.toast(tr("Wait for the new builder conversation request to finish."), true);
+        }
         // Attached pictures are still being checked: send this project's text once they finish.
         if self.pending_attach_checks.get(&ws.root).is_some_and(|left| *left > 0) {
             self.send_after_checks.insert(ws.root.clone());
@@ -3355,6 +3372,12 @@ impl CraftApp {
         let Some(ws) = self.workspace.clone().filter(|w| w.root == root) else {
             return self.toast(tr("Your message wasn't sent: another project was opened while its pictures were copied."), true);
         };
+        if self.conversation_restart_pending(&root) {
+            let input = &mut self.state.project_input;
+            *input = if input.trim().is_empty() { text } else { format!("{text}\n{input}") };
+            self.restore_attachments(attachments);
+            return self.toast(tr("Wait for the new builder conversation request to finish."), true);
+        }
         let files = match files {
             Ok(f) => f,
             Err(e) => {

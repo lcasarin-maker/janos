@@ -180,11 +180,25 @@ impl RunSet {
     /// working or waiting: a running turn keeps its conversation, and a queued run was set up
     /// from the project as it was.
     pub fn start_fresh_conversation(&self, ws: &mut Workspace) -> Result<(), ToolError> {
-        if self.is_busy(&ws.root) {
+        self.check_fresh_conversation(&ws.root)?;
+        ws.start_fresh_conversation()
+    }
+
+    /// Check this set before a restart through another tool dispatcher, such as the desktop palette.
+    pub fn check_fresh_conversation(&self, root: &Path) -> Result<(), ToolError> {
+        let mut busy = self.is_busy(root);
+        // Tool parameters can name the same folder with relative components or a symlink.
+        if !busy
+            && self.any_busy()
+            && let Ok(canonical) = std::fs::canonicalize(root)
+        {
+            busy = self.busy().iter().any(|path| std::fs::canonicalize(path).is_ok_and(|path| path == canonical));
+        }
+        if busy {
             return Err(ToolError::new(ErrorCode::BadInput, "This project is building, so its builder's conversation can't be changed now.")
                 .with_remediation("Pause the build (or wait until it finishes), then ask for a new conversation."));
         }
-        ws.start_fresh_conversation()
+        Ok(())
     }
 
     /// How many are working.

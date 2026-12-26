@@ -660,6 +660,8 @@ pub struct CraftApp {
     /// started while one is in flight could see a project's entry from before it, so no read
     /// starts until the last write finishes (see `refresh_projects` and `handle_done`).
     workspace_writes: std::collections::HashSet<u64>,
+    /// A palette restart must finish before the desktop starts another build of that project.
+    conversation_restarts: std::collections::HashMap<u64, PathBuf>,
     /// Projects whose last local start was refused, so the previous failure's Try again line
     /// isn't shown on the refusal card. A start that begins clears it.
     start_refused: std::collections::HashSet<PathBuf>,
@@ -884,6 +886,7 @@ impl CraftApp {
             ending: Vec::new(),
             projects_read: 0,
             workspace_writes: Default::default(),
+            conversation_restarts: Default::default(),
             start_refused: Default::default(),
             projects: Vec::new(),
             preview: None,
@@ -1357,6 +1360,18 @@ impl CraftApp {
         let chat = matches!(route, Route::Chat { .. });
         let rail = if let Route::Rail(k) = &route { Some(*k) } else { None };
         let writes = self.changes_project_list(tool, &params);
+        // The tool checks the engine's runs. Also check the desktop's and reserve the project
+        // until the worker finishes, so a new desktop build can't start before the write.
+        let restart = (matches!(route, Route::Palette) && id == craft_anything_ai::rebuild::tools::FRESH_CONVERSATION_TOOL)
+            .then(|| params.get("project").and_then(Value::as_str).map(PathBuf::from))
+            .flatten();
+        let check = restart.as_deref().map_or(Ok(()), |root| {
+            self.runs.check_fresh_conversation(root)?;
+            // A just-finished turn may leave messages for an automatic follow-up.
+            self.poll_run();
+            self.runs.check_fresh_conversation(root)
+        });
+        let pending_restart = restart.filter(|_| check.is_ok());
         let job = self.jobs.spawn(title, true, move |j| {
             let detached_no_target = if detach_workspace {
                 let mut s = engine.session();
@@ -1374,9 +1389,12 @@ impl CraftApp {
             }
             let progress = j.reporter();
             let opts = CallOptions::new(Caller::Ui).with_consent(consent).with_cancel(j.cancel.clone()).with_progress(&progress);
-            let result = engine.call(&id, params.clone(), opts);
+            let result = check.and_then(|()| engine.call(&id, params.clone(), opts));
             Ok(Done::Tool { tool: id, params, route, result, detach_workspace, detached_no_target: false })
         });
+        if let Some(root) = pending_restart {
+            self.conversation_restarts.insert(job, std::fs::canonicalize(&root).unwrap_or(root));
+        }
         if writes {
             self.workspace_writes.insert(job);
             // A read already under way may have opened the file before this write.
@@ -2271,6 +2289,7 @@ impl CraftApp {
     /// Apply a completed background job, reporting failures and accepting picker results only for matching requests.
     fn handle_done(&mut self, done: jobs::Finished<Done>) {
         let job = done.job;
+        self.conversation_restarts.remove(&job);
         // A project write that just finished may have changed the open project's saved entry.
         // A projects read started before it could hold the file from before it, so start a new
         // one now (or when the last of several writes finishes, see `refresh_projects`).

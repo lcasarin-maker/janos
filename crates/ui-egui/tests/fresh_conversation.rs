@@ -2,9 +2,12 @@
 //! the builder has worked on, its click saves the request through the tool, and the page then
 //! says the next turn starts fresh instead of offering it again.
 
+use craft_anything_ai::rebuild::{RunOptions, RunSet, StandIns, Started};
+use craft_anything_ai::{AiConfig, BackendConfig, BackendEntry, BackendKind};
 use craft_anything_engine::feed::{self, FeedItem};
 use craft_anything_engine::workspace::{FRESH_CONVERSATION_NOTE, Status, TargetRef, Workspace};
 use craft_anything_engine::{Consent, Engine};
+use craft_anything_ui_egui::state::{CenterTab, Fill};
 use craft_anything_ui_egui::{CraftApp, Route, demo};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -115,4 +118,63 @@ fn asking_from_the_palette_shows_on_the_page_and_keeps_try_again() {
         h.query_all_by_label(ASKED).next().is_some() && h.query_all_by_label(FRESH_CONVERSATION_NOTE).next().is_some()
     });
     assert!(h.query_by_label("Try again").is_some(), "the failed build can still be tried again");
+}
+
+#[test]
+fn the_palette_refuses_a_new_conversation_while_the_desktop_builder_runs_or_waits() {
+    let dir = tempfile::Builder::new().prefix("ca").tempdir().unwrap();
+    let mut h = with_ai_tools();
+    let mut config = AiConfig::default();
+    config.upsert(BackendEntry {
+        config: BackendConfig { name: "Stand-in".into(), kind: BackendKind::AgentCli, model: "stand-in".into(), base_url: None, ssh_host: None, enabled: true },
+        options: Default::default(),
+    });
+    let runs = StandIns::new();
+    let app = h.state_mut();
+    app.hub.save_config(&config).unwrap();
+    app.settings.build.parallel = 1;
+    app.runs = RunSet::new(1).with_starter(runs.starter());
+
+    for (name, expected) in [("Active", Started::Running), ("Queued", Started::Queued { position: 1 })] {
+        let mut ws = Workspace::create(dir.path(), name, "A notes app", TargetRef::None).unwrap();
+        ws.manifest.agent_session = Some("session-1".into());
+        ws.save().unwrap();
+        let app = h.state_mut();
+        assert_eq!(app.runs.start(&app.hub, ws.clone(), RunOptions::default()).unwrap(), expected);
+        let tool = craft_anything_ai::rebuild::tools::FRESH_CONVERSATION_TOOL;
+        let alternate_path = ws.root.join("..").join(ws.root.file_name().unwrap());
+        app.run_tool(tool, serde_json::json!({"project": alternate_path}), Route::Palette, Consent::Granted);
+        step_until(&mut h, "the palette never returned the tool result", |h| {
+            matches!(h.state().state.views.get(&CenterTab::Result), Some(Fill::Error(..) | Fill::Value(_)))
+        });
+        let result = h.state().state.views.get(&CenterTab::Result);
+        assert!(matches!(result, Some(Fill::Error(message, _)) if message.contains("can't be changed now")), "{name}: {result:?}");
+        assert!(!Workspace::open(&ws.root).unwrap().manifest.fresh_conversation, "{name}: the request was saved");
+        assert!(!feed::load(&ws).iter().any(|item| matches!(item, FeedItem::Step { text, .. } if text == FRESH_CONVERSATION_NOTE)));
+    }
+}
+
+#[test]
+fn a_palette_restart_waiting_for_the_engine_keeps_the_projects_message_draft() {
+    let dir = tempfile::Builder::new().prefix("ca").tempdir().unwrap();
+    let ws = Workspace::create(dir.path(), "Notes", "A notes app", TargetRef::None).unwrap();
+    let mut h = with_ai_tools();
+    let app = h.state_mut();
+    app.open_workspace(ws.clone());
+    let engine = app.engine.clone();
+    let session = engine.session();
+    let tool = craft_anything_ai::rebuild::tools::FRESH_CONVERSATION_TOOL;
+    app.run_tool(tool, serde_json::json!({"project": ws.root}), Route::Palette, Consent::Granted);
+    app.state.project_input = "Add a search box".into();
+    app.send_message();
+    assert_eq!(app.state.project_input, "Add a search box");
+    assert!(!app.runs.is_busy(&ws.root));
+    assert!(!Workspace::open(&ws.root).unwrap().manifest.fresh_conversation);
+    drop(session);
+
+    step_until(&mut h, "the palette didn't save the restart after the engine became free", |h| {
+        matches!(h.state().state.views.get(&CenterTab::Result), Some(Fill::Value(_)))
+    });
+    assert!(Workspace::open(&ws.root).unwrap().manifest.fresh_conversation);
+    assert_eq!(h.state().state.project_input, "Add a search box");
 }
