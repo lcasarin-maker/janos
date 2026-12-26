@@ -8,15 +8,17 @@ use egui::{Context, Id, Vec2, ViewportCommand};
 #[derive(Clone, Copy, PartialEq)]
 struct Told {
     native: f32,
+    zoom: f32,
     max: f32,
     min: Vec2,
+    min_sent_frame: Option<u64>,
     /// The smallest size the window was built with.
     built_min: Vec2,
     /// The size, in egui points, last found over the limit.
     over: Option<Vec2>,
 }
 
-/// Call once a frame from inside a window: the main one and each activity window, with the smallest
+/// Call once a pass from inside a window: the main one and each activity window, with the smallest
 /// size it was built with.
 pub(crate) fn keep_within_gpu(ctx: &Context, smallest: impl Into<Vec2>) {
     // All windows are drawn by one GPU, so they share its limit.
@@ -44,15 +46,20 @@ pub(crate) fn keep_within_gpu(ctx: &Context, smallest: impl Into<Vec2>) {
     let built_min = before.map_or_else(|| smallest.into() * zoom, |b| b.built_min);
     // A GPU that can't draw the smallest size wins: nothing shows past its limit, and Wayland
     // rejects a largest size under the smallest one.
-    let now = Told { native, max, min: built_min.min(Vec2::splat(max)), built_min, over };
+    let mut now = Told { native, zoom, max, min: built_min.min(Vec2::splat(max)), min_sent_frame: before.and_then(|b| b.min_sent_frame), built_min, over };
     // Ask only when something changed: a viewport command asks for another frame.
     if before == Some(now) {
         return;
     }
-    ctx.data_mut(|d| d.insert_temp(id, now));
-    let had = before.map_or(built_min, |b| b.min);
+    let frame = ctx.cumulative_frame_nr();
+    // winit applies even a discarded pass's commands at the frame's final zoom.
+    let had = before.map_or(built_min, |b| if b.min_sent_frame == Some(frame) && b.zoom != zoom { (b.min / b.zoom) * zoom } else { b.min });
     let min = (now.min != had).then(|| ViewportCommand::MinInnerSize(now.min / zoom));
-    let limit = before.is_none_or(|b| (b.native, b.max) != (native, max)).then(|| ViewportCommand::MaxInnerSize(Vec2::splat(max / zoom)));
+    if min.is_some() {
+        now.min_sent_frame = Some(frame);
+    }
+    ctx.data_mut(|d| d.insert_temp(id, now));
+    let limit = before.is_none_or(|b| (b.native, b.zoom, b.max) != (native, zoom, max)).then(|| ViewportCommand::MaxInnerSize(Vec2::splat(max / zoom)));
     // Lower the smallest before the largest and raise it after, so they never cross.
     let lowering = now.min.x < had.x || now.min.y < had.y;
     for command in (if lowering { [min, limit] } else { [limit, min] }).into_iter().flatten() {

@@ -6752,3 +6752,71 @@ fn the_gpu_limit_holds_after_the_window_system_rounds() {
 
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// #3326: a saved zoom can take effect in the second pass, before winit sees either pass's commands.
+#[test]
+fn the_gpu_limit_survives_a_zoom_change_between_passes() {
+    use egui::{Pos2, RawInput, Rect, Vec2, ViewportCommand, ViewportId, vec2};
+
+    fn is_window_size_command(command: &ViewportCommand) -> bool {
+        matches!(command, ViewportCommand::MinInnerSize(_) | ViewportCommand::MaxInnerSize(_) | ViewportCommand::InnerSize(_))
+    }
+
+    const SIDE: usize = 2048;
+    const NATIVE: f32 = 4.0;
+    let ctx = egui::Context::default();
+    CraftApp::setup_context(&ctx);
+    let mut app = demo::app(demo::engine(Mode::Beginner, true));
+    app.settings.ui_scale = Some(1.25);
+
+    let built_min = vec2(760.0, 520.0) * NATIVE;
+    let side = SIDE as f32;
+    assert!(built_min.min_elem() > side, "both minimum dimensions need clamping");
+    let mut frame = |pixels: Vec2, first: bool| {
+        let mut pass_zooms = Vec::new();
+        let screen = Rect::from_min_size(Pos2::ZERO, pixels / (NATIVE * ctx.zoom_factor()));
+        let mut input = RawInput { screen_rect: Some(screen), max_texture_side: first.then_some(SIDE), ..Default::default() };
+        input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(NATIVE);
+        let mut out = ctx.run_ui(input, |ui| {
+            app.show(ui);
+            if first {
+                pass_zooms.push(ctx.zoom_factor());
+                if pass_zooms.len() == 1 {
+                    ctx.request_discard("apply saved zoom before processing viewport commands");
+                }
+            }
+        });
+        if first {
+            assert!(matches!(pass_zooms.as_slice(), [initial, saved] if saved > initial), "expected a zoom increase between two passes: {pass_zooms:?}");
+        }
+        out.textures_delta.clear();
+        out.viewport_output[&ViewportId::ROOT].commands.clone()
+    };
+
+    let commands = frame(built_min, true);
+    // egui-winit processes all commands in order with the context's zoom after both passes.
+    let to_pixels = |size: Vec2| (size * (NATIVE * ctx.zoom_factor())).round();
+    let (mut min, mut max, mut resize) = (built_min, Vec2::INFINITY, None);
+    for command in &commands {
+        match command {
+            ViewportCommand::MinInnerSize(size) => min = to_pixels(*size),
+            ViewportCommand::MaxInnerSize(size) => max = to_pixels(*size),
+            ViewportCommand::InnerSize(size) => {
+                let pixels = to_pixels(size.max(Vec2::splat(1.0)));
+                assert!(min.x <= pixels.x && min.y <= pixels.y && pixels.x <= max.x && pixels.y <= max.y, "{commands:?}");
+                resize = Some(pixels);
+            }
+            _ => continue,
+        }
+        assert!(min.x <= max.x && min.y <= max.y, "minimum {min:?} exceeds maximum {max:?}: {commands:?}");
+    }
+    assert!(max.max_elem() <= side && max.min_elem() > side - NATIVE, "installed maximum {max:?} pixels for a {side}-pixel GPU limit: {commands:?}");
+    assert_eq!(min, max, "the minimum is clamped to the GPU limit");
+    assert_eq!(resize, Some(max), "the oversized window is resized to the installed limit");
+
+    assert!(!frame(built_min, false).iter().any(is_window_size_command), "unchanged oversize must not request another resize");
+    assert!(!frame(max, false).iter().any(is_window_size_command), "a window that obeys stays put");
+    ctx.set_zoom_factor(1.0);
+    frame(max, false);
+    assert!(!frame(max, false).iter().any(is_window_size_command), "a normal zoom change must settle");
+}
