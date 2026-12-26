@@ -1197,3 +1197,72 @@ fn a_recording_written_from_a_run_builds_a_stand_in() {
     assert!(routes.iter().any(|r| r["template"] == "/v1/items/{id}"), "{}", out["result"]);
     assert_eq!(out["result"]["routes_total"], 1, "{}", out["result"]);
 }
+
+fn synthetic_layout_png(w: u32, h: u32, bg: [u8; 3], header: [u8; 3], card: [u8; 3], extra_card: Option<[u8; 3]>) -> String {
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let rgb = if y < 32 {
+                header
+            } else if (24..104).contains(&x) && (56..120).contains(&y) {
+                card
+            } else if let Some(ec) = extra_card
+                && (128..216).contains(&x)
+                && (144..216).contains(&y)
+            {
+                ec
+            } else {
+                bg
+            };
+            rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        }
+    }
+    let png = crate::tools::web_common::encode_png(&crate::tools::web_common::Image { width: w, height: h, rgba }).unwrap();
+    crate::tools::web_common::b64_encode(&png)
+}
+
+#[test]
+fn layout_edges_recolored_identical_layout_scores_high_and_default_is_unchanged() {
+    let e = Engine::new(crate::testing::session());
+    let original = synthetic_layout_png(240, 240, [245, 245, 245], [20, 40, 90], [60, 120, 200], Some([180, 60, 60]));
+    let recolored = synthetic_layout_png(240, 240, [25, 25, 30], [220, 110, 30], [240, 200, 80], Some([80, 200, 160]));
+
+    // Default (layout_edges: false) remains backwards-compatible with no new fields.
+    let default_cmp = call(&e, "web_pixels_compare", json!({"before": {"base64": original.clone()}, "after": {"base64": recolored.clone()}})).unwrap();
+    assert_eq!(default_cmp["result"]["identical"], false);
+    assert!(default_cmp["result"].get("edge_layout_similarity").is_none());
+    assert!(default_cmp["result"].get("height_delta_pct").is_none());
+    assert!(default_cmp["result"].get("diff_regions").is_none());
+
+    // With layout_edges: true, recolored identical layout scores >= 0.90.
+    let edge_cmp = call(&e, "web_pixels_compare", json!({"before": {"base64": original}, "after": {"base64": recolored}, "layout_edges": true})).unwrap();
+    let sim = edge_cmp["result"]["edge_layout_similarity"].as_f64().unwrap();
+    assert!(sim >= 0.90, "expected >= 0.90 for recolored identical layout, got {sim}");
+    assert_eq!(edge_cmp["result"]["height_delta_pct"], 0.0);
+    assert!(edge_cmp["result"]["diff_regions"].as_array().unwrap().is_empty(), "{}", edge_cmp["result"]["diff_regions"]);
+}
+
+#[test]
+fn layout_edges_missing_element_lowers_score_and_reports_diff_regions() {
+    let e = Engine::new(crate::testing::session());
+    let with_card = synthetic_layout_png(240, 240, [245, 245, 245], [20, 40, 90], [60, 120, 200], Some([180, 60, 60]));
+    let missing_card = synthetic_layout_png(240, 300, [245, 245, 245], [20, 40, 90], [60, 120, 200], None);
+
+    let cmp = call(&e, "web_pixels_compare", json!({"before": {"base64": with_card}, "after": {"base64": missing_card}, "layout_edges": true})).unwrap();
+    let sim = cmp["result"]["edge_layout_similarity"].as_f64().unwrap();
+    assert!(sim < 0.90, "expected < 0.90 when an element is missing, got {sim}");
+    assert_eq!(cmp["result"]["height_delta_pct"], 25.0);
+
+    let regions = cmp["result"]["diff_regions"].as_array().unwrap();
+    assert!(!regions.is_empty(), "expected non-empty diff_regions");
+    // Missing card was at x: 128..216, y: 144..216 in the 240x240 reference image.
+    let overlaps_card = regions.iter().any(|r| {
+        let x = r["x"].as_u64().unwrap();
+        let y = r["y"].as_u64().unwrap();
+        let w = r["w"].as_u64().unwrap();
+        let h = r["h"].as_u64().unwrap();
+        let region = r["region"].as_str().unwrap();
+        !region.is_empty() && x < 216 && x + w > 128 && y < 216 && y + h > 144
+    });
+    assert!(overlaps_card, "expected diff_regions to overlap missing card at (128..216, 144..216), got {regions:?}");
+}

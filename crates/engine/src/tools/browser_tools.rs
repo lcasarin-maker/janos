@@ -1680,6 +1680,12 @@ pub struct CompareScreenshotsParams {
     /// its white squares (parts that change by themselves) are left out of the layout and detail.
     #[serde(default)]
     pub ignore: Option<Value>,
+    /// Compare structural edge layout (colour-independent): converts both PNGs to grayscale,
+    /// resizes to a common width, computes edge maps over a coarse tile grid, and adds
+    /// `edge_layout_similarity`, `height_delta_pct`, and `diff_regions` in the reference image's
+    /// coordinate space.
+    #[serde(default)]
+    pub layout_edges: bool,
 }
 
 fn web_pixels_compare(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
@@ -1689,6 +1695,7 @@ fn web_pixels_compare(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, To
     let mask = p.ignore.as_ref().map(|v| load_png(ctx, v, "ignore").and_then(|m| web_common::NoiseMask::from_png(&m))).transpose()?;
     let mut img_a = web_common::decode_png(&a)?;
     let mut img_b = web_common::decode_png(&b)?;
+    let edge_diff = p.layout_edges.then(|| web_common::edge_layout_diff(&img_a, &img_b));
     let sizes = json!({"before": {"width": img_a.width, "height": img_a.height}, "after": {"width": img_b.width, "height": img_b.height}});
     if p.common_area {
         let (w, h) = (img_a.width.min(img_b.width), img_a.height.min(img_b.height));
@@ -1707,7 +1714,14 @@ fn web_pixels_compare(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, To
             o.insert("ignored_tiles".into(), json!(m.count()));
         }
     }
-    let summary = if let Some(sim) = diff.get("layout_similarity").and_then(Value::as_f64) {
+    if let Some(ed) = &edge_diff
+        && let Some(o) = diff.as_object_mut()
+    {
+        o.insert("edge_layout_similarity".into(), json!(ed.edge_layout_similarity));
+        o.insert("height_delta_pct".into(), json!(ed.height_delta_pct));
+        o.insert("diff_regions".into(), json!(ed.diff_regions));
+    }
+    let mut summary = if let Some(sim) = diff.get("layout_similarity").and_then(Value::as_f64) {
         format!(
             "Over the shared {}×{} area the layout is {:.0}% alike and the detail {:.0}% ({} pixel(s) differ exactly).",
             img_a.width,
@@ -1723,8 +1737,16 @@ fn web_pixels_compare(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, To
     } else {
         format!("{} of {} pixel(s) differ (max channel delta {}).", diff["differing_pixels"], diff["total_pixels"], diff["max_channel_delta"])
     };
+    if let Some(ed) = &edge_diff {
+        summary.push_str(&format!(
+            " Edge layout similarity: {:.0}% (height delta {:.1}%, {} differing region(s)).",
+            ed.edge_layout_similarity * 100.0,
+            ed.height_delta_pct,
+            ed.diff_regions.len()
+        ));
+    }
     let ev = EvidenceBuilder::new("web_pixels_compare", Subject { kind: "comparison".into(), sha256: None, name: Some("screenshots".into()) }, super::artifact_tools::env(ctx))
-        .params(json!({"tolerance": p.tolerance, "common_area": p.common_area, "before_sha256": craft_anything_evidence::sha256_hex(&a), "after_sha256": craft_anything_evidence::sha256_hex(&b)}))
+        .params(json!({"tolerance": p.tolerance, "common_area": p.common_area, "layout_edges": p.layout_edges, "before_sha256": craft_anything_evidence::sha256_hex(&a), "after_sha256": craft_anything_evidence::sha256_hex(&b)}))
         .result(diff)
         .summary(summary)
         .confidence(Confidence::Derived)

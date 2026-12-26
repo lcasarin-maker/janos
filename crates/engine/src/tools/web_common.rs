@@ -1255,6 +1255,223 @@ pub fn perceptual_similarity_masked(a: &Image, b: &Image, mask: Option<&NoiseMas
     }
 }
 
+/// A bounding box of differing layout edges in the reference image's coordinate space.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct EdgeDiffRegion {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub region: String,
+}
+
+/// Result of comparing two images by structural edge layout (colour-independent).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EdgeLayoutDiff {
+    pub edge_layout_similarity: f64,
+    pub height_delta_pct: f64,
+    pub diff_regions: Vec<EdgeDiffRegion>,
+}
+
+/// Compare two images by structural edge layout: converts both to grayscale, resizes to a
+/// common comparison width, computes horizontal + vertical gradient edge maps, scores similarity
+/// over non-empty edge tiles (`max(edge_a, edge_b) > 0.01`), and groups differing tiles via
+/// 4-connected components into pixel bounding boxes in `a`'s coordinate space.
+pub fn edge_layout_diff(a: &Image, b: &Image) -> EdgeLayoutDiff {
+    const EDGE_THRESHOLD: i16 = 24;
+    const NON_EMPTY_TILE_MIN: f64 = 0.01;
+    const DIFF_TILE_SIM_MIN: f64 = 0.5;
+    const GRID_COLS: u32 = 24;
+    const MAX_COMP_WIDTH: u32 = 512;
+
+    let height_delta_pct = if a.height == 0 {
+        if b.height == 0 { 0.0 } else { 100.0 }
+    } else {
+        (((b.height as f64 - a.height as f64).abs() / a.height as f64) * 10000.0).round() / 100.0
+    };
+    if a.width == 0 || a.height == 0 || b.width == 0 || b.height == 0 {
+        return EdgeLayoutDiff { edge_layout_similarity: 0.0, height_delta_pct, diff_regions: Vec::new() };
+    }
+
+    let comp_w = a.width.min(b.width).clamp(1, MAX_COMP_WIDTH);
+    let comp_ha = ((u64::from(a.height) * u64::from(comp_w) + u64::from(a.width) / 2) / u64::from(a.width)).max(1) as u32;
+    let comp_hb = ((u64::from(b.height) * u64::from(comp_w) + u64::from(b.width) / 2) / u64::from(b.width)).max(1) as u32;
+
+    let ra = (a.width != comp_w || a.height != comp_ha).then(|| resize(a, comp_w, comp_ha));
+    let rb = (b.width != comp_w || b.height != comp_hb).then(|| resize(b, comp_w, comp_hb));
+    let img_a = ra.as_ref().unwrap_or(a);
+    let img_b = rb.as_ref().unwrap_or(b);
+
+    let edges_a = gradient_edges(&grayscale_luma(img_a), comp_w, comp_ha, EDGE_THRESHOLD);
+    let edges_b = gradient_edges(&grayscale_luma(img_b), comp_w, comp_hb, EDGE_THRESHOLD);
+
+    let comp_h = comp_ha.max(comp_hb);
+    let tile_px = (comp_w / GRID_COLS).max(4);
+    let cols = comp_w.div_ceil(tile_px) as usize;
+    let rows = comp_h.div_ceil(tile_px) as usize;
+
+    let mut differing = vec![false; cols * rows];
+    let mut sim_sum = 0.0f64;
+    let mut non_empty = 0u64;
+
+    for ty in 0..rows {
+        for tx in 0..cols {
+            let da = tile_edge_density(&edges_a, comp_w, comp_ha, tx as u32, ty as u32, tile_px);
+            let db = tile_edge_density(&edges_b, comp_w, comp_hb, tx as u32, ty as u32, tile_px);
+            let max_d = da.max(db);
+            if max_d > NON_EMPTY_TILE_MIN {
+                let sim = da.min(db) / max_d;
+                sim_sum += sim;
+                non_empty += 1;
+                if sim < DIFF_TILE_SIM_MIN {
+                    differing[ty * cols + tx] = true;
+                }
+            }
+        }
+    }
+
+    let edge_layout_similarity = if non_empty == 0 { 1.0 } else { (sim_sum / non_empty as f64).clamp(0.0, 1.0) };
+    let grid = EdgeGrid { cols, rows, tile_px, comp_w, comp_h, comp_ha, ref_w: a.width, ref_h: a.height };
+    let diff_regions = connected_diff_regions(&differing, &grid);
+
+    EdgeLayoutDiff { edge_layout_similarity, height_delta_pct, diff_regions }
+}
+
+fn grayscale_luma(img: &Image) -> Vec<i16> {
+    let total = (img.width as usize).saturating_mul(img.height as usize);
+    let mut out = Vec::with_capacity(total);
+    for i in 0..total {
+        let o = i * 4;
+        if let Some(px) = img.rgba.get(o..o + 3) {
+            let l = (0.299 * f64::from(px[0]) + 0.587 * f64::from(px[1]) + 0.114 * f64::from(px[2])).round() as i16;
+            out.push(l);
+        } else {
+            out.push(0);
+        }
+    }
+    out
+}
+
+fn gradient_edges(gray: &[i16], w: u32, h: u32, threshold: i16) -> Vec<bool> {
+    let (wu, hu) = (w as usize, h as usize);
+    let mut edges = vec![false; wu.saturating_mul(hu)];
+    for y in 0..hu {
+        for x in 0..wu {
+            let idx = y * wu + x;
+            let cur = gray.get(idx).copied().unwrap_or(0);
+            let right = if x + 1 < wu { gray.get(idx + 1).copied().unwrap_or(cur) } else { cur };
+            let below = if y + 1 < hu { gray.get(idx + wu).copied().unwrap_or(cur) } else { cur };
+            if (right - cur).abs() + (below - cur).abs() > threshold {
+                edges[idx] = true;
+            }
+        }
+    }
+    edges
+}
+
+fn tile_edge_density(edges: &[bool], w: u32, h: u32, tx: u32, ty: u32, tile_px: u32) -> f64 {
+    let x0 = tx * tile_px;
+    let y0 = ty * tile_px;
+    let x1 = (x0 + tile_px).min(w);
+    let y1 = (y0 + tile_px).min(h);
+    if x0 >= x1 || y0 >= y1 {
+        return 0.0;
+    }
+    let mut hits = 0u64;
+    let mut total = 0u64;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            total += 1;
+            if edges.get((y as usize) * (w as usize) + (x as usize)).copied().unwrap_or(false) {
+                hits += 1;
+            }
+        }
+    }
+    if total == 0 { 0.0 } else { hits as f64 / total as f64 }
+}
+
+struct EdgeGrid {
+    cols: usize,
+    rows: usize,
+    tile_px: u32,
+    comp_w: u32,
+    comp_h: u32,
+    comp_ha: u32,
+    ref_w: u32,
+    ref_h: u32,
+}
+
+fn connected_diff_regions(differing: &[bool], g: &EdgeGrid) -> Vec<EdgeDiffRegion> {
+    let mut visited = vec![false; g.cols * g.rows];
+    let mut regions = Vec::new();
+    let scale_x = g.ref_w as f64 / g.comp_w.max(1) as f64;
+    let scale_y = g.ref_h as f64 / g.comp_ha.max(1) as f64;
+
+    for sy in 0..g.rows {
+        for sx in 0..g.cols {
+            let start = sy * g.cols + sx;
+            if !differing[start] || visited[start] {
+                continue;
+            }
+            visited[start] = true;
+            let mut queue = std::collections::VecDeque::from([(sx, sy)]);
+            let (mut min_tx, mut min_ty, mut max_tx, mut max_ty) = (sx, sy, sx, sy);
+            while let Some((cx, cy)) = queue.pop_front() {
+                min_tx = min_tx.min(cx);
+                min_ty = min_ty.min(cy);
+                max_tx = max_tx.max(cx);
+                max_ty = max_ty.max(cy);
+                for (nx, ny) in [(cx.wrapping_sub(1), cy), (cx + 1, cy), (cx, cy.wrapping_sub(1)), (cx, cy + 1)] {
+                    if nx < g.cols && ny < g.rows {
+                        let ni = ny * g.cols + nx;
+                        if differing[ni] && !visited[ni] {
+                            visited[ni] = true;
+                            queue.push_back((nx, ny));
+                        }
+                    }
+                }
+            }
+            let cx0 = (min_tx as u32) * g.tile_px;
+            let cy0 = (min_ty as u32) * g.tile_px;
+            let cx1 = (((max_tx as u32) + 1) * g.tile_px).min(g.comp_w);
+            let cy1 = (((max_ty as u32) + 1) * g.tile_px).min(g.comp_h);
+            let x = ((cx0 as f64) * scale_x).floor() as u32;
+            let y = ((cy0 as f64) * scale_y).floor() as u32;
+            let w = (((cx1 - cx0) as f64) * scale_x).ceil().max(1.0) as u32;
+            let h = (((cy1 - cy0) as f64) * scale_y).ceil().max(1.0) as u32;
+            let region = region_label(x, y, w, h, g.ref_w, g.ref_h);
+            regions.push(EdgeDiffRegion { x, y, w, h, region });
+        }
+    }
+    regions.sort_by_key(|r| (r.y, r.x));
+    regions
+}
+
+fn region_label(x: u32, y: u32, w: u32, h: u32, ref_w: u32, ref_h: u32) -> String {
+    let cy = (y as f64 + h as f64 * 0.5) / ref_h.max(1) as f64;
+    let cx = (x as f64 + w as f64 * 0.5) / ref_w.max(1) as f64;
+    let v = if cy < 0.33 {
+        "top"
+    } else if cy < 0.67 {
+        "middle"
+    } else if cy <= 1.0 {
+        "bottom"
+    } else {
+        "below-fold"
+    };
+    if w >= ref_w * 2 / 3 {
+        return v.to_string();
+    }
+    let h_pos = if cx < 0.33 {
+        "left"
+    } else if cx < 0.67 {
+        "center"
+    } else {
+        "right"
+    };
+    format!("{v}-{h_pos}")
+}
+
 /// Build the inline PNG screenshot artifact (with its sha256).
 pub fn png_artifact(bytes: &[u8]) -> Result<Value, ToolError> {
     if bytes.len() > MAX_SCREENSHOT_BYTES {
