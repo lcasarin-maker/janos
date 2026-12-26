@@ -142,6 +142,9 @@ impl CraftApp {
         if request.is_empty() {
             return;
         }
+        if self.conversation_restart.is_some() {
+            return self.toast(tr("Wait for the new builder conversation request to finish."), true);
+        }
         // A study started now would open the site signed out, or find its sign-in busy.
         if self.signing_in.is_some() {
             return self.toast(tr("Finish signing in to the site first."), true);
@@ -315,17 +318,9 @@ impl CraftApp {
         false
     }
 
-    fn conversation_restart_pending(&self, root: &Path) -> bool {
-        if self.conversation_restarts.is_empty() {
-            return false;
-        }
-        let canonical = std::fs::canonicalize(root).ok();
-        self.conversation_restarts.values().any(|pending| pending == root || Some(pending) == canonical.as_ref())
-    }
-
     /// Start a run, or queue it when as many as Settings allows are already building.
     fn launch(&mut self, ws: Workspace, opts: RunOptions) -> Result<Started, craft_anything_engine::evidence::ToolError> {
-        if self.conversation_restart_pending(&ws.root) {
+        if self.conversation_restart.is_some() {
             return Err(craft_anything_engine::evidence::ToolError::invalid("Wait for the new builder conversation request to finish."));
         }
         self.runs.set_limit(self.settings.build.parallel);
@@ -485,7 +480,7 @@ impl CraftApp {
         if self.running() {
             return;
         }
-        if self.workspace.as_ref().is_some_and(|ws| self.conversation_restart_pending(&ws.root)) {
+        if self.conversation_restart.is_some() {
             return self.toast(tr("Wait for the new builder conversation request to finish."), true);
         }
         if let Some(t) = &text {
@@ -849,7 +844,9 @@ impl CraftApp {
             // An end set aside is of a run that had stopped: one working there now took its place.
             let working = self.runs.is_running(&end.root);
             let replaced = self.runs.get(&end.root).map(RebuildRun::started) != end.run || (end.set_aside && working);
-            if working && !replaced {
+            // If a note will start another run, leave it with the finished run until launches resume.
+            let follow_up_waits = !working && self.conversation_restart.is_some() && self.runs.get(&end.root).is_some_and(|run| run.queued() > 0);
+            if !replaced && (working || follow_up_waits) {
                 self.ending.push(end);
             } else {
                 finished.push((end, replaced));
@@ -3325,7 +3322,7 @@ impl CraftApp {
         if self.queue_position().is_some() {
             return self.toast(tr("This project is waiting its turn. Send your message once it starts."), true);
         }
-        self.deliver(ws.root, text, Vec::new(), Ok(Vec::new()));
+        self.deliver_message(ws.root, text, Vec::new(), Ok(Vec::new()), false);
     }
 
     /// Send what's in the project's prompt box: a follow-up, or a note while it's working.
@@ -3339,7 +3336,7 @@ impl CraftApp {
         if self.queue_position().is_some() {
             return self.toast(tr("This project is waiting its turn. Send your message once it starts."), true);
         }
-        if self.conversation_restart_pending(&ws.root) {
+        if self.conversation_restart.is_some() && !self.runs.is_running(&ws.root) {
             return self.toast(tr("Wait for the new builder conversation request to finish."), true);
         }
         // Attached pictures are still being checked: send this project's text once they finish.
@@ -3369,13 +3366,20 @@ impl CraftApp {
     /// Send a message once its pictures are in the project (`files`: their copies there); if they
     /// couldn't be copied, it goes back in the box.
     pub(crate) fn deliver(&mut self, root: PathBuf, text: String, attachments: Vec<PathBuf>, files: Result<Vec<PathBuf>, String>) {
+        self.deliver_message(root, text, attachments, files, true);
+    }
+
+    fn deliver_message(&mut self, root: PathBuf, text: String, attachments: Vec<PathBuf>, files: Result<Vec<PathBuf>, String>, from_draft: bool) {
         let Some(ws) = self.workspace.clone().filter(|w| w.root == root) else {
             return self.toast(tr("Your message wasn't sent: another project was opened while its pictures were copied."), true);
         };
-        if self.conversation_restart_pending(&root) {
-            let input = &mut self.state.project_input;
-            *input = if input.trim().is_empty() { text } else { format!("{text}\n{input}") };
-            self.restore_attachments(attachments);
+        let running = self.runs.is_running(&root);
+        if self.conversation_restart.is_some() && !running {
+            if from_draft {
+                let input = &mut self.state.project_input;
+                *input = if input.trim().is_empty() { text } else { format!("{text}\n{input}") };
+                self.restore_attachments(attachments);
+            }
             return self.toast(tr("Wait for the new builder conversation request to finish."), true);
         }
         let files = match files {
@@ -3389,7 +3393,7 @@ impl CraftApp {
         let message = craft_anything_engine::workspace::with_attachments(&text, &files, &ws.root);
         let shown = [text.clone(), prompt_box::attached_line(&files)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
         match self.open_run() {
-            Some(run) if run.is_running() => {
+            Some(run) if running => {
                 // It joins the feed when the builder reads it; until then it can be taken back.
                 let id = run.add_note(message, shown, files.clone());
                 self.drafts.insert(id, Draft { root: ws.root.clone(), text, attachments });

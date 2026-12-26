@@ -120,20 +120,24 @@ fn asking_from_the_palette_shows_on_the_page_and_keeps_try_again() {
     assert!(h.query_by_label("Try again").is_some(), "the failed build can still be tried again");
 }
 
+fn stand_in_builder(app: &mut CraftApp) -> StandIns {
+    let backend =
+        BackendConfig { name: "Stand-in".into(), kind: BackendKind::AgentCli, model: "claude-code".into(), base_url: None, ssh_host: None, enabled: true };
+    let mut config = AiConfig::default();
+    config.upsert(BackendEntry { config: backend.clone(), options: Default::default() });
+    let runs = StandIns::new();
+    app.hub.save_config(&config).unwrap();
+    app.backends = vec![backend];
+    app.settings.build.parallel = 1;
+    app.runs = RunSet::new(1).with_starter(runs.starter());
+    runs
+}
+
 #[test]
 fn the_palette_refuses_a_new_conversation_while_the_desktop_builder_runs_or_waits() {
     let dir = tempfile::Builder::new().prefix("ca").tempdir().unwrap();
     let mut h = with_ai_tools();
-    let mut config = AiConfig::default();
-    config.upsert(BackendEntry {
-        config: BackendConfig { name: "Stand-in".into(), kind: BackendKind::AgentCli, model: "stand-in".into(), base_url: None, ssh_host: None, enabled: true },
-        options: Default::default(),
-    });
-    let runs = StandIns::new();
-    let app = h.state_mut();
-    app.hub.save_config(&config).unwrap();
-    app.settings.build.parallel = 1;
-    app.runs = RunSet::new(1).with_starter(runs.starter());
+    stand_in_builder(h.state_mut());
 
     for (name, expected) in [("Active", Started::Running), ("Queued", Started::Queued { position: 1 })] {
         let mut ws = Workspace::create(dir.path(), name, "A notes app", TargetRef::None).unwrap();
@@ -166,8 +170,15 @@ fn a_palette_restart_waiting_for_the_engine_keeps_the_projects_message_draft() {
     let tool = craft_anything_ai::rebuild::tools::FRESH_CONVERSATION_TOOL;
     app.run_tool(tool, serde_json::json!({"project": ws.root}), Route::Palette, Consent::Granted);
     app.state.project_input = "Add a search box".into();
+    app.send_normal_message("Change the font".into());
+    assert_eq!(app.state.project_input, "Add a search box");
     app.send_message();
     assert_eq!(app.state.project_input, "Add a search box");
+    let next_job = app.jobs.next_id();
+    app.state.make.request = "A calendar app".into();
+    app.start_make();
+    assert_eq!(app.jobs.next_id(), next_job, "Make must defer creating a project during the restart");
+    assert_eq!(app.state.make.request, "A calendar app");
     assert!(!app.runs.is_busy(&ws.root));
     assert!(!Workspace::open(&ws.root).unwrap().manifest.fresh_conversation);
     drop(session);
@@ -177,4 +188,32 @@ fn a_palette_restart_waiting_for_the_engine_keeps_the_projects_message_draft() {
     });
     assert!(Workspace::open(&ws.root).unwrap().manifest.fresh_conversation);
     assert_eq!(h.state().state.project_input, "Add a search box");
+}
+
+#[test]
+fn a_finished_build_keeps_its_follow_up_until_a_palette_restart_finishes() {
+    let dir = tempfile::Builder::new().prefix("ca").tempdir().unwrap();
+    let idle = Workspace::create(dir.path(), "Notes", "A notes app", TargetRef::None).unwrap();
+    let building = Workspace::create(dir.path(), "Calendar", "A calendar app", TargetRef::None).unwrap();
+    let mut h = with_ai_tools();
+    let app = h.state_mut();
+    let runs = stand_in_builder(app);
+    app.runs.start(&app.hub, building.clone(), RunOptions::default()).unwrap();
+    let run = app.runs.get(&building.root).unwrap();
+    run.add_note("Add search".into(), "Add search".into(), Vec::new());
+
+    let engine = app.engine.clone();
+    let session = engine.session();
+    let tool = craft_anything_ai::rebuild::tools::FRESH_CONVERSATION_TOOL;
+    app.run_tool(tool, serde_json::json!({"project": idle.root}), Route::Palette, Consent::Granted);
+    assert!(runs.finish(&building.root));
+    app.poll_run();
+    assert_eq!(app.runs.get(&building.root).unwrap().queued(), 1);
+    assert!(!app.runs.is_running(&building.root));
+    drop(session);
+
+    step_until(&mut h, "the finished build's note never started its follow-up", |h| h.state().runs.is_running(&building.root));
+    assert_eq!(runs.started(), vec![building.root.clone(), building.root.clone()]);
+    assert!(Workspace::open(&idle.root).unwrap().manifest.fresh_conversation);
+    assert!(feed::load(&building).iter().any(|item| matches!(item, FeedItem::User(user) if user.text() == "Add search")));
 }
