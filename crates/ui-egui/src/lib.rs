@@ -660,6 +660,9 @@ pub struct CraftApp {
     /// started while one is in flight could see a project's entry from before it, so no read
     /// starts until the last write finishes (see `refresh_projects` and `handle_done`).
     workspace_writes: std::collections::HashSet<u64>,
+    /// The restart's path may alias a build's path. Keep launches out while the worker checks
+    /// the folders and saves the request.
+    conversation_restart: Option<u64>,
     /// Projects whose last local start was refused, so the previous failure's Try again line
     /// isn't shown on the refusal card. A start that begins clears it.
     start_refused: std::collections::HashSet<PathBuf>,
@@ -884,6 +887,7 @@ impl CraftApp {
             ending: Vec::new(),
             projects_read: 0,
             workspace_writes: Default::default(),
+            conversation_restart: None,
             start_refused: Default::default(),
             projects: Vec::new(),
             preview: None,
@@ -1357,6 +1361,28 @@ impl CraftApp {
         let chat = matches!(route, Route::Chat { .. });
         let rail = if let Route::Rail(k) = &route { Some(*k) } else { None };
         let writes = self.changes_project_list(tool, &params);
+        // The engine tool checks its own runs. Get the desktop's busy paths on this thread and
+        // let the worker compare the folders, since even canonicalizing a path can take time.
+        let restart = (matches!(route, Route::Palette) && id == craft_anything_ai::rebuild::tools::FRESH_CONVERSATION_TOOL)
+            .then(|| params.get("project").and_then(Value::as_str).map(PathBuf::from))
+            .flatten();
+        let desktop = restart
+            .map(|root| {
+                if self.conversation_restart.is_some() {
+                    return Err(ToolError::invalid("Wait for the new builder conversation request to finish."));
+                }
+                if self.creating.is_some()
+                    || self.start_after_roles.is_some()
+                    || self.start_after_pictures.is_some()
+                    || self.engine_flow.start_after
+                    || self.ghidra.start_after.is_some()
+                {
+                    return Err(ToolError::invalid("Wait for the project to finish opening before asking for a new builder conversation."));
+                }
+                Ok((root, self.runs.busy_with_pending_notes()))
+            })
+            .transpose();
+        let reserve = matches!(&desktop, Ok(Some((root, busy))) if !busy.contains(root));
         let job = self.jobs.spawn(title, true, move |j| {
             let detached_no_target = if detach_workspace {
                 let mut s = engine.session();
@@ -1374,9 +1400,17 @@ impl CraftApp {
             }
             let progress = j.reporter();
             let opts = CallOptions::new(Caller::Ui).with_consent(consent).with_cancel(j.cancel.clone()).with_progress(&progress);
-            let result = engine.call(&id, params.clone(), opts);
+            let result = desktop.and_then(|restart| {
+                if let Some((root, busy)) = restart {
+                    craft_anything_ai::rebuild::RunSet::check_fresh_conversation(&root, &busy)?;
+                }
+                engine.call(&id, params.clone(), opts)
+            });
             Ok(Done::Tool { tool: id, params, route, result, detach_workspace, detached_no_target: false })
         });
+        if reserve {
+            self.conversation_restart = Some(job);
+        }
         if writes {
             self.workspace_writes.insert(job);
             // A read already under way may have opened the file before this write.
@@ -1465,6 +1499,16 @@ impl CraftApp {
         saved
     }
 
+    /// The tool saved the request for a new builder conversation and its line in the feed: show both
+    /// when it was for the open project.
+    fn fresh_conversation_asked(&mut self, saved: &Value) {
+        if let Some(ws) = self.workspace.as_mut().filter(|w| saved["project"].as_str().is_some_and(|p| w.root == std::path::Path::new(p))) {
+            let _ = ws.reload();
+            let ws = ws.clone();
+            self.read_conversation(&ws);
+        }
+    }
+
     fn acted(&mut self, job: u64, tool: &str, params: &Value, result: Result<Value, ToolError>) {
         match (tool, result) {
             ("project_preview", Ok(v)) => {
@@ -1494,6 +1538,10 @@ impl CraftApp {
                     self.read_conversation(&ws);
                 }
                 self.toast(tr("Called done. A new message carries on from here."), false);
+            }
+            (craft_anything_ai::rebuild::tools::FRESH_CONVERSATION_TOOL, Ok(v)) => {
+                self.fresh_conversation_asked(&v);
+                self.toast(tr("The builder's next turn starts a new conversation."), false);
             }
             ("project_approvals_set", r) => self.approval_set(r),
             ("project_builder_set", Ok(v)) => {
@@ -2257,6 +2305,9 @@ impl CraftApp {
     /// Apply a completed background job, reporting failures and accepting picker results only for matching requests.
     fn handle_done(&mut self, done: jobs::Finished<Done>) {
         let job = done.job;
+        if self.conversation_restart == Some(job) {
+            self.conversation_restart = None;
+        }
         // A project write that just finished may have changed the open project's saved entry.
         // A projects read started before it could hold the file from before it, so start a new
         // one now (or when the last of several writes finishes, see `refresh_projects`).
@@ -2654,7 +2705,7 @@ impl CraftApp {
             Done::ToAttach(files) => self.attach(files),
             Done::Pasted { project, files, refused } => self.pasted(project, files, refused),
             Done::PicturesChecked { files, refused, target } => self.pictures_checked(files, refused, target),
-            Done::Attached { root, text, attachments, files } => self.deliver(root, text, attachments, files),
+            Done::Attached { root, text, attachments, files } => self.deliver(root, text, attachments, files, true),
             Done::GameEngines(inv) => self.engines_found(inv),
             Done::GameFound { path, found } => {
                 // Only if that game is still the one picked.
@@ -2686,6 +2737,12 @@ impl CraftApp {
         match &result {
             Ok(_) => self.log(false, format!("{tool} finished")),
             Err(e) => self.log(true, format!("{tool}: {}", e.message)),
+        }
+        // Run from the palette, it shows on the open project's page as its button does.
+        if tool == craft_anything_ai::rebuild::tools::FRESH_CONVERSATION_TOOL
+            && let Ok(ToolOutput::Value(v)) = &result
+        {
+            self.fresh_conversation_asked(v);
         }
         match route {
             Route::Rail(k) => {

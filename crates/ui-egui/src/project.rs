@@ -142,6 +142,9 @@ impl CraftApp {
         if request.is_empty() {
             return;
         }
+        if self.conversation_restart.is_some() {
+            return self.toast(tr("Wait for the new builder conversation request to finish."), true);
+        }
         // A study started now would open the site signed out, or find its sign-in busy.
         if self.signing_in.is_some() {
             return self.toast(tr("Finish signing in to the site first."), true);
@@ -317,6 +320,9 @@ impl CraftApp {
 
     /// Start a run, or queue it when as many as Settings allows are already building.
     fn launch(&mut self, ws: Workspace, opts: RunOptions) -> Result<Started, craft_anything_engine::evidence::ToolError> {
+        if self.conversation_restart.is_some() {
+            return Err(craft_anything_engine::evidence::ToolError::invalid("Wait for the new builder conversation request to finish."));
+        }
         self.runs.set_limit(self.settings.build.parallel);
         self.runs.set_held(self.installing_update());
         // Cleared even when the start fails, so an error card never shows an earlier run's use,
@@ -473,6 +479,9 @@ impl CraftApp {
     pub fn follow_up(&mut self, text: Option<String>) {
         if self.running() {
             return;
+        }
+        if self.conversation_restart.is_some() {
+            return self.toast(tr("Wait for the new builder conversation request to finish."), true);
         }
         if let Some(t) = &text {
             self.state.feed.push(FeedItem::User(UserItem::Text(t.clone())));
@@ -835,7 +844,9 @@ impl CraftApp {
             // An end set aside is of a run that had stopped: one working there now took its place.
             let working = self.runs.is_running(&end.root);
             let replaced = self.runs.get(&end.root).map(RebuildRun::started) != end.run || (end.set_aside && working);
-            if working && !replaced {
+            // If a note will start another run, leave it with the finished run until launches resume.
+            let follow_up_waits = !working && self.conversation_restart.is_some() && self.runs.get(&end.root).is_some_and(|run| run.queued() > 0);
+            if !replaced && (working || follow_up_waits) {
                 self.ending.push(end);
             } else {
                 finished.push((end, replaced));
@@ -1307,6 +1318,8 @@ pub struct Facts {
     pub program: bool,
     /// Pictures of the original to match.
     pub references: usize,
+    /// An API builder's conversation is kept, also from a turn that ended before any reply.
+    pub transcript: bool,
     /// Generated assets: how many, what they cost.
     pub assets: (usize, f64),
     /// The builder's open questions, most important first.
@@ -1322,6 +1335,7 @@ impl Facts {
             site: rebuild::site_dir(&dir).is_some(),
             program: craft_anything_engine::outputs::launch_in(&dir, godot, cargo).is_some(),
             references: ws.references().len(),
+            transcript: ws.transcript_path().is_file(),
             // Summed from +0.0: an empty f64 `sum()` is -0.0, shown as "$-0.00".
             // A failed generation that may have been charged has a cost but no file.
             assets: (a.iter().filter(|x| !x.file.is_empty()).count(), a.iter().fold(0.0, |s, x| s + x.cost_usd)),
@@ -1660,7 +1674,11 @@ fn current_step(app: &CraftApp, ws: &Workspace) -> Option<(Step, bool)> {
     if ws.manifest.status == Status::Ready && !running {
         return Some((Step::Done, false));
     }
-    let last = app.state.feed.iter().rev().find_map(|i| if let FeedItem::Step { step, .. } = i { Some(*step) } else { None })?;
+    // Asking for a new conversation adds a line, and the build is still where it was.
+    let last = app.state.feed.iter().rev().find_map(|i| match i {
+        FeedItem::Step { step, .. } if !is_fresh_conversation_note(i) => Some(*step),
+        _ => None,
+    })?;
     // Before its first step, the last one in the feed is where the run before it ended.
     if running && last == Step::Done {
         return None;
@@ -1875,6 +1893,7 @@ fn side(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         {
             app.ask_pin(&ws.root);
         }
+        fresh_conversation_row(app, ui, ws);
         crate::manage::rows(app, ui, ws);
         if !app.beginner()
             && widgets::action_row(ui, "microscope", "Open in the workbench", false).on_hover_text(tr("The full toolset, evidence and logs.")).clicked()
@@ -1899,6 +1918,31 @@ fn side(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         limits_card(app, ui, ws);
     });
     ui.add_space(theme::space::LG);
+}
+
+/// Start the builder's next turn in a new conversation (#2436): a long one is sent again on every
+/// turn. Only for a project that has had a builder turn, and not while it builds or waits to;
+/// once asked, a line says so instead.
+fn fresh_conversation_row(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
+    let m = &ws.manifest;
+    if app.runs.is_busy(&ws.root) || (m.agent_session.is_none() && m.last_reply.is_empty() && !app.facts.transcript) {
+        return;
+    }
+    if m.fresh_conversation {
+        let t = Tokens::get(ui.ctx());
+        ui.horizontal(|ui| {
+            ui.add_space(theme::space::SM + theme::ControlSize::Medium.icon());
+            let words = tr("The builder's next turn starts a new conversation.");
+            ui.add(egui::Label::new(RichText::new(words).color(t.text_faint).size(theme::CAPTION).line_height(Some(theme::leading(theme::CAPTION)))).wrap());
+        });
+        return;
+    }
+    if widgets::action_row(ui, "message-square", "Start a new builder conversation", false)
+        .on_hover_text(tr("The builder's next turn starts fresh from the brief and what the project kept, instead of carrying the whole earlier conversation. Long builds cost much less this way."))
+        .clicked()
+    {
+        app.act(craft_anything_ai::rebuild::tools::FRESH_CONVERSATION_TOOL, serde_json::json!({"project": ws.root}), tr("Start a new builder conversation"));
+    }
 }
 
 /// How to see what was made: open the built site, or start the built program.
@@ -2344,6 +2388,11 @@ fn size_mark(item: &FeedItem) -> Option<SizeMark> {
     Some((std::mem::discriminant(item), a, b))
 }
 
+/// The line left by asking for a new builder conversation: nothing has run since what's above it.
+fn is_fresh_conversation_note(item: &FeedItem) -> bool {
+    matches!(item, FeedItem::Step { text, .. } if text == craft_anything_engine::workspace::FRESH_CONVERSATION_NOTE)
+}
+
 /// Whether items out of view are needed this frame: a screen reader reads them, the keyboard may
 /// move into them or be in them, and a selection that loses an end is dropped.
 fn needs_whole_feed(ui: &Ui) -> bool {
@@ -2480,7 +2529,8 @@ fn draw_items(
                         {
                             app.open_log(l);
                         }
-                        let last = i + 1 == items.len();
+                        // Asking for a new conversation (#2436) adds a line, and the build still failed.
+                        let last = items[i + 1..].iter().all(is_fresh_conversation_note);
                         // A pause or a stop part-way gets the Continue card below instead.
                         if last && !app.running() && !can_continue(app, ws) {
                             ui.add_space(theme::space::SM);
@@ -3272,7 +3322,7 @@ impl CraftApp {
         if self.queue_position().is_some() {
             return self.toast(tr("This project is waiting its turn. Send your message once it starts."), true);
         }
-        self.deliver(ws.root, text, Vec::new(), Ok(Vec::new()));
+        self.deliver(ws.root, text, Vec::new(), Ok(Vec::new()), false);
     }
 
     /// Send what's in the project's prompt box: a follow-up, or a note while it's working.
@@ -3285,6 +3335,9 @@ impl CraftApp {
         // Before anything is taken from the box: a project waiting its turn keeps what was typed.
         if self.queue_position().is_some() {
             return self.toast(tr("This project is waiting its turn. Send your message once it starts."), true);
+        }
+        if self.conversation_restart.is_some() && !self.runs.is_running(&ws.root) {
+            return self.toast(tr("Wait for the new builder conversation request to finish."), true);
         }
         // Attached pictures are still being checked: send this project's text once they finish.
         if self.pending_attach_checks.get(&ws.root).is_some_and(|left| *left > 0) {
@@ -3301,7 +3354,7 @@ impl CraftApp {
         self.state.project_input.clear();
         let attachments = std::mem::take(&mut self.state.project_attachments);
         if attachments.is_empty() {
-            return self.deliver(ws.root, text, attachments, Ok(Vec::new()));
+            return self.deliver(ws.root, text, attachments, Ok(Vec::new()), true);
         }
         // Pictures are copied into the project on a worker, then the message goes.
         self.jobs.spawn(tr("Attach pictures"), false, move |_| {
@@ -3312,10 +3365,19 @@ impl CraftApp {
 
     /// Send a message once its pictures are in the project (`files`: their copies there); if they
     /// couldn't be copied, it goes back in the box.
-    pub(crate) fn deliver(&mut self, root: PathBuf, text: String, attachments: Vec<PathBuf>, files: Result<Vec<PathBuf>, String>) {
+    pub(crate) fn deliver(&mut self, root: PathBuf, text: String, attachments: Vec<PathBuf>, files: Result<Vec<PathBuf>, String>, from_draft: bool) {
         let Some(ws) = self.workspace.clone().filter(|w| w.root == root) else {
             return self.toast(tr("Your message wasn't sent: another project was opened while its pictures were copied."), true);
         };
+        let running = self.runs.is_running(&root);
+        if self.conversation_restart.is_some() && !running {
+            if from_draft {
+                let input = &mut self.state.project_input;
+                *input = if input.trim().is_empty() { text } else { format!("{text}\n{input}") };
+                self.restore_attachments(attachments);
+            }
+            return self.toast(tr("Wait for the new builder conversation request to finish."), true);
+        }
         let files = match files {
             Ok(f) => f,
             Err(e) => {
@@ -3327,7 +3389,7 @@ impl CraftApp {
         let message = craft_anything_engine::workspace::with_attachments(&text, &files, &ws.root);
         let shown = [text.clone(), prompt_box::attached_line(&files)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
         match self.open_run() {
-            Some(run) if run.is_running() => {
+            Some(run) if running => {
                 // It joins the feed when the builder reads it; until then it can be taken back.
                 let id = run.add_note(message, shown, files.clone());
                 self.drafts.insert(id, Draft { root: ws.root.clone(), text, attachments });
@@ -3439,6 +3501,17 @@ mod tests {
             app.poll_run();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn asking_for_a_new_conversation_leaves_progress_where_the_build_stopped() {
+        let d = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::create(d.path(), "Alpha", "A notes app", TargetRef::None).unwrap();
+        ws.set_status(Status::Checking, "Checking…").unwrap();
+        let mut app = app_with_runs(&rebuild::StandIns::new());
+        let note = craft_anything_engine::workspace::FRESH_CONVERSATION_NOTE;
+        app.state.feed = vec![FeedItem::Step { step: Step::Check, text: "Checking…".into() }, FeedItem::Step { step: Step::Build, text: note.into() }];
+        assert_eq!(current_step(&app, &ws), Some((Step::Check, false)));
     }
 
     /// #3096: a follow-up to a project whose last build was Ready shows the run that is going: its
@@ -4058,7 +4131,7 @@ mod tests {
                 let files = if pictures { vec![a.root.join("reference.png")] } else { Vec::new() };
                 if pictures {
                     std::fs::write(&files[0], b"test picture").unwrap();
-                    app.deliver(a.root.clone(), "Repeat these words".into(), Vec::new(), Ok(files.clone()));
+                    app.deliver(a.root.clone(), "Repeat these words".into(), Vec::new(), Ok(files.clone()), true);
                 } else {
                     app.follow_up(Some("Repeat these words".into()));
                 }

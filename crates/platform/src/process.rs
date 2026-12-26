@@ -89,6 +89,9 @@ pub struct Process {
     hands_off: bool,
     behind: bool,
     shield: Option<crate::sandbox::ConfigShield>,
+    /// The arguments go on the command line as they are, without Rust's quoting.
+    #[cfg(windows)]
+    verbatim: bool,
 }
 
 impl std::fmt::Debug for Process {
@@ -172,6 +175,8 @@ impl Process {
             hands_off: false,
             behind: false,
             shield: None,
+            #[cfg(windows)]
+            verbatim: false,
         }
     }
 
@@ -180,6 +185,20 @@ impl Process {
     pub fn shielded(mut self, shield: crate::sandbox::ConfigShield) -> Self {
         self.shield = Some(shield);
         self
+    }
+
+    /// `command` in this system's shell (`cmd` on Windows, `sh` elsewhere), read by the shell as
+    /// written. Rust would pass a `"` in it as `\"`, which cmd takes for a path at the drive's root
+    /// (#3359); `/S` makes cmd drop only the outer quotes added here.
+    pub fn shell(command: &str) -> Self {
+        #[cfg(windows)]
+        {
+            let mut process = Process::new("cmd").args(["/S", "/C", &format!("\"{command}\"")]);
+            process.verbatim = true;
+            process
+        }
+        #[cfg(not(windows))]
+        Process::new("sh").args(["-c", command])
     }
 
     pub fn arg(mut self, a: impl AsRef<OsStr>) -> Self {
@@ -346,7 +365,17 @@ impl Process {
         let budget = if self.behind { self.wall.saturating_sub(warmup.elapsed()) } else { self.wall };
         let (program, lead, shield) = wrap_with_shield(&self.program, self.shield.as_ref());
         let mut wrap = CommandWrap::with_new(&program, |cmd| {
-            cmd.args(&lead).args(&self.args);
+            cmd.args(&lead);
+            #[cfg(windows)]
+            if self.verbatim {
+                for a in &self.args {
+                    std::os::windows::process::CommandExt::raw_arg(cmd, a);
+                }
+            } else {
+                cmd.args(&self.args);
+            }
+            #[cfg(not(windows))]
+            cmd.args(&self.args);
             if self.env_clear {
                 cmd.env_clear();
             } else {
